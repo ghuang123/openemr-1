@@ -36,7 +36,7 @@ cd docker/production
 docker compose up --build
 ```
 
-First boot takes **3–5 minutes** (imports the OpenEMR schema and seeds demo patients). Watch for `[copilot-start] Apache started.`
+First boot takes **3–5 minutes** (imports the OpenEMR schema and seeds demo patients). Watch for `[copilot-start] Starting Apache...`
 
 **App:** http://localhost · **Login:** `admin` / `pass`
 
@@ -67,13 +67,13 @@ To use OpenRouter instead of Ollama, add `OPENROUTER_API_KEY=sk-or-...` to a `.e
 
 Five pre-seeded clinical personas are available after first boot:
 
-| Patient | Key conditions |
-|---------|----------------|
-| Arthur | Hypertension, Type 2 diabetes — Lisinopril + Metformin |
-| Brenda | Asthma, anxiety — Albuterol + Sertraline |
-| Charlie | COPD, heart failure |
-| Dorothy | Post-operative recovery, chronic pain management |
-| Edward | Young adult preventive care |
+| Patient | Key conditions / scenario |
+|---------|--------------------------|
+| Arthur (DOB 1955) | Hypertension + Type 2 Diabetes, Penicillin allergy — Lisinopril titration |
+| Brenda (DOB 1982) | Acute lumbar strain — Ibuprofen + Physical Therapy referral |
+| Charlie (DOB 1970) | Lisinopril allergy with an active Lisinopril Rx — allergy-drug conflict |
+| Dorothy (DOB 1960) | Adjustment disorder with anxiety, social determinants (housing instability, 1 ppd tobacco) |
+| Edward (DOB 1995) | Blank chart — tests "no data" handling |
 
 To open the Co-Pilot: **Patient chart → Summary tab → Clinical Co-Pilot panel → Briefing**
 
