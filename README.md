@@ -1,93 +1,174 @@
-# emr-copilot-1
+# Clinical Co-Pilot — AI-Powered Chart Assistant for OpenEMR
 
+An AI clinical decision-support agent embedded directly into OpenEMR. The Co-Pilot reads the chart, grounds every claim in source data, and answers physician questions in real time — including automatically detecting questions spoken aloud during a patient visit (Auto-Insight).
 
+**Live demo:** https://openemr-app-production.up.railway.app — Login: `admin` / `pass`
 
-## Getting started
+**Docs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [USERS.md](USERS.md) · [AUDIT.md](AUDIT.md)
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+---
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+## Run Locally
 
-## Add your files
+### Option A — Production Docker (recommended, identical to the live demo)
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+Builds the same image as Railway from source. Requires an [OpenRouter API key](https://openrouter.ai/keys) (free tier works).
+
+**Prerequisites:** Docker, Docker Compose
+
+```bash
+git clone https://github.com/ghuang123/openemr.git
+cd openemr
+cp .env.example .env
+```
+
+Open `.env` and set these two values:
 
 ```
-cd existing_repo
-git remote add origin https://labs.gauntletai.com/gracehuang/emr-copilot-1.git
-git branch -M main
-git push -uf origin main
+OPENROUTER_API_KEY=sk-or-...           # free at openrouter.ai
+COPILOT_SESSION_KEY=change-me-32chars  # any random string, min 32 chars
 ```
 
-## Integrate with your tools
+Then start:
 
-* [Set up project integrations](https://labs.gauntletai.com/gracehuang/emr-copilot-1/-/settings/integrations)
+```bash
+cd docker/production
+docker compose up --build
+```
 
-## Collaborate with your team
+First boot takes **3–5 minutes** (imports the OpenEMR schema and seeds demo patients). Watch for `[copilot-start] Apache started.`
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+**App:** http://localhost · **Login:** `admin` / `pass`
 
-## Test and Deploy
+---
 
-Use the built-in continuous integration in GitLab.
+### Option B — Development-easy (live code edits, local LLM via Ollama)
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+Mounts the source directory directly so edits are live. Uses a local Ollama model — no API key required.
 
-***
+**Prerequisites:** Docker, Docker Compose, [Ollama](https://ollama.com) running locally
 
-# Editing this README
+```bash
+ollama pull qwen2.5:14b        # ~9 GB, one-time download
+```
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+```bash
+cd docker/development-easy
+docker compose up --detach --wait
+```
 
-## Suggestions for a good README
+**App:** http://localhost:8300 · **Login:** `admin` / `pass`
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+To use OpenRouter instead of Ollama, add `OPENROUTER_API_KEY=sk-or-...` to a `.env` file in the repo root and set `COPILOT_LLM_BASE_URL=` (empty) in that same file.
 
-## Name
-Choose a self-explaining name for your project.
+---
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+## Demo Patients
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+Five pre-seeded clinical personas are available after first boot:
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+| Patient | Key conditions |
+|---------|----------------|
+| Arthur | Hypertension, Type 2 diabetes — Lisinopril + Metformin |
+| Brenda | Asthma, anxiety — Albuterol + Sertraline |
+| Charlie | COPD, heart failure |
+| Dorothy | Post-operative recovery, chronic pain management |
+| Edward | Young adult preventive care |
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+To open the Co-Pilot: **Patient chart → Summary tab → Clinical Co-Pilot panel → Briefing**
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+During a voice session, speak a question aloud ("Is she still on Lisinopril?") and the Auto-Insight feature automatically pulls the chart-grounded answer — no typing required.
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+---
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+## Environment Variables
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `OPENROUTER_API_KEY` | Yes (Option A) | — | LLM API key from openrouter.ai |
+| `COPILOT_SESSION_KEY` | Yes (Option A) | — | HMAC signing key, min 32 chars |
+| `COPILOT_MODEL` | No | `meta-llama/llama-3.3-8b-instruct:free` | LLM model identifier |
+| `COPILOT_LLM_BASE_URL` | No | `""` (OpenRouter) | Set to Ollama URL for local model |
+| `COPILOT_LANGFUSE_ENABLED` | No | `0` | Set to `1` to enable observability traces |
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+---
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+[![Syntax Status](https://github.com/openemr/openemr/actions/workflows/syntax.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/syntax.yml)
+[![Styling Status](https://github.com/openemr/openemr/actions/workflows/styling.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/styling.yml)
+[![Testing Status](https://github.com/openemr/openemr/actions/workflows/test.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/test.yml)
+[![JS Unit Testing Status](https://github.com/openemr/openemr/actions/workflows/js-test.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/js-test.yml)
+[![PHPStan](https://github.com/openemr/openemr/actions/workflows/phpstan.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/phpstan.yml)
+[![Rector](https://github.com/openemr/openemr/actions/workflows/rector.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/rector.yml)
+[![ShellCheck](https://github.com/openemr/openemr/actions/workflows/shellcheck.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/shellcheck.yml)
+[![Docker Compose Linting](https://github.com/openemr/openemr/actions/workflows/docker-compose-lint.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/docker-compose-lint.yml)
+[![Dockerfile Linting](https://github.com/openemr/openemr/actions/workflows/hadolint.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/hadolint.yml)
+[![Isolated Tests](https://github.com/openemr/openemr/actions/workflows/isolated-tests.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/isolated-tests.yml)
+[![Inferno Certification Test](https://github.com/openemr/openemr/actions/workflows/inferno-test.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/inferno-test.yml)
+[![Composer Checks](https://github.com/openemr/openemr/actions/workflows/composer.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/composer.yml)
+[![Composer Require Checker](https://github.com/openemr/openemr/actions/workflows/composer-require-checker.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/composer-require-checker.yml)
+[![API Docs Freshness Checks](https://github.com/openemr/openemr/actions/workflows/api-docs.yml/badge.svg)](https://github.com/openemr/openemr/actions/workflows/api-docs.yml)
+[![codecov](https://codecov.io/gh/openemr/openemr/graph/badge.svg?token=7Eu3U1Ozdq)](https://codecov.io/gh/openemr/openemr)
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+[![Backers on Open Collective](https://opencollective.com/openemr/backers/badge.svg)](#backers) [![Sponsors on Open Collective](https://opencollective.com/openemr/sponsors/badge.svg)](#sponsors)
 
-## License
-For open source projects, say how it is licensed.
+# OpenEMR
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+[OpenEMR](https://open-emr.org) is a Free and Open Source electronic health records and medical practice management application. It features fully integrated electronic health records, practice management, scheduling, electronic billing, internationalization, free support, a vibrant community, and a whole lot more. It runs on Windows, Linux, Mac OS X, and many other platforms.
+
+### Contributing
+
+OpenEMR is a leader in healthcare open source software and comprises a large and diverse community of software developers, medical providers and educators with a very healthy mix of both volunteers and professionals. [Join us and learn how to start contributing today!](https://open-emr.org/wiki/index.php/FAQ#How_do_I_begin_to_volunteer_for_the_OpenEMR_project.3F)
+
+> Already comfortable with git? Check out [CONTRIBUTING.md](CONTRIBUTING.md) for quick setup instructions and requirements for contributing to OpenEMR by resolving a bug or adding an awesome feature 😊.
+
+### Support
+
+Community and Professional support can be found [here](https://open-emr.org/wiki/index.php/OpenEMR_Support_Guide).
+
+Extensive documentation and forums can be found on the [OpenEMR website](https://open-emr.org) that can help you to become more familiar about the project 📖.
+
+### Reporting Issues and Bugs
+
+Report these on the [Issue Tracker](https://github.com/openemr/openemr/issues). If you are unsure if it is an issue/bug, then always feel free to use the [Forum](https://community.open-emr.org/) and [Chat](https://www.open-emr.org/chat/) to discuss about the issue 🪲.
+
+### Reporting Security Vulnerabilities
+
+Check out [SECURITY.md](.github/SECURITY.md)
+
+### API
+
+Check out [API_README.md](API_README.md)
+
+### Docker
+
+Check out [DOCKER_README.md](DOCKER_README.md)
+
+### FHIR
+
+Check out [FHIR_README.md](FHIR_README.md)
+
+### For Developers
+
+If using OpenEMR directly from the code repository, then the following commands will build OpenEMR (Node.js version 24.* is required) :
+
+```shell
+composer install --no-dev
+npm install
+npm run build
+composer dump-autoload -o
+```
+
+### Contributors
+
+This project exists thanks to all the people who have contributed. [[Contribute]](CONTRIBUTING.md).
+<a href="https://github.com/openemr/openemr/graphs/contributors"><img src="https://opencollective.com/openemr/contributors.svg?width=890" /></a>
+
+
+### Sponsors
+
+Thanks to our [ONC Certification Major Sponsors](https://www.open-emr.org/wiki/index.php/OpenEMR_Certification_Stage_III_Meaningful_Use#Major_sponsors)!
+
+
+### License
+
+[GNU GPL](LICENSE)
