@@ -19,7 +19,7 @@
 
 These are intentionally **not done tonight**. Each has a research-backed plan in the planning-input doc above.
 
-- [ ] **Production audit-log hardening** — replace simple `EventAuditLogger::newEvent()` calls in `PostVisitChartWriter` with a proper `ChartWriteAuditService` writing to a dedicated `copilot_chart_audit` table. AES-256 encryption on before/after value fields. Audit-first-then-write transaction. ~8.5 days. **Required before real PHI ever touches the chart-write path.** Tonight's mock-data demo is unaffected.
+- [x] **Production audit-log hardening (MVP)** — `ChartWriteAuditService` shipped with W6 (`f15a2a8a0`..`2db5eb5e8`) and wired into `PostVisitChartWriter` (`f4678ff63`). Writes encrypted rows to `copilot_chart_audit` via a minimal `CryptoGen` stub (AES-256-CBC, no HMAC). **Production-grade hardening still required:** swap the stub for upstream OpenEMR's full `CryptoGen` (encrypt-then-MAC + key files in `sites/<site>/documents/logs_and_misc/methods/`), and refactor to use `recordWrite($write, callable)` instead of `recordApproval()` so audit-first-then-write transaction wrapping is enforced. Effort: ~3 days. **Required before real PHI.**
 - [ ] **DB schema drift fix** — apply 12 sequential upgrade scripts (5.0.0 → 8.1.1) via standalone PHP runner to bring local Docker DB to schema parity with code. Preserves all 40 patients. ~2–3 hours.
 - [ ] **LLM-as-judge eval layer** — add 5-criterion clinical-quality rubric scored by `claude-opus-4`. ~3.5 hours. Closes the gap between "system passes regression tests" and "output is clinically useful."
 - [ ] **Latency optimizations** — top 3: streaming LLM response (~3,000ms perceived), pre-warm cache on nurse check-in, decouple reminders from cache hash. ~3.5 days for all three.

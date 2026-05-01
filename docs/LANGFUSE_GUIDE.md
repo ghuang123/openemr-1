@@ -151,6 +151,8 @@ Emitted by `emitLangfuseTraceScores()` at `src/ClinicalCoPilot/Service/CoPilotSe
 | `copilot_used_fallback` | BOOLEAN | 0 / 1 | Whether deterministic fallback replaced LLM output |
 | `copilot_doctor_actionability` | BOOLEAN | 0 / 1 | Whether the response contains ≥1 patient question or clinician action |
 | `copilot_helpfulness_band` | CATEGORICAL | `high_actionable`, `high_informational`, `moderate_actionable`, `moderate_informational`, `guarded_actionable`, `guarded_informational` | 6-bucket composite of confidence + actionability + fallback state |
+| `copilot_proposal_outcome` | NUMERIC | 0.0 / 0.5 / 1.0 | **W5 — closed-loop signal.** Doctor's review of a single AI-proposed chart update: 1.0 accepted, 0.5 edited, 0.0 rejected. Emitted per proposal with `proposal_id` as discriminator so N proposals per visit produce N independent score rows. |
+| `copilot_proposal_edit_distance` | NUMERIC | 0..N | **W5.** Count of fields changed between AI proposal and doctor's edited version. Only emitted when `proposal_outcome=0.5` (edited). Cheap proxy for "how much rework did the AI cause." |
 
 **Important caveat:** These six scores are **system-judged**, not doctor-judged. They reflect what the verifier and validator concluded, not whether the doctor found the output useful. Closing this gap is the single highest-priority workstream in §8.
 
