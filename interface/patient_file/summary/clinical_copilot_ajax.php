@@ -35,6 +35,9 @@ use OpenEMR\Common\Csrf\CsrfInvalidException;
 use OpenEMR\Common\Csrf\CsrfUtils;
 use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\ClinicalCoPilot\Cache\BriefingCache;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetAllocator;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetConfig;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenCounter;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException;
@@ -167,6 +170,16 @@ if ($copilotTtl < 60 || $copilotTtl > 7200) {
 // PHI-clean closed-set openemr.copilot.evidence_source attribute.
 $evidenceSourceFactory = new EvidenceSourceFactory($clock, $logger);
 
+// Track 7 #1 Phase 2.1: deterministic chart-context token budget allocator.
+// Constructed inline because TokenBudgetConfig reads COPILOT_CHART_TOKEN_BUDGET
+// from the environment at construction (single-tenant v1).
+$tokenBudgetAllocator = new TokenBudgetAllocator(
+    tokenCounter: new TokenCounter(),
+    config: TokenBudgetConfig::fromEnvironment(),
+    clock: $clock,
+    logger: $logger,
+);
+
 $service = new CoPilotService(
     sessionManager:    new CoPilotSessionManager($clock, $logger, $signingKey, $copilotTtl),
     evidenceAssembler: $evidenceSourceFactory->forPatient(0),
@@ -175,6 +188,7 @@ $service = new CoPilotService(
     validator:         new PostGenerationValidator($logger),
     logger:            $logger,
     observability:     LangfuseObservabilityFactory::createFromEnvironment($logger),
+    tokenBudgetAllocator: $tokenBudgetAllocator,
     cache:             new BriefingCache($logger),
     evidenceSourceFactory: $evidenceSourceFactory,
 );

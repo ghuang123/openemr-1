@@ -12,6 +12,9 @@ use Monolog\Handler\StreamHandler;
 use Monolog\Logger;
 use OpenEMR\ClinicalCoPilot\Cache\BriefingCache;
 use OpenEMR\ClinicalCoPilot\Controller\CoPilotRestController;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetAllocator;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetConfig;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenCounter;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
@@ -145,6 +148,14 @@ if ($signingKey === '') {
     exit(1);
 }
 
+// Track 7 #1 Phase 2.1: deterministic chart-context token budget allocator.
+$tokenBudgetAllocator = new TokenBudgetAllocator(
+    tokenCounter: new TokenCounter(),
+    config: TokenBudgetConfig::fromEnvironment(),
+    clock: $clock,
+    logger: $logger,
+);
+
 $service = new CoPilotService(
     sessionManager:    new CoPilotSessionManager($clock, $logger, $signingKey),
     evidenceAssembler: new EvidenceAssembler($clock, $logger),
@@ -153,6 +164,7 @@ $service = new CoPilotService(
     validator:         new PostGenerationValidator($logger),
     logger:            $logger,
     observability:     LangfuseObservabilityFactory::createFromEnvironment($logger),
+    tokenBudgetAllocator: $tokenBudgetAllocator,
     cache:             new BriefingCache($logger),
 );
 

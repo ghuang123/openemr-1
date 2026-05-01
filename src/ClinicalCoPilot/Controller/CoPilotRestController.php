@@ -25,6 +25,9 @@ declare(strict_types=1);
 namespace OpenEMR\ClinicalCoPilot\Controller;
 
 use OpenEMR\ClinicalCoPilot\Cache\BriefingCache;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetAllocator;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetConfig;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenCounter;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException;
@@ -86,6 +89,15 @@ final class CoPilotRestController
         // held by the service for span-attribute tagging on each request.
         $evidenceSourceFactory = new EvidenceSourceFactory($clock, $logger);
 
+        // Track 7 #1 Phase 2.1: deterministic chart-context token budget
+        // allocator. Single-tenant; reads COPILOT_CHART_TOKEN_BUDGET once.
+        $tokenBudgetAllocator = new TokenBudgetAllocator(
+            tokenCounter: new TokenCounter(),
+            config: TokenBudgetConfig::fromEnvironment(),
+            clock: $clock,
+            logger: $logger,
+        );
+
         $this->service = new CoPilotService(
             sessionManager:    new CoPilotSessionManager($clock, $logger, $signingKey),
             evidenceAssembler: $evidenceSourceFactory->forPatient(0),
@@ -94,6 +106,7 @@ final class CoPilotRestController
             validator:         new PostGenerationValidator($logger),
             logger:            $logger,
             observability:     LangfuseObservabilityFactory::createFromEnvironment($logger),
+            tokenBudgetAllocator: $tokenBudgetAllocator,
             cache:             new BriefingCache($logger),
             evidenceSourceFactory: $evidenceSourceFactory,
         );

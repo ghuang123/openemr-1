@@ -26,6 +26,8 @@ use OpenEMR\ClinicalCoPilot\Cache\BriefingCache;
 use OpenEMR\ClinicalCoPilot\Dto\BriefingResponse;
 use OpenEMR\ClinicalCoPilot\Dto\ClarifyResponse;
 use OpenEMR\ClinicalCoPilot\Dto\SessionResponse;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\Exception\BudgetExhaustedException;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetAllocator;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceInterface;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
@@ -37,6 +39,7 @@ use OpenEMR\ClinicalCoPilot\Session\CoPilotSessionManager;
 use OpenEMR\ClinicalCoPilot\Validation\PostGenerationValidator;
 use OpenEMR\ClinicalCoPilot\Verification\VerificationLayer;
 use OpenEMR\ClinicalCoPilot\Verification\VerificationStatus;
+use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\SemConv\TraceAttributes;
 use OpenTelemetry\SemConv\TraceAttributeValues;
@@ -59,6 +62,8 @@ final class CoPilotService
         'clinical_copilot.validator_violation_detected',
         'clinical_copilot.briefing_generated',
         'clinical_copilot.clarify_generated',
+        'clinical_copilot.token_budget_overflow',
+        'clinical_copilot.token_budget_exhausted',
     ];
 
     private static function semConvAttr(string $name, string $fallback): string
@@ -104,6 +109,11 @@ final class CoPilotService
         private readonly PostGenerationValidator $validator,
         private readonly LoggerInterface         $logger,
         private readonly ObservabilityServiceInterface $observability,
+        // Track 7 #1 Phase 2.1: required token-budget allocator. Inserted
+        // before the existing optional params so the position-based contract
+        // PHP enforces (required-before-optional) is preserved. All known
+        // call sites use named-argument form, so no positional callers break.
+        private readonly TokenBudgetAllocator $tokenBudgetAllocator,
         private readonly ?BriefingCache          $cache = null,
         // Track 1 Phase 2.2: optional factory for span-attribute tagging.
         // Null in legacy unit tests; populated by REST/AJAX entry points.
@@ -120,6 +130,69 @@ final class CoPilotService
     private function resolvedEvidenceSource(): string
     {
         return $this->evidenceSourceFactory?->lastResolved() ?? 'sql';
+    }
+
+    /**
+     * Applies the deterministic token-budget allocator to the verified
+     * bundle's evidence and returns a new VerifiedBundle wrapping the
+     * compressed evidence. Emits the 6 telemetry attributes + overflow
+     * event from the source spec. On Critical-tier exhaustion, throws
+     * VerificationBlockedException(CannotAnswer) so callers route to the
+     * existing fallback pattern.
+     *
+     * @param 'briefing'|'clarify' $requestType
+     */
+    private function applyTokenBudget(VerifiedBundle $bundle, string $requestType): VerifiedBundle
+    {
+        $totalBudget = $this->tokenBudgetAllocator->config()->chartTokenBudget();
+        try {
+            $budgeted = $this->tokenBudgetAllocator->allocate($bundle->evidence, $totalBudget);
+        } catch (BudgetExhaustedException $e) {
+            $this->addSafeEvent('clinical_copilot.token_budget_exhausted', [
+                'openemr.copilot.request_type' => $requestType,
+                'openemr.copilot.token_budget.total' => $e->totalBudget,
+                'openemr.copilot.token_budget.critical_consumed' => $e->criticalConsumed,
+                'openemr.copilot.token_budget.heuristic_version' => \OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenCounter::VERSION,
+            ]);
+            $this->logger->warning('ClinicalCoPilot: token budget exhausted by Critical slices', [
+                'request_type'      => $requestType,
+                'total_budget'      => $e->totalBudget,
+                'critical_consumed' => $e->criticalConsumed,
+            ]);
+            throw new VerificationBlockedException(
+                status: VerificationStatus::CannotAnswer,
+                message: 'Chart context exceeds the configured token budget; route to manual review.',
+                previous: $e,
+            );
+        }
+
+        $report = $budgeted->report;
+        $this->setSafeCurrentSpanAttributes([
+            'openemr.copilot.token_budget.total' => $report->totalBudget,
+            'openemr.copilot.token_budget.consumed' => $report->consumed,
+            'openemr.copilot.token_budget.compressed_slices' => implode(',', $report->compressedSlices),
+            'openemr.copilot.token_budget.dropped_slices' => implode(',', $report->droppedSlices),
+            'openemr.copilot.token_budget.overflow' => $report->overflow,
+            'openemr.copilot.token_budget.heuristic_version' => $report->heuristicVersion,
+        ]);
+        if ($report->overflow) {
+            $this->addSafeEvent('clinical_copilot.token_budget_overflow', [
+                'openemr.copilot.request_type' => $requestType,
+                'openemr.copilot.token_budget.total' => $report->totalBudget,
+                'openemr.copilot.token_budget.consumed' => $report->consumed,
+                'openemr.copilot.token_budget.dropped_slices' => implode(',', $report->droppedSlices),
+            ]);
+        }
+
+        // Re-wrap the verified bundle around the budgeted evidence; status
+        // and flags carry forward unchanged (compression never changes the
+        // chart's verification posture).
+        return new VerifiedBundle(
+            evidence: $budgeted->bundle,
+            status: $bundle->status,
+            flags: $bundle->flags,
+            promptVersion: $bundle->promptVersion,
+        );
     }
 
     /**
@@ -297,6 +370,11 @@ final class CoPilotService
                         'openemr.copilot.cache_hit' => false,
                     ]);
                 }
+
+                // Track 7 #1 Phase 2.1: enforce the chart-context token budget.
+                // Compresses oversized slices in tier order; throws on Critical
+                // exhaustion (routed to CannotAnswer below).
+                $bundle = $this->applyTokenBudget($bundle, 'briefing');
 
                 $chartBlock = PromptRegistry::buildChartDataBlock($bundle);
                 $messages   = [
