@@ -8,9 +8,10 @@
  * it suitable for calls from within the patient chart UI.
  *
  * Actions (POST field `action`):
- *   session  — issue a short-lived co-pilot session token
- *   briefing — generate the pre-visit briefing
- *   clarify  — answer a same-session follow-up question
+ *   session         — issue a short-lived co-pilot session token
+ *   briefing        — generate the pre-visit briefing
+ *   clarify         — answer a same-session follow-up question
+ *   langfuse_health — admin-only Langfuse connectivity probe (no pid required)
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
@@ -46,6 +47,7 @@ use OpenEMR\ClinicalCoPilot\Support\LoggingSafetyGate;
 use OpenEMR\ClinicalCoPilot\Session\CoPilotSessionManager;
 use OpenEMR\ClinicalCoPilot\Validation\PostGenerationValidator;
 use OpenEMR\ClinicalCoPilot\Verification\VerificationLayer;
+use OpenEMR\ClinicalCoPilot\VisitCapture\TranscriptPersistenceService;
 use Psr\Clock\ClockInterface;
 
 header('Content-Type: application/json; charset=utf-8');
@@ -73,6 +75,23 @@ try {
     copilot_check_csrf();
 } catch (CsrfInvalidException) {
     copilot_error(403, 'ERR_CSRF_INVALID', 'CSRF validation failed');
+}
+
+// Admin-only health probe — answered before the patient ACL/squad gate so
+// operators without per-patient access can verify Langfuse connectivity.
+if (($_POST['action'] ?? '') === 'langfuse_health') {
+    if (!AclMain::aclCheckCore('admin', 'super')) {
+        copilot_error(403, 'ERR_PERMISSION_DENIED', 'Admin permission required');
+    }
+    try {
+        $healthLogger = new Logger('clinical_copilot');
+        $healthLogger->pushHandler(new StreamHandler('php://stderr', Logger::WARNING));
+        echo json_encode((new LangfuseObservabilityFactory())->healthProbe($healthLogger));
+    } catch (\Throwable) {
+        // Defensive: never 500 from this endpoint.
+        echo json_encode(['ok' => false, 'enabled' => true, 'reason' => 'internal_error']);
+    }
+    exit;
 }
 
 if (!AclMain::aclCheckCore('patients', 'demo') && !AclMain::aclCheckCore('patients', 'med')) {
@@ -173,6 +192,108 @@ try {
                 );
             }
             echo json_encode($service->clarify($token, $userId, $pid, $question)->toArray());
+            break;
+
+        // ── Session recording persistence ─────────────────────────────────
+
+        case 'session_record_start':
+            try {
+                $workflowSessionId = is_string($_POST['workflow_session_id'] ?? null)
+                    ? $_POST['workflow_session_id']
+                    : '';
+                $mode = is_string($_POST['mode'] ?? null) ? $_POST['mode'] : 'persisted';
+                $persistence = new TranscriptPersistenceService($logger);
+                $sessionId = $persistence->startSession($pid, $userId, $workflowSessionId, $mode);
+                if ($sessionId === null) {
+                    echo json_encode(['ok' => false, 'error' => 'Failed to start recording session']);
+                } else {
+                    echo json_encode(['ok' => true, 'session_id' => $sessionId]);
+                }
+            } catch (\Throwable $e) {
+                error_log('copilot session_record_start error: ' . $e->getMessage());
+                echo json_encode(['ok' => false, 'error' => 'Internal error starting recording session']);
+            }
+            break;
+
+        case 'session_record_event':
+            try {
+                $sessionIdIn     = is_string($_POST['session_id'] ?? null) ? $_POST['session_id'] : '';
+                $eventType       = is_string($_POST['event_type'] ?? null) ? $_POST['event_type'] : '';
+                $content         = is_string($_POST['content'] ?? null) ? $_POST['content'] : '';
+                $sourceTimestamp = is_string($_POST['source_timestamp'] ?? null)
+                    ? $_POST['source_timestamp']
+                    : gmdate('Y-m-d H:i:s');
+                $chunkSeq = isset($_POST['chunk_seq']) && is_numeric($_POST['chunk_seq'])
+                    ? (int) $_POST['chunk_seq']
+                    : 0;
+
+                if ($sessionIdIn === '' || $eventType === '') {
+                    echo json_encode(['ok' => false, 'error' => 'session_id and event_type are required']);
+                    break;
+                }
+
+                $persistence = new TranscriptPersistenceService($logger);
+                $persistence->recordEvent($sessionIdIn, $eventType, $content, $sourceTimestamp, $chunkSeq);
+                echo json_encode(['ok' => true]);
+            } catch (\Throwable $e) {
+                error_log('copilot session_record_event error: ' . $e->getMessage());
+                echo json_encode(['ok' => false, 'error' => 'Internal error recording event']);
+            }
+            break;
+
+        case 'session_record_close':
+            try {
+                $sessionIdIn = is_string($_POST['session_id'] ?? null) ? $_POST['session_id'] : '';
+                $status      = is_string($_POST['status'] ?? null) ? $_POST['status'] : 'completed';
+
+                if ($sessionIdIn === '') {
+                    echo json_encode(['ok' => false, 'error' => 'session_id is required']);
+                    break;
+                }
+
+                $persistence = new TranscriptPersistenceService($logger);
+                $persistence->closeSession($sessionIdIn, $status);
+                echo json_encode(['ok' => true]);
+            } catch (\Throwable $e) {
+                error_log('copilot session_record_close error: ' . $e->getMessage());
+                echo json_encode(['ok' => false, 'error' => 'Internal error closing recording session']);
+            }
+            break;
+
+        case 'session_record_inject_test_transcript':
+            $evalKeyHeader = $_SERVER['HTTP_X_COPILOT_EVAL_KEY'] ?? '';
+            $evalKeyEnv    = (string) (getenv('COPILOT_EVAL_KEY') ?: '');
+            if ($evalKeyEnv === '' || !hash_equals($evalKeyEnv, $evalKeyHeader)) {
+                http_response_code(403);
+                echo json_encode(['ok' => false, 'error' => 'Forbidden']);
+                exit;
+            }
+
+            try {
+                $workflowSessionId = is_string($_POST['workflow_session_id'] ?? null)
+                    ? $_POST['workflow_session_id']
+                    : '';
+                $transcript = is_string($_POST['transcript'] ?? null) ? $_POST['transcript'] : '';
+
+                $persistence = new TranscriptPersistenceService($logger);
+                $sessionId   = $persistence->startSession($pid, $userId, $workflowSessionId, 'persisted');
+                if ($sessionId === null) {
+                    echo json_encode(['ok' => false, 'error' => 'Failed to create injected session']);
+                    break;
+                }
+
+                $chunks = str_split($transcript, 5000) ?: [''];
+                $now    = gmdate('Y-m-d H:i:s');
+                foreach ($chunks as $seq => $chunk) {
+                    $persistence->recordEvent($sessionId, 'injected_test', $chunk, $now, $seq);
+                }
+
+                $persistence->closeSession($sessionId, 'completed');
+                echo json_encode(['ok' => true, 'session_id' => $sessionId]);
+            } catch (\Throwable $e) {
+                error_log('copilot session_record_inject_test_transcript error: ' . $e->getMessage());
+                echo json_encode(['ok' => false, 'error' => 'Internal error injecting test transcript']);
+            }
             break;
 
         default:
