@@ -785,6 +785,174 @@
     text-align: right;
 }
 
+/* ── Post-Visit Review ─────────────────────────────────────────────────── */
+.cp-review-section {
+    margin: 10px 0 18px;
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-md);
+    background: #fff;
+    box-shadow: var(--cp-shadow-soft);
+    overflow: hidden;
+}
+.cp-review-header {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--cp-border);
+    background: #f7f9fc;
+}
+.cp-review-title {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .04em;
+    color: var(--cp-text);
+    text-transform: uppercase;
+}
+.cp-review-subtext {
+    margin: 5px 0 0;
+    font-size: 12px;
+    color: var(--cp-text-secondary);
+}
+.cp-review-body {
+    padding: 12px 14px 14px;
+}
+.cp-review-progress {
+    margin: 0 0 10px;
+    font-size: 12px;
+    color: var(--cp-muted);
+}
+.cp-review-loading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--cp-muted);
+}
+.cp-review-loading .cp-spinner {
+    width: 16px;
+    height: 16px;
+    border-width: 2px;
+}
+.cp-review-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.cp-review-card {
+    border: 1px solid var(--cp-border);
+    border-left: 4px solid #94a3b8;
+    border-radius: var(--cp-radius-sm);
+    background: var(--cp-surface);
+    padding: 10px;
+}
+.cp-review-card--medication { border-left-color: var(--cp-teal); }
+.cp-review-card--problem { border-left-color: var(--cp-navy); }
+.cp-review-card--allergy { border-left-color: var(--cp-rose); }
+.cp-review-card--vital { border-left-color: var(--cp-amber); }
+.cp-review-card--accepted { background: #eefaf6; }
+.cp-review-card--edited { background: #f4f7ff; }
+.cp-review-card--rejected { background: #fdf2f2; }
+.cp-review-meta {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+}
+.cp-review-badge {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    border: 1px solid rgba(15, 23, 42, .12);
+}
+.cp-review-badge--medication { background: var(--cp-teal-light); color: var(--cp-teal); }
+.cp-review-badge--problem { background: #e8eef9; color: var(--cp-navy); }
+.cp-review-badge--allergy { background: var(--cp-rose-light); color: var(--cp-rose); }
+.cp-review-badge--vital { background: var(--cp-amber-light); color: var(--cp-amber); }
+.cp-review-badge--op { background: #f1f5f9; color: #334155; }
+.cp-review-title-text {
+    margin: 0 0 6px;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--cp-text);
+}
+.cp-review-copy {
+    margin: 0 0 6px;
+    font-size: 12px;
+    color: var(--cp-text-secondary);
+    line-height: 1.5;
+}
+.cp-review-quote {
+    margin: 0 0 8px;
+    padding: 8px 9px;
+    border-left: 3px solid #cbd5e1;
+    background: #f8fafc;
+    border-radius: 4px;
+    font-size: 12px;
+    color: #334155;
+}
+.cp-review-actions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+}
+.cp-review-btn {
+    font-size: 12px;
+    padding: 5px 9px;
+}
+.cp-review-btn--accept { color: #166534; border-color: #86efac; background: #f0fdf4; }
+.cp-review-btn--edit { color: #1e3a8a; border-color: #bfdbfe; background: #eff6ff; }
+.cp-review-btn--reject { color: #991b1b; border-color: #fecaca; background: #fef2f2; }
+.cp-review-edit-form {
+    margin-top: 8px;
+    padding: 8px;
+    border: 1px dashed var(--cp-border);
+    border-radius: 6px;
+    background: #fafcff;
+}
+.cp-review-edit-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 7px;
+}
+.cp-review-edit-row label {
+    font-size: 11px;
+    color: var(--cp-muted);
+    font-weight: 600;
+}
+.cp-review-input {
+    width: 100%;
+    border: 1px solid var(--cp-border);
+    border-radius: 4px;
+    font-size: 12px;
+    padding: 6px 7px;
+    color: var(--cp-text);
+}
+.cp-review-inline-status {
+    margin-top: 7px;
+    font-size: 12px;
+    color: var(--cp-muted);
+}
+.cp-review-inline-status--ok { color: #166534; }
+.cp-review-inline-status--warn { color: #92400e; }
+.cp-review-inline-status--err { color: #991b1b; }
+.cp-review-commit-wrap {
+    margin-top: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.cp-review-empty {
+    margin: 0;
+    font-size: 12px;
+    color: var(--cp-muted);
+}
+
 
 /* ── Buttons ──────────────────────────────────────────────────────────── */
 .cp-btn-primary {
@@ -1101,6 +1269,31 @@
                     </form>
                 </div>
 
+                {# Post-visit review section — hidden until summarize_visit returns proposals #}
+                <section id="cp-postvisit-review-section" class="cp-review-section" hidden>
+                    <div class="cp-review-header">
+                        <p class="cp-review-title">Post-Visit Review</p>
+                        <p id="cp-review-subtext" class="cp-review-subtext">
+                            Review each proposal before committing any chart updates.
+                        </p>
+                    </div>
+                    <div class="cp-review-body">
+                        <p id="cp-review-progress" class="cp-review-progress"></p>
+                        <div id="cp-review-loading" class="cp-review-loading" hidden>
+                            <div class="cp-spinner" role="status" aria-label="Loading"></div>
+                            Generating review proposals...
+                        </div>
+                        <div id="cp-review-list" class="cp-review-list"></div>
+                        <p id="cp-review-empty" class="cp-review-empty" hidden>No chart proposals were generated from this recording.</p>
+                        <div class="cp-review-commit-wrap">
+                            <button type="button" id="cp-review-commit-btn" class="cp-btn-primary" disabled>
+                                Commit Accepted Updates
+                            </button>
+                            <span id="cp-review-commit-status" class="cp-review-inline-status" aria-live="polite"></span>
+                        </div>
+                    </div>
+                </section>
+
                 {# Live transcript area — shown when session recording is active or has content #}
                 <div id="cp-transcript-section" class="cp-transcript-section" hidden>
                     <hr class="cp-divider">
@@ -1136,6 +1329,13 @@
         autoGeneratePending: false,
         briefingData: null,
         clarifications: [],
+        proposalSet: null,
+        proposalReviewState: {},
+        _activeRecordingSessionId: null,
+        _sessionFinalEventCount: 0,
+        _summarizingVisit: false,
+        _commitInFlight: false,
+        _reviewCommitted: false,
         _prevFocus: null,
         _expireTimer: null,
 
@@ -1175,6 +1375,14 @@
         $transcriptSection: null,
         $transcript:        null,
         $followupPresets:   null,
+        $postVisitReviewSection: null,
+        $reviewSubtext:     null,
+        $reviewProgress:    null,
+        $reviewLoading:     null,
+        $reviewList:        null,
+        $reviewEmpty:       null,
+        $reviewCommitBtn:   null,
+        $reviewCommitStatus: null,
 
         /* Action cards — patient questions (verifier) and clinician actions (validator) */
         $patientQuestionsCard: null,
@@ -1222,6 +1430,14 @@
         CP.$transcriptSection = $('#cp-transcript-section');
         CP.$transcript        = $('#cp-transcript');
         CP.$followupPresets   = $('#cp-followup-presets');
+        CP.$postVisitReviewSection = $('#cp-postvisit-review-section');
+        CP.$reviewSubtext     = $('#cp-review-subtext');
+        CP.$reviewProgress    = $('#cp-review-progress');
+        CP.$reviewLoading     = $('#cp-review-loading');
+        CP.$reviewList        = $('#cp-review-list');
+        CP.$reviewEmpty       = $('#cp-review-empty');
+        CP.$reviewCommitBtn   = $('#cp-review-commit-btn');
+        CP.$reviewCommitStatus = $('#cp-review-commit-status');
 
         CP.$patientQuestionsCard = $('#cp-patient-questions-card');
         CP.$patientQuestionsList = $('#cp-patient-questions-list');
@@ -1287,6 +1503,28 @@
             }
             CP.$clarifyInput.val(q).trigger('input').focus();
         });
+        CP.$reviewList.on('click', '.cp-review-accept', function () {
+            CP._reviewProposalAction($(this).closest('.cp-review-card').attr('data-proposal-id'), 'accepted');
+        });
+        CP.$reviewList.on('click', '.cp-review-reject', function () {
+            CP._reviewProposalAction($(this).closest('.cp-review-card').attr('data-proposal-id'), 'rejected');
+        });
+        CP.$reviewList.on('click', '.cp-review-edit-toggle', function () {
+            var $card = $(this).closest('.cp-review-card');
+            $card.find('.cp-review-edit-form').prop('hidden', false);
+            $card.find('.cp-review-inline-status').text('Edit fields, then save edit.').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
+        });
+        CP.$reviewList.on('click', '.cp-review-edit-cancel', function () {
+            var $card = $(this).closest('.cp-review-card');
+            $card.find('.cp-review-edit-form').prop('hidden', true);
+            $card.find('.cp-review-inline-status').text('');
+        });
+        CP.$reviewList.on('click', '.cp-review-edit-save', function () {
+            CP._submitEditedProposal($(this).closest('.cp-review-card'));
+        });
+        CP.$reviewCommitBtn.on('click', function () {
+            CP._commitReviewedProposals();
+        });
 
         /* Action cards — progressive disclosure toggles */
         CP.$patientQuestionsMore.on('click', function () {
@@ -1337,12 +1575,14 @@
         CP._sessionSecs                    = 0;
         CP._activeRecordingSessionId       = null;
         CP._chunkSeq                       = 0;
+        CP._sessionFinalEventCount      = 0;
 
         CP._recognition.onresult = function (event) {
             for (var i = event.resultIndex; i < event.results.length; i++) {
                 if (event.results[i].isFinal) {
                     var finalText = event.results[i][0].transcript;
                     CP._sessionText += finalText + ' ';
+                    CP._sessionFinalEventCount++;
                     /* Persist final chunk — only when a recording session is active */
                     if (CP._activeRecordingSessionId) {
                         var seq = CP._chunkSeq++;
@@ -1411,8 +1651,16 @@
         CP._sessionActive            = true;
         CP._sessionText              = '';
         CP._sessionSecs              = 0;
+        CP._sessionFinalEventCount   = 0;
         CP._activeRecordingSessionId = null;
         CP._chunkSeq                 = 0;
+        CP.proposalSet = null;
+        CP.proposalReviewState = {};
+        CP._reviewCommitted = false;
+        CP.$postVisitReviewSection.prop('hidden', true);
+        CP.$reviewCommitStatus.text('');
+        CP.$reviewList.empty();
+        CP.$reviewEmpty.prop('hidden', true);
 
         CP.$transcriptSection.prop('hidden', false);
         CP.$transcript.empty();
@@ -1450,6 +1698,8 @@
     };
 
     CP._sessionStop = function () {
+        var capturedSessionId = CP._activeRecordingSessionId;
+        var capturedEventCount = CP._sessionFinalEventCount;
         CP._sessionActive = false;
         if (CP._recognition) { try { CP._recognition.stop(); } catch (e) {} }
         if (CP._sessionTimerHandle) {
@@ -1460,7 +1710,6 @@
         CP.$sessionBtnLabel.text('Start Session');
         CP.$sessionTimer.prop('hidden', true);
         if (!CP._sessionText.trim()) { CP.$transcriptSection.prop('hidden', true); }
-
         /* Persist session close — fire-and-forget; failure is silent */
         if (CP._activeRecordingSessionId) {
             var closingId = CP._activeRecordingSessionId;
@@ -1475,6 +1724,7 @@
                 console.warn('[copilot] session_record_close failed for session ' + closingId);
             });
         }
+        CP._summarizeVisitAfterStop(capturedSessionId, capturedEventCount);
     };
 
     /* ── Open / Close ───────────────────────────────────────────────────── */
@@ -1577,8 +1827,15 @@
         CP.expiresAt     = null;
         CP.briefingData  = null;
         CP.clarifications = [];
+        CP.proposalSet = null;
+        CP.proposalReviewState = {};
         CP.errorMsg      = null;
         CP.autoGeneratePending = false;
+        CP._activeRecordingSessionId = null;
+        CP._sessionFinalEventCount = 0;
+        CP._summarizingVisit = false;
+        CP._commitInFlight = false;
+        CP._reviewCommitted = false;
         /* Reset DOM to initial state for next open */
         CP.$statePregen.prop('hidden', false);
         CP.$stateLoading.prop('hidden', true);
@@ -1602,6 +1859,14 @@
         CP.$clarifySubmit.prop('disabled', false);
         CP.$clarifyLoadRow.prop('hidden', true);
         CP.$charHint.text('');
+        CP.$postVisitReviewSection.prop('hidden', true);
+        CP.$reviewLoading.prop('hidden', true);
+        CP.$reviewProgress.text('');
+        CP.$reviewSubtext.text('Review each proposal before committing any chart updates.');
+        CP.$reviewList.empty();
+        CP.$reviewEmpty.prop('hidden', true);
+        CP.$reviewCommitBtn.prop('disabled', true).text('Commit Accepted Updates');
+        CP.$reviewCommitStatus.text('').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
         CP._sessionStop();
         CP._sessionText = '';
         CP.$transcript.empty();
@@ -1886,6 +2151,292 @@
         /* Scroll to the new entry */
         CP.$clarifyLog[0].scrollIntoView({ behavior: 'smooth', block: 'end' });
         CP.$clarifyInput.focus();
+    };
+
+    CP._generateClientSessionId = function () {
+        var seed = Date.now().toString(16) + Math.floor(Math.random() * 1e9).toString(16);
+        return 'sess-' + seed.slice(0, 20);
+    };
+
+    CP._getWorkflowSessionId = function () {
+        var metadata = (CP.briefingData && CP.briefingData.trace_metadata) || {};
+        return metadata.workflow_session_id
+            || metadata.copilot_workflow_session_id
+            || '';
+    };
+
+    CP._summarizeVisitAfterStop = function (recordingSessionId, eventCount) {
+        if (CP._summarizingVisit) {
+            return;
+        }
+        if (eventCount <= 0) {
+            CP.$postVisitReviewSection.prop('hidden', false);
+            CP.$reviewProgress.text('');
+            CP.$reviewList.empty();
+            CP.$reviewLoading.prop('hidden', true);
+            CP.$reviewEmpty.prop('hidden', false);
+            CP.$reviewCommitBtn.prop('disabled', true);
+            CP.$reviewSubtext.text('No transcript events were captured in this recording.');
+            return;
+        }
+
+        var workflowSessionId = CP._getWorkflowSessionId();
+        CP._summarizingVisit = true;
+        CP.$postVisitReviewSection.prop('hidden', false);
+        CP.$reviewList.empty();
+        CP.$reviewEmpty.prop('hidden', true);
+        CP.$reviewLoading.prop('hidden', false);
+        CP.$reviewProgress.text('Preparing post-visit proposals...');
+        CP.$reviewCommitBtn.prop('disabled', true);
+        CP.$reviewCommitStatus.text('').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
+        CP.$reviewSubtext.text('Summarizing transcript into reviewable chart proposals.');
+
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action: 'summarize_visit',
+            pid: CP.pid,
+            session_id: recordingSessionId || '',
+            workflow_session_id: workflowSessionId
+        })
+        .done(function (data) {
+            CP._renderProposalSet(data || null);
+        })
+        .fail(function (xhr) {
+            CP.$reviewList.empty();
+            CP.$reviewEmpty.prop('hidden', false).text(CP._extractError(xhr, 'Unable to summarize the visit right now.'));
+            CP.$reviewProgress.text('');
+            CP.$reviewSubtext.text('You can continue charting manually.');
+            CP.$reviewCommitBtn.prop('disabled', true);
+        })
+        .always(function () {
+            CP._summarizingVisit = false;
+            CP.$reviewLoading.prop('hidden', true);
+        });
+    };
+
+    CP._renderProposalSet = function (proposalSet) {
+        var proposals = (proposalSet && Array.isArray(proposalSet.proposals)) ? proposalSet.proposals : [];
+        CP.proposalSet = proposalSet || { proposals: [] };
+        CP.proposalReviewState = {};
+        CP._reviewCommitted = false;
+        CP.$reviewList.empty();
+        CP.$reviewCommitStatus.text('').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
+        CP.$reviewCommitBtn.text('Commit Accepted Updates').prop('disabled', true);
+        CP.$postVisitReviewSection.prop('hidden', false);
+
+        if (proposals.length === 0) {
+            CP.$reviewEmpty.prop('hidden', false);
+            CP.$reviewProgress.text('');
+            CP.$reviewSubtext.text('No chart proposals were generated from this recording.');
+            return;
+        }
+
+        CP.$reviewEmpty.prop('hidden', true);
+        CP.$reviewSubtext.text((proposalSet && proposalSet.summary_text) ? proposalSet.summary_text : 'Review and confirm each proposal before chart commit.');
+
+        proposals.forEach(function (proposal) {
+            var category = String(proposal.category || '').toLowerCase();
+            var operation = String(proposal.operation || 'add');
+            var fields = proposal.fields || {};
+            var displayTitle = CP._cleanInlineText(fields.title || proposal.title || (category + ' update'));
+            var $card = $('<article class="cp-review-card">')
+                .attr('data-proposal-id', proposal.proposal_id || '')
+                .addClass('cp-review-card--' + category);
+            var $meta = $('<div class="cp-review-meta">').appendTo($card);
+            $('<span class="cp-review-badge cp-review-badge--' + category + '">')
+                .text(category || 'proposal')
+                .appendTo($meta);
+            $('<span class="cp-review-badge cp-review-badge--op">')
+                .text(operation)
+                .appendTo($meta);
+            $('<p class="cp-review-title-text">').text(displayTitle || 'Untitled proposal').appendTo($card);
+            $('<p class="cp-review-copy">').text('Rationale: ' + CP._cleanInlineText(proposal.rationale || 'None provided.')).appendTo($card);
+            $('<blockquote class="cp-review-quote">').text(CP._cleanInlineText(proposal.evidence_quote || 'No supporting quote available.')).appendTo($card);
+
+            var $actions = $('<div class="cp-review-actions">').appendTo($card);
+            $('<button type="button" class="cp-btn-secondary cp-review-btn cp-review-btn--accept cp-review-accept">').text('Accept').appendTo($actions);
+            $('<button type="button" class="cp-btn-secondary cp-review-btn cp-review-btn--edit cp-review-edit-toggle">').text('Edit').appendTo($actions);
+            $('<button type="button" class="cp-btn-secondary cp-review-btn cp-review-btn--reject cp-review-reject">').text('Reject').appendTo($actions);
+
+            var $editForm = $('<div class="cp-review-edit-form" hidden>').appendTo($card);
+            Object.keys(fields).forEach(function (fieldKey) {
+                var fieldValue = fields[fieldKey];
+                if (fieldValue && typeof fieldValue === 'object') {
+                    return;
+                }
+                var $row = $('<div class="cp-review-edit-row">').appendTo($editForm);
+                $('<label>').text(fieldKey).appendTo($row);
+                $('<input type="text" class="cp-review-input">')
+                    .attr('data-field-key', fieldKey)
+                    .val(fieldValue == null ? '' : String(fieldValue))
+                    .appendTo($row);
+            });
+            var $editActions = $('<div class="cp-review-actions">').appendTo($editForm);
+            $('<button type="button" class="cp-btn-secondary cp-review-btn cp-review-btn--edit cp-review-edit-save">').text('Save edit').appendTo($editActions);
+            $('<button type="button" class="cp-btn-secondary cp-review-btn cp-review-edit-cancel">').text('Cancel').appendTo($editActions);
+            $('<p class="cp-review-inline-status" aria-live="polite">').appendTo($card);
+
+            CP.$reviewList.append($card);
+            CP.proposalReviewState[proposal.proposal_id] = {
+                review_status: 'pending',
+                doctor_edited_fields: null
+            };
+        });
+
+        CP._updateReviewProgress();
+    };
+
+    CP._reviewProposalAction = function (proposalId, reviewStatus) {
+        if (!proposalId || CP._commitInFlight || CP._reviewCommitted) {
+            return;
+        }
+        CP._submitProposalReview(proposalId, reviewStatus, null);
+    };
+
+    CP._submitEditedProposal = function ($card) {
+        if (!$card || !$card.length || CP._commitInFlight || CP._reviewCommitted) {
+            return;
+        }
+        var proposalId = $card.attr('data-proposal-id');
+        var editedFields = {};
+        $card.find('.cp-review-input').each(function () {
+            var key = String($(this).attr('data-field-key') || '');
+            if (!key) {
+                return;
+            }
+            editedFields[key] = String($(this).val() || '');
+        });
+        CP._submitProposalReview(proposalId, 'edited', editedFields);
+    };
+
+    CP._submitProposalReview = function (proposalId, reviewStatus, editedFields) {
+        var payload = {
+            csrf_token_form: CP.csrf,
+            action: 'proposal_review',
+            pid: CP.pid,
+            proposal_id: proposalId,
+            review_status: reviewStatus
+        };
+        if (reviewStatus === 'edited') {
+            payload.doctor_edited_fields = JSON.stringify(editedFields || {});
+        }
+
+        var $card = CP.$reviewList.find('.cp-review-card[data-proposal-id="' + proposalId + '"]');
+        var $status = $card.find('.cp-review-inline-status');
+        $status.text('Saving review...').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
+
+        $.post(CP.ajaxUrl, payload)
+            .done(function () {
+                CP.proposalReviewState[proposalId] = {
+                    review_status: reviewStatus,
+                    doctor_edited_fields: reviewStatus === 'edited' ? (editedFields || {}) : null
+                };
+                $card
+                    .removeClass('cp-review-card--accepted cp-review-card--edited cp-review-card--rejected')
+                    .addClass('cp-review-card--' + reviewStatus);
+                if (reviewStatus === 'edited') {
+                    $card.find('.cp-review-edit-form').prop('hidden', true);
+                }
+                $status.text('Review saved.').addClass('cp-review-inline-status--ok');
+                CP._updateReviewProgress();
+            })
+            .fail(function (xhr) {
+                $status
+                    .text(CP._extractError(xhr, 'Unable to save this review right now.'))
+                    .removeClass('cp-review-inline-status--ok cp-review-inline-status--warn')
+                    .addClass('cp-review-inline-status--err');
+            });
+    };
+
+    CP._updateReviewProgress = function () {
+        var proposals = (CP.proposalSet && Array.isArray(CP.proposalSet.proposals)) ? CP.proposalSet.proposals : [];
+        var total = proposals.length;
+        var reviewed = 0;
+        proposals.forEach(function (proposal) {
+            var state = CP.proposalReviewState[proposal.proposal_id];
+            if (state && state.review_status && state.review_status !== 'pending') {
+                reviewed++;
+            }
+        });
+        if (total > 0) {
+            CP.$reviewProgress.text(reviewed + ' of ' + total + ' proposals reviewed');
+        } else {
+            CP.$reviewProgress.text('');
+        }
+        CP.$reviewCommitBtn.prop('disabled', !(total > 0 && reviewed === total) || CP._commitInFlight || CP._reviewCommitted);
+    };
+
+    CP._commitReviewedProposals = function () {
+        if (CP._commitInFlight || CP._reviewCommitted) {
+            return;
+        }
+
+        var proposals = (CP.proposalSet && Array.isArray(CP.proposalSet.proposals)) ? CP.proposalSet.proposals : [];
+        var commitTargets = [];
+        proposals.forEach(function (proposal) {
+            var state = CP.proposalReviewState[proposal.proposal_id];
+            if (!state) {
+                return;
+            }
+            if (state.review_status === 'accepted' || state.review_status === 'edited') {
+                commitTargets.push({
+                    proposal_id: proposal.proposal_id,
+                    review_status: state.review_status,
+                    doctor_edited_fields: state.doctor_edited_fields
+                });
+            }
+        });
+
+        if (commitTargets.length === 0) {
+            CP.$reviewCommitStatus.text('No accepted proposals to commit.').removeClass('cp-review-inline-status--ok cp-review-inline-status--err').addClass('cp-review-inline-status--warn');
+            return;
+        }
+
+        CP._commitInFlight = true;
+        CP.$reviewCommitBtn.prop('disabled', true).text('Committing...');
+        CP.$reviewCommitStatus.text('Committing accepted updates...').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
+
+        var chain = $.Deferred().resolve();
+        commitTargets.forEach(function (target) {
+            chain = chain.then(function () {
+                var postData = {
+                    csrf_token_form: CP.csrf,
+                    action: 'chart_commit',
+                    pid: CP.pid,
+                    proposal_id: target.proposal_id
+                };
+                if (target.review_status === 'edited') {
+                    postData.doctor_edited_fields = JSON.stringify(target.doctor_edited_fields || {});
+                }
+                return $.post(CP.ajaxUrl, postData)
+                    .done(function (data) {
+                        var $card = CP.$reviewList.find('.cp-review-card[data-proposal-id="' + target.proposal_id + '"]');
+                        var $status = $card.find('.cp-review-inline-status');
+                        var status = (data && data.status) ? String(data.status) : '';
+                        if (status === 'duplicate') {
+                            $status.text('Duplicate: update was already committed.').removeClass('cp-review-inline-status--ok cp-review-inline-status--err').addClass('cp-review-inline-status--warn');
+                        } else if (status === 'failed') {
+                            $status.text(CP._cleanInlineText(data.error || 'Commit failed.')).removeClass('cp-review-inline-status--ok cp-review-inline-status--warn').addClass('cp-review-inline-status--err');
+                        } else {
+                            $status.text('Saved to chart.').removeClass('cp-review-inline-status--warn cp-review-inline-status--err').addClass('cp-review-inline-status--ok');
+                        }
+                    })
+                    .fail(function (xhr) {
+                        var $card = CP.$reviewList.find('.cp-review-card[data-proposal-id="' + target.proposal_id + '"]');
+                        var $status = $card.find('.cp-review-inline-status');
+                        $status.text(CP._extractError(xhr, 'Commit failed for this proposal.')).removeClass('cp-review-inline-status--ok cp-review-inline-status--warn').addClass('cp-review-inline-status--err');
+                    });
+            });
+        });
+
+        chain.always(function () {
+            CP._commitInFlight = false;
+            CP._reviewCommitted = true;
+            CP.$reviewCommitBtn.prop('disabled', true).text('Commit Complete');
+            CP.$reviewCommitStatus.text('Commit finished. Review state has been locked.').removeClass('cp-review-inline-status--warn cp-review-inline-status--err').addClass('cp-review-inline-status--ok');
+            CP.$reviewList.find('button,input').prop('disabled', true);
+            CP.proposalReviewState = {};
+        });
     };
 
     /* ── Helpers ────────────────────────────────────────────────────────── */
