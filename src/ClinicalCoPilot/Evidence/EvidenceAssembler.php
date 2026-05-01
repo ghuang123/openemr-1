@@ -42,6 +42,48 @@ class EvidenceAssembler
     /** Maximum number of recent lab results to surface in the briefing. */
     private const MAX_LABS = 10;
 
+    /**
+     * Hardcoded fallback labels for standard rule_action_category and rule_action keys.
+     * Used when the list_options DB rows are missing (e.g. schema drift or fresh install
+     * before seed data is applied). Keys are the canonical option_id values from database.sql.
+     *
+     * @var array<string, string>
+     */
+    private const FALLBACK_RULE_LABELS = [
+        // rule_action_category
+        'act_cat_assess'  => 'Assessment',
+        'act_cat_edu'     => 'Education',
+        'act_cat_exam'    => 'Examination',
+        'act_cat_inter'   => 'Intervention',
+        'act_cat_measure' => 'Measurement',
+        'act_cat_treat'   => 'Treatment',
+        'act_cat_remind'  => 'Reminder',
+        // rule_action items
+        'act_bp'                    => 'Blood Pressure',
+        'act_influvacc'             => 'Influenza Vaccine',
+        'act_tobacco'               => 'Tobacco',
+        'act_wt'                    => 'Weight',
+        'act_bmi'                   => 'BMI',
+        'act_nutrition'             => 'Nutrition',
+        'act_exercise'              => 'Exercise',
+        'act_pneumovacc'            => 'Pneumococcal Vaccine',
+        'act_hemo_a1c'              => 'Hemoglobin A1C',
+        'act_urine_alb'             => 'Urine Microalbumin',
+        'act_eye'                   => 'Opthalmic',
+        'act_foot'                  => 'Podiatric',
+        'act_mammo'                 => 'Mammogram',
+        'act_pap'                   => 'Pap Smear',
+        'act_colon_cancer_screen'   => 'Colon Cancer Screening',
+        'act_prostate_cancer_screen' => 'Prostate Cancer Screening',
+        'act_lab_inr'               => 'INR',
+        'act_soc_sec'               => 'Social Security Number',
+        'act_penicillin_allergy'    => 'Penicillin Allergy',
+        'act_appointment'           => 'Appointment',
+        // Bare keys observed in the wild when rules fire without proper list_options seed
+        'do'       => 'Action',
+        'past_due' => 'Past Due',
+    ];
+
     public function __construct(
         private readonly ClockInterface $clock,
         private readonly LoggerInterface $logger,
@@ -451,6 +493,27 @@ class EvidenceAssembler
         $categoryLabels = $this->fetchListOptionLabels('rule_action_category');
         $itemLabels     = $this->fetchListOptionLabels('rule_action');
 
+        return $this->resolveReminderLabels($rawActions, $categoryLabels, $itemLabels);
+    }
+
+    /**
+     * Applies label resolution to a raw actions array.
+     *
+     * Resolution chain for each key: DB list_options → FALLBACK_RULE_LABELS → raw key.
+     *
+     * Extracted as a protected method so tests can inject raw action arrays and
+     * controlled (empty) label maps without needing a live DB or clinical_rules.php.
+     *
+     * @param list<mixed>           $rawActions
+     * @param array<string, string> $categoryLabels DB-sourced category labels (may be empty)
+     * @param array<string, string> $itemLabels     DB-sourced item labels (may be empty)
+     * @return list<array{category: string, item: string, due_status: string}>
+     */
+    protected function resolveReminderLabels(
+        array $rawActions,
+        array $categoryLabels,
+        array $itemLabels
+    ): array {
         $reminders = [];
         foreach ($rawActions as $action) {
             if (!is_array($action) || empty($action['due_status'])) {
@@ -461,12 +524,15 @@ class EvidenceAssembler
             $dueStatus = (string) ($action['due_status'] ?? 'due');
 
             $reminders[] = [
-                'category'   => $categoryLabels[$category] ?? $category,
-                'item'       => $itemLabels[$item] ?? $item,
+                'category'   => $categoryLabels[$category]
+                    ?? self::FALLBACK_RULE_LABELS[$category]
+                    ?? $category,
+                'item'       => $itemLabels[$item]
+                    ?? self::FALLBACK_RULE_LABELS[$item]
+                    ?? $item,
                 'due_status' => $dueStatus,
             ];
         }
-
         return $reminders;
     }
 
