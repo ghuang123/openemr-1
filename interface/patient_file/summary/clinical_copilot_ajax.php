@@ -36,6 +36,7 @@ use OpenEMR\Common\Csrf\CsrfUtils;
 use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\ClinicalCoPilot\Cache\BriefingCache;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException;
 use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
@@ -160,15 +161,23 @@ if ($copilotTtl < 60 || $copilotTtl > 7200) {
     $copilotTtl = 900;
 }
 
+// Track 1 Phase 2.3: resolve the read-side evidence source via the factory.
+// Pid is not yet known at boot for the briefing/clarify path; pass 0 as a
+// placeholder — flag resolution is pid-independent in v1. The factory is
+// also injected so CoPilotService can tag the active span with the
+// PHI-clean closed-set openemr.copilot.evidence_source attribute.
+$evidenceSourceFactory = new EvidenceSourceFactory($clock, $logger);
+
 $service = new CoPilotService(
     sessionManager:    new CoPilotSessionManager($clock, $logger, $signingKey, $copilotTtl),
-    evidenceAssembler: new EvidenceAssembler($clock, $logger),
+    evidenceAssembler: $evidenceSourceFactory->forPatient(0),
     verificationLayer: new VerificationLayer($logger),
     llmClient:         new OpenRouterClient($apiKey, $logger, $llmModel, $llmBaseUrl),
     validator:         new PostGenerationValidator($logger),
     logger:            $logger,
     observability:     LangfuseObservabilityFactory::createFromEnvironment($logger),
     cache:             new BriefingCache($logger),
+    evidenceSourceFactory: $evidenceSourceFactory,
 );
 
 try {
