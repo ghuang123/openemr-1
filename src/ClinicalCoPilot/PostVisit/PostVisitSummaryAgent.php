@@ -23,7 +23,9 @@ use OpenEMR\ClinicalCoPilot\PostVisit\PromptTemplates\PostVisitSummaryPrompt;
 use OpenEMR\Common\Database\QueryUtils;
 use Psr\Log\LoggerInterface;
 
-final class PostVisitSummaryAgent
+// Not `final` so the in-suite TestablePostVisitSummaryAgent can override
+// protected hooks (callLlm, fetchTranscript, fetchChartContext) for testing.
+class PostVisitSummaryAgent
 {
     public function __construct(
         private readonly EvidenceAssembler $evidenceAssembler,

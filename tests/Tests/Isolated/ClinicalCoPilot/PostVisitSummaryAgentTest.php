@@ -216,4 +216,24 @@ final class RecordingObservabilityService implements ObservabilityServiceInterfa
     {
         return '0123456789abcdef0123456789abcdef';
     }
+
+    /** @var list<array{name:string,value:float|int|string,dataType:string,traceId:?string,discriminator:?string}> */
+    public array $scores = [];
+
+    public function emitTraceScore(
+        string $name,
+        float|int|string $value,
+        string $dataType,
+        ?string $comment = null,
+        ?string $traceId = null,
+        ?string $discriminator = null,
+    ): void {
+        $this->scores[] = [
+            'name' => $name,
+            'value' => $value,
+            'dataType' => $dataType,
+            'traceId' => $traceId,
+            'discriminator' => $discriminator,
+        ];
+    }
 }
