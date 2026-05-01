@@ -1,220 +1,217 @@
-# FHIR Hybrid Plan — Handoff for Tomorrow's Agent
+# FHIR Hybrid Plan — Autonomous Handoff for Tomorrow's Agent
+
+**You are tomorrow's agent.** Read this entire document before doing anything. Do not stop to ask the user clarifying questions about scope, sandbox choice, or library preference — those are decided below. Only check in with the user at the four named DoD checkpoints.
 
 **Status as of:** 2026-05-01 EOB
-**Last commit on branch `feature/clinical-copilot-mvp-clean`:** `e1db1732c`
+**Last commit on branch `feature/clinical-copilot-mvp-clean`:** check `git log -1`
 **Deployed to:** Railway (`openemr-app-production.up.railway.app`)
+**Tonight's last work:** closed loop shipped, reminder humanization fix in progress.
 
 ---
 
-## Tonight's accomplishment (the closed loop ships)
+## Hard-locked decisions you MUST NOT relitigate
 
-- Voice transcript persistence + post-visit summary agent + doctor review UI + chart write through OpenEMR services + encrypted audit log via real upstream `CryptoGen` + Langfuse Sessions wiring + edit-delta scoring + 110 PHPUnit tests / 213 assertions all green
-- 38 commits on the branch
-- 4 new DB tables on Railway: `copilot_session`, `copilot_transcript_event`, `copilot_proposal_review`, `copilot_chart_audit`
-- Doctor sees: panel works, post-visit review section appears after recording, accept/edit/reject flows, "Saved to chart" status
+These were debated and decided before you started. Treat as constants.
 
----
-
-## What's NOT done (for tomorrow's planning)
-
-The FHIR hybrid architecture. Below is what we've researched and what tomorrow's agent should do.
-
----
-
-## The strategic question, in plain English
-
-**Today:** Co-Pilot reads chart data via direct SQL (fast, internal-only). Writes via OpenEMR's internal service classes (also internal-only). This is great for the local OpenEMR install but useless for selling to clinics running Epic, Cerner, or any other EHR.
-
-**The goal:** make the Co-Pilot **launchable from any FHIR-capable EHR** as a SMART-on-FHIR app — read the patient's chart via FHIR endpoints, generate a briefing, eventually write back via FHIR.
-
-**The honest reality discovered today (Opus critique findings):**
-
-1. **OpenEMR upstream already has comprehensive FHIR R4 READ endpoints** at `/apis/default/fhir/*`. We just don't use them — `EvidenceAssembler` self-documents as a "Decision 3 deviation" from FHIR-first design.
-
-2. **OpenEMR upstream has FHIR WRITE endpoints for ONLY 6 resources:** Patient, Practitioner, Organization, MedicationDispense, QuestionnaireResponseForm, Person. **The 4 resources our Co-Pilot writes (Condition, AllergyIntolerance, MedicationRequest, Observation) have empty stub `insertOpenEMRRecord()` methods** in `src/Services/FHIR/Traits/FhirServiceBaseEmptyTrait.php` lines 42-50. Verified.
-
-3. **My earlier plan claim "internal services stay as engine, FHIR routes call them later"** was naive. The FHIR write routes don't exist AND would require building all the `parseFhirResource` + `insertOpenEMRRecord` plumbing per resource. **6-8 weeks of new work, not a "later — small lift."**
-
-4. **Lossy FHIR mappings already exist.** `FhirAllergyIntoleranceService.php:138-152` collapses 8 OpenEMR severity values to 3 FHIR criticality values. Bundle-hash parity tests would pass; clinical recommendations would silently drift.
-
-5. **Clinical reminders (the rules engine output) have NO FHIR mapping.** OpenEMR's `test_rules_clinic()` (~3500 lines, drives the patient-question section) has no FHIR equivalent. Briefing quality degrades materially on the FHIR path.
-
-6. **Tests directly instantiate `EvidenceAssembler` in 3+ places** — `clinical_copilot_ajax.php:165, 383`, `CoPilotRestController.php:85`, `PostVisitSummaryAgentTest.php:105`. The "1-week pure refactor" claim was wrong; refactor must be 2-phase under feature flag.
-
----
-
-## Honest 90-day deliverable (what to actually promise)
-
-> **Co-Pilot reads can come from FHIR for 4 resources (Patient, Condition, AllergyIntolerance, Observation) against 1 external sandbox; writes still SQL; clinical reminders still OpenEMR-only.**
-
-NOT "hybrid for everything." NOT "cross-EHR write-back." Be honest in sales conversations.
-
----
-
-## The 5 risks tomorrow's agent should track
-
-| # | Risk | Mitigation |
+| Question | Locked answer | Reason |
 |---|---|---|
-| 1 | "Internal services as canonical write engine" is fictional for our 4 resources | Drop FHIR-write claim from v1 roadmap; explicit capability matrix saying so |
-| 2 | OpenEMR FHIR mappers lossy; parity tests pass while output silently drifts | Field-level parity with explicit `KNOWN_FHIR_LOSSY_FIELDS` registry; CI fails on new lossy fields |
-| 3 | Cache hit rate collapses to ~0% in dual-source mode (different bundle shapes hash differently) | Canonicalize bundle shape BEFORE hashing; deploy-day cache flush procedure |
-| 4 | SMART client integration is 4-6 weeks not 2-3; needs Epic App Orchard paperwork | Start app registration paperwork on day 1 in parallel with code |
-| 5 | Track 1 refactor breaks 3+ direct-instantiation call sites; legacy `interface/` has no DI container | Two-phase refactor under feature flag; legacy class implements interface BEFORE constructor change |
+| **Multi-tenancy?** | **Single-tenant v1.** Document the limit. | Multi-tenant adds 1-2 weeks across tracks for v1 with no sales benefit. Defer to v2. |
+| **First external EHR sandbox?** | **SMART Health IT** (`https://launch.smarthealthit.org`). | Free, no paperwork, FHIR R4, US Core compliant. Epic App Orchard takes weeks of paperwork — start that in parallel as a paper track but do NOT block engineering on it. |
+| **FHIR client library?** | **Roll-your-own** with Guzzle + existing `OpenEMR\FHIR\R4` model classes. | No PHP FHIR client library has a healthy 2-year maintenance trajectory. Existing OpenEMR FHIR model classes already cover the resources. Guzzle is in vendor. |
+| **Session storage on Railway?** | **Defer Redis to a separate P1 task** (already in `TaskQueue.md`). Run on ephemeral `/tmp` for now. | Out of FHIR plan scope. Surfaces as a separate redeploy-session-loss bug. |
+| **FHIR write paths?** | **Stay 100% SQL for v1.** Document in capability matrix. | OpenEMR upstream's `FhirServiceBaseEmptyTrait` empty-stubs the write methods for our 4 chart-write resources. Building those is 6-8 weeks of upstream contribution. Out of v1 scope. |
+| **Bundle transactions?** | **Out of scope for v1.** | Not in OpenEMR upstream. Won't ship. |
+| **R4 vs R5?** | **R4 only.** | R5 not required by ONC. R4 is the certification bar. Don't future-proof. |
+
+If a sub-decision arises that isn't covered above, **default to the simplest, most reversible option.** Document the choice in your output spec. Do not page the user.
 
 ---
 
-## The 8-track plan (revised after Opus critique)
+## Reality grounded in the codebase (verified)
+
+Do NOT trust earlier hand-wavy claims. Verified facts:
+
+1. **OpenEMR has comprehensive FHIR R4 READ endpoints** at `/apis/default/fhir/*` (876-line route map at `apis/routes/_rest_routes_fhir_r4_us_core_3_1_0.inc.php`). Reads cover Patient, Condition, AllergyIntolerance, Observation, Encounter, MedicationRequest, Immunization, DocumentReference, etc.
+
+2. **FHIR WRITE endpoints exist for ONLY 6 resources:** Patient, Practitioner, Organization, MedicationDispense, QuestionnaireResponseForm, Person. Our 4 chart-write resources (Condition, AllergyIntolerance, MedicationRequest, Observation) have **empty stub** `insertOpenEMRRecord()` methods in `src/Services/FHIR/Traits/FhirServiceBaseEmptyTrait.php` lines 42-50. Verified.
+
+3. **Lossy FHIR mappings exist.** `FhirAllergyIntoleranceService.php:138-152` collapses 8 OpenEMR severity values → 3 FHIR criticality values. Bundle-hash parity tests would pass while clinical recommendations silently drift.
+
+4. **Clinical reminders have NO FHIR mapping.** `library/clinical_rules.php` (~3500 lines, drives the patient-question section) has no equivalent FHIR resource. Briefing quality on the FHIR path **will degrade** without a separate `RemindersSourceInterface`.
+
+5. **Direct-instantiation call sites for `EvidenceAssembler`:** verified at `interface/patient_file/summary/clinical_copilot_ajax.php:165, 383`, `src/ClinicalCoPilot/Controller/CoPilotRestController.php:85`, `tests/Tests/Isolated/ClinicalCoPilot/PostVisitSummaryAgentTest.php:105`. Refactor must be 2-phase under feature flag — NOT a one-shot.
+
+6. **OpenEMR is a SMART Authorization Server, not a client.** `src/RestControllers/SMART/SMARTAuthorizationController.php` confirms. We must build the client side from scratch.
+
+---
+
+## The honest 90-day deliverable
+
+> **Co-Pilot reads can come from FHIR for 4 resources (Patient, Condition, AllergyIntolerance, Observation) against the SMART Health IT sandbox; writes still SQL; clinical reminders still OpenEMR-only.**
+
+That's it. NOT "hybrid for everything." NOT "cross-EHR write-back." NOT 7 resources. NOT R5.
+
+If the user asks "can it work with my Epic?" — the honest answer is: "Read-only via SMART-on-FHIR launch, for 4 USCDI core resources, in v1. Write-back via FHIR is v2."
+
+---
+
+## Critical path (revised after Opus critique)
 
 ```
 Track 8 (test infra)  ──────────────┐
                                     │
 Track 7 #1 (token budget guard) ────┤
                                     ▼
-Track 1 (read interface refactor — 2 phases under feature flag)
+Track 1 (read interface refactor — 2-phase under feature flag)
                                     │
                   ┌─────────────────┼──────────────────┐
                   ▼                 ▼                  ▼
             Track 6              Track 3            Track 7 #2-#7
         (Phase 1 evidence    (SMART client —    (verifier refactor,
-         types: immun.+      4-6 weeks, NOT     PHI consent gate,
-         surgical+gaps)      2-3; needs Epic    schema bump, etc)
-                             paperwork day 1)
+         types)              4-6 weeks, NOT     consent gates,
+                             2-3)               schema bump)
                                     │
                                     ▼
-                              Track 2 (FHIR adapter — 4 resources only:
-                                       Patient, Condition,
-                                       AllergyIntolerance, Observation.
-                                       Defer DocumentReference,
-                                       MedicationRequest, Encounter to v1.1)
+                              Track 2 (FHIR adapter — 4 resources only)
                                     │
                                     ▼
                               Track 5 (hybrid orchestrator)
                                     │
                                     ▼
                        External-EHR readiness gate
-                       (1 sandbox, 4 resources, end-to-end)
 
-Track 4 (writes): STAY 100% SQL FOR V1. Don't touch FHIR write path.
-                  Document as v2 item with separate dedicated owner.
+Track 4 (writes): STAY 100% SQL FOR V1.
 ```
 
-**Critical path:** Track 8 → Track 1 → Track 3 → Track 2 → Track 5 → readiness gate.
 **Realistic timeline:** 14-19 weeks, NOT 12.
 
 ---
 
-## Definition of Done — applies to every track
+## What you do this morning — autonomously
 
-A track is done when ALL of:
+### Step 0 — Read context, no checkin needed (~15 min)
 
-1. Code merged to master, behind off-by-default feature flag
-2. Unit + integration + parity tests green; coverage delta ≥ 0
-3. Field-level parity tests where the track touches read/write paths
-4. Telemetry (Langfuse spans + OTel traces) emitting for new code paths
-5. Documentation updated (`ARCHITECTURE.md`, `COVERAGE_MATRIX.md`)
-6. Smoke-tested on Railway with screenshot/video evidence
-7. Performance benchmark recorded (p50 + p95 latency before/after)
-8. Code review (1 approval; 2 for safety-critical files: `VerificationLayer`, `PostVisitChartWriter`)
-9. Rollback validated by flipping the feature flag off
-10. Risk-register entry closed or carried with explicit status
+1. This file
+2. `docs/TaskQueue.md` deferred section
+3. `docs/superpowers/specs/2026-05-01-tomorrow-planning-input.md`
+4. `ARCHITECTURE.md` (recent updates committed `e6e251ce6`)
 
----
+### Step 1 — Dispatch 4 spec subagents in PARALLEL (do NOT serialize them, ~30 sec dispatch, ~20 min run)
 
-## Top 5 things missing from the plan that MUST be added
+Use **Opus 4.7** model for all four. Each writes a spec doc to `docs/superpowers/specs/2026-05-02-*.md`. Do not implement code — only specs.
 
-1. **Explicit "writes stay SQL for v1" line** in the v1 plan, plus a public capability matrix that says so
-2. **External EHR readiness acceptance gate** — Patient + Conditions + AllergyIntolerance + Observations working end-to-end against ONE external sandbox (Epic OR SMART Health IT) before declaring Track 2 done
-3. **Canonicalization layer + bundle-hash migration plan** with deploy-day cache flush procedure
-4. **FHIR adapter observability spec** — define span names, attributes, error events BEFORE Track 2 starts
-5. **Multi-tenancy decision** — single-tenant v1 (documented limit) OR multi-tenant from day 1 with per-site FHIR endpoint config and token store
+**Subagent A — Capability matrix + risk register:**
+- Output 1: `docs/COPILOT_FHIR_CAPABILITY_MATRIX.md` — table of every clinical surface (read + write), columns: SQL today / FHIR R4 endpoint exists / Co-Pilot uses it / v1 deliverable / v2 deferred. End with a one-paragraph "what we promise" + "what we don't."
+- Output 2: `docs/COPILOT_FHIR_RISK_REGISTER.md` — 5+ risks with mitigation, owner placeholders, status (open/mitigated/accepted).
 
----
+**Subagent B — Track 1 (read interface refactor) detailed spec:**
+- Output: `docs/superpowers/specs/2026-05-02-track1-read-interface-refactor.md`
+- Two-phase design: legacy `EvidenceAssembler` IMPLEMENTS `EvidenceSourceInterface` first (no constructor change); then a separate phase swaps call sites. Feature flag `COPILOT_EVIDENCE_SOURCE=sql|fhir|auto`.
+- Telemetry additions (`openemr.copilot.evidence_source` span attribute).
+- Parity test rig design (dual-adapter against same OpenEMR instance, NOT HAPI — HAPI is a smoke test, not parity).
+- Field-level parity with `KNOWN_FHIR_LOSSY_FIELDS` registry (CI fails if a new lossy field added without registry entry).
+- DoD per the template below.
 
-## What the agent should do tomorrow morning
+**Subagent C — Track 3 (SMART client) detailed spec:**
+- Output: `docs/superpowers/specs/2026-05-02-track3-smart-on-fhir-client.md`
+- Acknowledge OpenEMR is a SMART AS, not client. Build client from scratch.
+- 4-6 weeks realistic, including Epic App Orchard paperwork (paper track parallel; engineering uses SMART Health IT sandbox).
+- Token refresh + 401 retry + silent re-auth + user-modal fallback design.
+- DoD per template.
 
-### First (no code, ~30 min)
+**Subagent D — Track 7 #1 (token budget guard) detailed spec:**
+- Output: `docs/superpowers/specs/2026-05-02-track7-token-budget.md`
+- Hard cap on chart block (8000 tokens default, env-configurable).
+- Per-evidence-type allocator with deterministic compression (e.g., immunizations: latest-of-each-CVX + summarize old; family hx: structured columns only, never longtext).
+- Test fixture: 75-year-old multi-comorbid synthetic patient.
+- HARD prerequisite for Phase 1 evidence types — block their merge until this lands.
+- DoD per template.
 
-1. Read this doc + `docs/superpowers/specs/2026-05-01-tomorrow-planning-input.md` (5 background research outputs)
-2. Read `docs/TaskQueue.md` for the broader closed-loop status
-3. Read the FHIR research finding section in `ARCHITECTURE.md` (commit `e6e251ce6`) — wait, NOT YET ADDED — this is a doc gap to fix tomorrow
+### Step 2 — While subagents run, you commit small wins (~10 min)
 
-### Then dispatch in parallel (Opus 4.7 for the substantive work)
+These don't need user input — just do them:
 
-**Subagent A — Capability Matrix v1 + Risk Register**
-Outputs:
-- `docs/COPILOT_FHIR_CAPABILITY_MATRIX.md` listing every clinical surface (read + write) with: SQL today / FHIR R4 endpoint exists / Co-Pilot uses it / v1 deliverable / v2 deferred
-- `docs/COPILOT_FHIR_RISK_REGISTER.md` with the 5 risks above + 5+ more identified, with mitigations and owners
+1. **Apply the existing reminder humanization fix** (shipped tonight as commit `<check git log>`) to `ARCHITECTURE.md` under the "Evidence pipeline" section as a footnote about defensive label fallback. Single-line addition.
+2. **Add a section to `ARCHITECTURE.md`** titled "FHIR strategy (v1 read-only, v2 write-back)" that summarizes the 90-day deliverable above. ~15 lines.
 
-**Subagent B — Track 1 detailed spec (the read refactor)**
-Outputs `docs/superpowers/specs/2026-05-02-track1-read-interface-refactor.md` covering:
-- Two-phase refactor design (legacy `EvidenceAssembler` implements `EvidenceSourceInterface` first, no constructor change; THEN switch call sites)
-- Feature flag plumbing (`COPILOT_EVIDENCE_SOURCE=sql|fhir|auto`)
-- Telemetry additions (`openemr.copilot.evidence_source` span attribute, categorical)
-- Parity test rig design (dual-adapter against same OpenEMR instance)
-- Definition of Done per the template above
+Commit message: `docs(architecture): document v1 FHIR strategy + reminder fallback note`
 
-**Subagent C — Track 3 detailed spec (SMART client)**
-Outputs `docs/superpowers/specs/2026-05-02-track3-smart-on-fhir-client.md` covering:
-- The fact that OpenEMR is a SMART Authorization Server, NOT a client
-- We must build the client side from scratch
-- Realistic 4-6 weeks including Epic App Orchard paperwork (start day 1)
-- Token refresh + 401 retry resilience
-- SMART Health IT sandbox as primary test target
-- Definition of Done per the template above
+### Step 3 — Validate spec subagent outputs (~15 min)
 
-**Subagent D — Track 7 #1 detailed spec (token budget guard)**
-Outputs `docs/superpowers/specs/2026-05-02-track7-token-budget.md` covering:
-- Hard cap on chart block size (e.g., 8000 tokens)
-- Per-evidence-type token allocator with deterministic compression strategies
-- Tested against a synthetic 75-year-old multi-comorbid patient
-- This is a HARD prerequisite for any new evidence types (Phase 1)
-- Definition of Done per the template above
+When all 4 spec agents return:
+1. `git log --oneline -10` confirms 4 new spec docs committed
+2. Read each spec yourself; sanity-check: does it follow the DoD template? Does it acknowledge the locked decisions above?
+3. If a spec violates a locked decision (e.g., proposes multi-tenant from day 1), reject and re-dispatch with explicit constraint reminder.
 
-### After all 4 specs return
+### Step 4 — Write a Track 1 implementation prompt (~20 min)
 
-Agent commits the specs, updates `docs/TaskQueue.md` deferred section to reflect the new track structure, and posts a final summary identifying the next actionable Track 1 implementation prompt for execution.
+Take Subagent B's Track 1 spec. Distill it into a single self-contained implementation prompt for a fresh Sonnet 4.6 (or Opus 4.7) coding subagent. Format matches the W2/W3a/W3b/W4 prompts you'll find in conversation history (search for "W2 Voice Persistence" template style).
 
-**Do NOT implement code in any of these specs.** Tomorrow morning is purely planning + spec writing.
+The prompt is the artifact. Save to `docs/superpowers/plans/2026-05-02-track1-implementation-prompt.md`.
+
+### Step 5 — CHECK IN WITH USER #1 (Definition of Done #1)
+
+Surface to user:
+> "Track 1 implementation prompt is ready at `docs/superpowers/plans/2026-05-02-track1-implementation-prompt.md`. Definition of Done for the Track 1 implementation: [paste DoD here]. Approve to dispatch implementation subagent, OR push back on the DoD."
+
+Wait. Do not implement until user responds.
 
 ---
 
-## What we have agreed on (cross-reference for the agent)
+## Definition of Done — applied to every track
 
-- **B + i** — wait for FHIR research before evidence-type implementation; gitignore restored upstream files (latter still pending)
-- **Phase 1 evidence types** (immunizations + surgical history + care_gaps) — DEFERRED until Track 1 + Track 7 #1 ship
-- **Phase 2/3 evidence types** (social, family, mental health, ADLs) — DEFERRED indefinitely; need 42 CFR Part 2 consent gate, third-party PHI redaction, Proposal.category schema bump
-- **HMAC TTL** — bumped 5min→15min (commit `dc0a2ee4a`), env-configurable via `COPILOT_SESSION_TTL_SECONDS`
-- **Real CryptoGen** — swapped from W6 minimal stub to upstream's full version (commit `dc0a2ee4a`)
-- **Langfuse Sessions** — wired via `langfuse.session.id` attribute (commit `d3f7f73da`)
+Every track is done when ALL of:
 
----
+1. ✅ Code merged to master, behind off-by-default feature flag
+2. ✅ Unit + integration + parity tests green; coverage delta ≥ 0
+3. ✅ Field-level parity tests where the track touches read/write paths (with `KNOWN_FHIR_LOSSY_FIELDS` registry entries for any lossy mapping)
+4. ✅ Telemetry — Langfuse spans + OTel traces emitting for new code paths
+5. ✅ Documentation — `ARCHITECTURE.md` + `COVERAGE_MATRIX.md` updated
+6. ✅ Smoke-tested on Railway with screenshot or video evidence
+7. ✅ Performance benchmark recorded (p50 + p95 latency before/after) in `docs/copilot-observability.md`
+8. ✅ Code review (1 approval; 2 for safety-critical files: `VerificationLayer`, `PostVisitChartWriter`, `EvidenceSourceInterface`)
+9. ✅ Rollback validated by flipping the feature flag off
+10. ✅ Risk-register entry closed or carried with explicit status
 
-## What we still don't have answers on
-
-1. **Multi-tenancy:** single-tenant v1 or multi-tenant from day 1?
-2. **First external EHR sandbox to target:** Epic, SMART Health IT, or Athena? (Epic requires App Orchard paperwork; SMART Health IT is a free reference sandbox.)
-3. **FHIR client library choice:** roll-your-own with Guzzle + existing `OpenEMR\FHIR\R4` model classes, or import a third-party library?
-4. **Session storage on Railway:** ephemeral (`/tmp` files, lose on redeploy) or persistent (Redis service)?
-
-The agent should note these as open questions in the capability matrix.
+**You only ask the user about Definition of Done at the 4 checkpoints listed below. Everything else, decide and proceed.**
 
 ---
 
-## Files referenced (verify these still exist tomorrow)
+## The 4 checkpoints where you DO check in with the user
 
-- `src/ClinicalCoPilot/Evidence/EvidenceAssembler.php` (header self-documents Decision 3 deviation)
-- `src/ClinicalCoPilot/PostVisit/PostVisitChartWriter.php` (4 chart-write targets)
-- `src/Services/FHIR/Traits/FhirServiceBaseEmptyTrait.php` (the empty-stub plumbing for the 9 unsupported resources)
-- `src/Services/FHIR/FhirPatientService.php:905-922` (the ONE working write delegation pattern; reference for how it should look)
-- `apis/routes/_rest_routes_fhir_r4_us_core_3_1_0.inc.php` (876-line route map; only 6 POST/PUT routes total)
-- `src/RestControllers/SMART/SMARTAuthorizationController.php` (OpenEMR is SMART AS, not client)
-- `interface/patient_file/summary/clinical_copilot_ajax.php:165, 383` (direct EvidenceAssembler instantiation, no DI)
-- `tests/Tests/Isolated/ClinicalCoPilot/PostVisitSummaryAgentTest.php:105` (test fixture coupling)
-- `src/Services/FHIR/FhirAllergyIntoleranceService.php:138-152` (lossy severity mapping)
-- `library/clinical_rules.php` (~3500 lines, the rules engine that powers reminders — no FHIR mapping)
+1. **After Step 4** — user approves the Track 1 implementation prompt + its DoD before dispatch. **The first coding starts only with explicit approval.**
+2. **After Track 1 implementation lands** — user approves DoD met before Track 1 is closed.
+3. **After Tracks 2 + 3 + 5 land (FHIR adapter + SMART client + orchestrator)** — user approves the external-EHR readiness gate criteria before declaring v1 read-side done.
+4. **Before any v2 scope expansion** — user approves before you start FHIR write-back work or evidence-type Phase 2.
+
+**Anywhere else, decide and proceed.** Document your decisions in commit messages and relevant specs.
+
+---
+
+## What NOT to do (autonomy guardrails)
+
+- ❌ Do not page the user about library choice, sandbox choice, multi-tenancy, R4 vs R5, write-vs-read scope. **Locked above.**
+- ❌ Do not implement code in Step 1-3. Spec writing only.
+- ❌ Do not skip the parity test rig. Every adapter that touches the read path needs dual-adapter parity.
+- ❌ Do not trust HAPI sandbox parity as cross-vendor signal — it's a smoke test only.
+- ❌ Do not ship Phase 1 evidence types before Track 7 #1 (token budget) lands — they are coupled.
+- ❌ Do not promise FHIR writes in v1 sales conversations. The capability matrix is your truth source.
+- ❌ Do not let Track 2 (FHIR adapter) ship before Track 3 (SMART client) — Track 2 needs auth tokens to function.
+- ❌ Do not let two parallel tracks both edit `VerificationLayer.php` or `EvidenceAssembler.php`. Sequence them.
+
+---
+
+## Cross-references for context (read these to ground yourself, do not edit them)
+
+- `docs/superpowers/specs/2026-05-01-tomorrow-planning-input.md` — 5 background research outputs (LLM-judge, schema drift, latency, audit, alerts)
+- `docs/LANGFUSE_GUIDE.md` — current observability inventory
+- `docs/COPILOT_PROPOSAL_SCHEMA.md` — closed-loop schema (will need v2.0.0 bump for new evidence types in Phase 2)
+- `docs/TaskQueue.md` — deferred items
+- `docs/RAILWAY_DEPLOY_TONIGHT.md` — what shipped tonight
+- Tonight's commits: search `git log --oneline 0a59eecbf..HEAD`
 
 ---
 
 ## END OF HANDOFF
 
-If you're reading this, you're tomorrow's agent. Start with the "First" section above. Don't implement code. Write specs. Be honest about the FHIR write gap.
+You have everything. Do not wait for clarification. Make decisions, document them, surface only at the 4 named checkpoints. Be efficient. Be honest. The user trusts you.
