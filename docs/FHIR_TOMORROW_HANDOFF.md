@@ -15,11 +15,11 @@ These were debated and decided before you started. Treat as constants.
 
 | Question | Locked answer | Reason |
 |---|---|---|
-| **Multi-tenancy?** | **Single-tenant v1.** Document the limit. | Multi-tenant adds 1-2 weeks across tracks for v1 with no sales benefit. Defer to v2. |
-| **First external EHR sandbox?** | **SMART Health IT** (`https://launch.smarthealthit.org`). | Free, no paperwork, FHIR R4, US Core compliant. Epic App Orchard takes weeks of paperwork — start that in parallel as a paper track but do NOT block engineering on it. |
-| **FHIR client library?** | **Roll-your-own** with Guzzle + existing `OpenEMR\FHIR\R4` model classes. | No PHP FHIR client library has a healthy 2-year maintenance trajectory. Existing OpenEMR FHIR model classes already cover the resources. Guzzle is in vendor. |
+| **Multi-tenancy?** | **Single-tenant v1.** Document the limit. | Multi-tenant adds work across tracks for v1 with no sales benefit. Defer to v2. |
+| **First external EHR sandbox?** | **SMART Health IT** (`https://launch.smarthealthit.org`). | Free, no paperwork, FHIR R4, US Core compliant. Epic App Orchard requires registration paperwork — start that as a paper track in parallel but do NOT block engineering on it. |
+| **FHIR client library?** | **Roll-your-own** with Guzzle + existing `OpenEMR\FHIR\R4` model classes. | No PHP FHIR client library has a healthy long-term maintenance trajectory. Existing OpenEMR FHIR model classes already cover the resources. Guzzle is in vendor. |
 | **Session storage on Railway?** | **Defer Redis to a separate P1 task** (already in `TaskQueue.md`). Run on ephemeral `/tmp` for now. | Out of FHIR plan scope. Surfaces as a separate redeploy-session-loss bug. |
-| **FHIR write paths?** | **Stay 100% SQL for v1.** Document in capability matrix. | OpenEMR upstream's `FhirServiceBaseEmptyTrait` empty-stubs the write methods for our 4 chart-write resources. Building those is 6-8 weeks of upstream contribution. Out of v1 scope. |
+| **FHIR write paths?** | **Stay 100% SQL for v1.** Document in capability matrix. | OpenEMR upstream's `FhirServiceBaseEmptyTrait` empty-stubs the write methods for our 4 chart-write resources. Building those is substantial upstream contribution work. Out of v1 scope. |
 | **Bundle transactions?** | **Out of scope for v1.** | Not in OpenEMR upstream. Won't ship. |
 | **R4 vs R5?** | **R4 only.** | R5 not required by ONC. R4 is the certification bar. Don't future-proof. |
 
@@ -45,17 +45,21 @@ Do NOT trust earlier hand-wavy claims. Verified facts:
 
 ---
 
-## The honest 90-day deliverable
+## The honest v1 deliverable
 
 > **Co-Pilot reads can come from FHIR for 4 resources (Patient, Condition, AllergyIntolerance, Observation) against the SMART Health IT sandbox; writes still SQL; clinical reminders still OpenEMR-only.**
 
 That's it. NOT "hybrid for everything." NOT "cross-EHR write-back." NOT 7 resources. NOT R5.
 
+This is the scope. Ship this when DoD is met for every track in the dependency graph below — not on a calendar date.
+
 If the user asks "can it work with my Epic?" — the honest answer is: "Read-only via SMART-on-FHIR launch, for 4 USCDI core resources, in v1. Write-back via FHIR is v2."
 
 ---
 
-## Critical path (revised after Opus critique)
+## Dependency graph — what must be true before what
+
+The graph is what matters, not durations. Each track ships when its prerequisites are true AND its DoD criteria pass — not when a calendar says so.
 
 ```
 Track 8 (test infra)  ──────────────┐
@@ -68,8 +72,10 @@ Track 1 (read interface refactor — 2-phase under feature flag)
                   ▼                 ▼                  ▼
             Track 6              Track 3            Track 7 #2-#7
         (Phase 1 evidence    (SMART client —    (verifier refactor,
-         types)              4-6 weeks, NOT     consent gates,
-                             2-3)               schema bump)
+         types)              build from         consent gates,
+                             scratch; OpenEMR   schema bump)
+                             is SMART AS, not
+                             client)
                                     │
                                     ▼
                               Track 2 (FHIR adapter — 4 resources only)
@@ -83,20 +89,27 @@ Track 1 (read interface refactor — 2-phase under feature flag)
 Track 4 (writes): STAY 100% SQL FOR V1.
 ```
 
-**Realistic timeline:** 14-19 weeks, NOT 12.
+**Sequencing rules (enforce these, not deadlines):**
+
+- Track 8 + Track 7 #1 must be true before Track 1.
+- Track 1 must be true before Track 6, Track 3, Track 7 #2-#7.
+- Track 3 must be true before Track 2 (Track 2 needs auth tokens; without SMART launch, Track 2 is dead work).
+- Track 2 must be true before Track 5.
+- Track 5 + external-EHR readiness gate must both be true before declaring v1 read-side done.
+- Track 4 (FHIR writes) is explicitly out of v1 — don't even start it.
 
 ---
 
 ## What you do this morning — autonomously
 
-### Step 0 — Read context, no checkin needed (~15 min)
+### Step 0 — Read context, no checkin needed
 
 1. This file
 2. `docs/TaskQueue.md` deferred section
 3. `docs/superpowers/specs/2026-05-01-tomorrow-planning-input.md`
 4. `ARCHITECTURE.md` (recent updates committed `e6e251ce6`)
 
-### Step 1 — Dispatch 4 spec subagents in PARALLEL (do NOT serialize them, ~30 sec dispatch, ~20 min run)
+### Step 1 — Dispatch 4 spec subagents in PARALLEL (do NOT serialize them)
 
 Use **Opus 4.7** model for all four. Each writes a spec doc to `docs/superpowers/specs/2026-05-02-*.md`. Do not implement code — only specs.
 
@@ -115,7 +128,7 @@ Use **Opus 4.7** model for all four. Each writes a spec doc to `docs/superpowers
 **Subagent C — Track 3 (SMART client) detailed spec:**
 - Output: `docs/superpowers/specs/2026-05-02-track3-smart-on-fhir-client.md`
 - Acknowledge OpenEMR is a SMART AS, not client. Build client from scratch.
-- 4-6 weeks realistic, including Epic App Orchard paperwork (paper track parallel; engineering uses SMART Health IT sandbox).
+- Epic App Orchard registration is paperwork that runs in parallel as a separate paper track. Engineering does NOT block on it — engineering uses SMART Health IT sandbox.
 - Token refresh + 401 retry + silent re-auth + user-modal fallback design.
 - DoD per template.
 
@@ -127,23 +140,23 @@ Use **Opus 4.7** model for all four. Each writes a spec doc to `docs/superpowers
 - HARD prerequisite for Phase 1 evidence types — block their merge until this lands.
 - DoD per template.
 
-### Step 2 — While subagents run, you commit small wins (~10 min)
+### Step 2 — While subagents run, you commit small wins
 
 These don't need user input — just do them:
 
 1. **Apply the existing reminder humanization fix** (shipped tonight as commit `<check git log>`) to `ARCHITECTURE.md` under the "Evidence pipeline" section as a footnote about defensive label fallback. Single-line addition.
-2. **Add a section to `ARCHITECTURE.md`** titled "FHIR strategy (v1 read-only, v2 write-back)" that summarizes the 90-day deliverable above. ~15 lines.
+2. **Add a section to `ARCHITECTURE.md`** titled "FHIR strategy (v1 read-only, v2 write-back)" that summarizes the v1 deliverable above. Keep it short — single section, no calendar promises.
 
 Commit message: `docs(architecture): document v1 FHIR strategy + reminder fallback note`
 
-### Step 3 — Validate spec subagent outputs (~15 min)
+### Step 3 — Validate spec subagent outputs
 
 When all 4 spec agents return:
 1. `git log --oneline -10` confirms 4 new spec docs committed
 2. Read each spec yourself; sanity-check: does it follow the DoD template? Does it acknowledge the locked decisions above?
 3. If a spec violates a locked decision (e.g., proposes multi-tenant from day 1), reject and re-dispatch with explicit constraint reminder.
 
-### Step 4 — Write a Track 1 implementation prompt (~20 min)
+### Step 4 — Write a Track 1 implementation prompt
 
 Take Subagent B's Track 1 spec. Distill it into a single self-contained implementation prompt for a fresh Sonnet 4.6 (or Opus 4.7) coding subagent. Format matches the W2/W3a/W3b/W4 prompts you'll find in conversation history (search for "W2 Voice Persistence" template style).
 
