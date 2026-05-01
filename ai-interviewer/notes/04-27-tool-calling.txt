@@ -1,0 +1,68 @@
+LECTURE: Tool Calling with LLMs — April 27, 2026
+Instructor: Jacob Plumb (Gauntlet AI)
+
+SUMMARY
+AI agents and tool calling — the mental model for tool invocation via LangChain and vanilla OpenAI,
+emphasizing security via code isolation and tool-set definition.
+
+CORE CONCEPT: WHAT IS TOOL CALLING?
+
+Tool calling allows an LLM to interact with external functions or APIs to retrieve real-time data
+or perform specific actions. The LLM decides WHEN to call a tool; the code decides HOW to execute it.
+
+The key phrase: "The model decides which tool to use, but the local code executes it."
+
+Tool Calling Control Loop:
+1. User sends message to application
+2. Application sends message + list of available tools to LLM
+3. LLM returns: either (a) text response, or (b) tool_call request with arguments
+4. If tool_call: application executes the function locally
+5. Application sends result back to LLM
+6. LLM generates final human-readable answer
+
+WHY TOOL CALLING MATTERS
+
+Security:
+- LLM never has direct access to sensitive data (API keys, databases)
+- Code handles argument validation, retries, error handling
+- Isolates system communication in application code
+
+Use Cases:
+- Customer support agents (query databases, update records)
+- Coding assistants (read/edit files, run commands)
+- Accessing Slack, Confluence, Calendar for context
+- Any sequential process / runbook workflow
+
+TOOL COMPONENTS
+Every tool requires:
+1. Name — primary factor in LLM's tool selection decision
+2. Description — critical; determines WHEN model invokes the tool
+3. Arguments schema — types, descriptions, required fields
+4. ID — matches request to response (essential for parallel tool calls)
+
+KEY RULE: The tool's name and description are the primary factors in LLM tool selection.
+Better description = more reliable invocation.
+
+TOOLS vs SKILLS vs MCP
+- Tool: explicit code function; LLM suggests, code executes; safer for external systems
+- Skill: described workflow (markdown); agent/LLM runs the logic itself
+- MCP Server: another safe way for LLM to communicate with specific external resources (Slack, Calendar)
+
+LANGCHAIN vs VANILLA OPENAI
+- LangChain: abstraction layer, easier schema definition via Zod, integrates with LangSmith
+- Vanilla OpenAI: more explicit control, requires manual tool schema definition
+- Analogy: Express vs raw Node.js, Axios vs native fetch
+
+CONFIGURATION BEST PRACTICES
+- Set temperature=0 for consistent, deterministic tool selection
+- Full tool list must be resent with every API call (LLM has no memory across requests)
+- LLM may call tools in parallel OR sequentially (when one tool's output feeds the next)
+
+DEPLOYMENT OPTIONS
+- Vercel: connect GitHub repo, auto-deploy
+- Render: auto-detects Dockerfile, deploys as web service
+- Docker: containerize for local testing + cloud deployment
+
+IMPORTANT INSIGHT
+"OpenAI does not call back to your server. Your server calls OpenAI, OpenAI returns tool call
+instructions, your code executes the tools locally, then your code calls OpenAI again with results."
