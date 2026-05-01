@@ -321,6 +321,7 @@ try {
                 $writerResult = (new PostVisitChartWriter())->commitProposalSet($proposalSet, $userId);
                 echo json_encode([
                     'ok' => true,
+                    'results' => is_array($writerResult['results'] ?? null) ? $writerResult['results'] : [],
                     'result' => $writerResult,
                 ]);
             } catch (\Throwable $e) {

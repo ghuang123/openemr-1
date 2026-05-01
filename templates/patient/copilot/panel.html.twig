@@ -2373,17 +2373,30 @@
 
         var proposals = (CP.proposalSet && Array.isArray(CP.proposalSet.proposals)) ? CP.proposalSet.proposals : [];
         var commitTargets = [];
+        var commitProposals = [];
         proposals.forEach(function (proposal) {
             var state = CP.proposalReviewState[proposal.proposal_id];
             if (!state) {
                 return;
             }
             if (state.review_status === 'accepted' || state.review_status === 'edited') {
+                var proposalForCommit = $.extend(true, {}, proposal);
+                if (state.review_status === 'edited' && state.doctor_edited_fields) {
+                    proposalForCommit.fields = $.extend(
+                        true,
+                        {},
+                        proposalForCommit.fields || {},
+                        state.doctor_edited_fields
+                    );
+                    proposalForCommit.doctor_edited_fields = $.extend(true, {}, state.doctor_edited_fields);
+                }
+                proposalForCommit.review_status = state.review_status;
                 commitTargets.push({
                     proposal_id: proposal.proposal_id,
                     review_status: state.review_status,
                     doctor_edited_fields: state.doctor_edited_fields
                 });
+                commitProposals.push(proposalForCommit);
             }
         });
 
@@ -2395,41 +2408,60 @@
         CP._commitInFlight = true;
         CP.$reviewCommitBtn.prop('disabled', true).text('Committing...');
         CP.$reviewCommitStatus.text('Committing accepted updates...').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
+        var proposalSetPayload = $.extend(true, {}, CP.proposalSet || {});
+        proposalSetPayload.patient_pid = CP.pid;
+        proposalSetPayload.proposals = commitProposals;
 
-        var chain = $.Deferred().resolve();
-        commitTargets.forEach(function (target) {
-            chain = chain.then(function () {
-                var postData = {
-                    csrf_token_form: CP.csrf,
-                    action: 'chart_commit',
-                    pid: CP.pid,
-                    proposal_id: target.proposal_id
-                };
-                if (target.review_status === 'edited') {
-                    postData.doctor_edited_fields = JSON.stringify(target.doctor_edited_fields || {});
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action: 'chart_commit',
+            pid: CP.pid,
+            proposal_set: JSON.stringify(proposalSetPayload)
+        }).done(function (data) {
+            var perProposal = [];
+            if (data && Array.isArray(data.results)) {
+                perProposal = data.results;
+            } else if (data && data.result && Array.isArray(data.result.results)) {
+                perProposal = data.result.results;
+            }
+
+            if (perProposal.length === 0) {
+                commitTargets.forEach(function (target) {
+                    var $card = CP.$reviewList.find('.cp-review-card[data-proposal-id="' + target.proposal_id + '"]');
+                    var $status = $card.find('.cp-review-inline-status');
+                    $status.text('Commit returned no per-proposal results.').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn').addClass('cp-review-inline-status--err');
+                });
+                return;
+            }
+
+            var resultByProposalId = {};
+            perProposal.forEach(function (entry) {
+                if (entry && entry.proposal_id) {
+                    resultByProposalId[String(entry.proposal_id)] = entry;
                 }
-                return $.post(CP.ajaxUrl, postData)
-                    .done(function (data) {
-                        var $card = CP.$reviewList.find('.cp-review-card[data-proposal-id="' + target.proposal_id + '"]');
-                        var $status = $card.find('.cp-review-inline-status');
-                        var status = (data && data.status) ? String(data.status) : '';
-                        if (status === 'duplicate') {
-                            $status.text('Duplicate: update was already committed.').removeClass('cp-review-inline-status--ok cp-review-inline-status--err').addClass('cp-review-inline-status--warn');
-                        } else if (status === 'failed') {
-                            $status.text(CP._cleanInlineText(data.error || 'Commit failed.')).removeClass('cp-review-inline-status--ok cp-review-inline-status--warn').addClass('cp-review-inline-status--err');
-                        } else {
-                            $status.text('Saved to chart.').removeClass('cp-review-inline-status--warn cp-review-inline-status--err').addClass('cp-review-inline-status--ok');
-                        }
-                    })
-                    .fail(function (xhr) {
-                        var $card = CP.$reviewList.find('.cp-review-card[data-proposal-id="' + target.proposal_id + '"]');
-                        var $status = $card.find('.cp-review-inline-status');
-                        $status.text(CP._extractError(xhr, 'Commit failed for this proposal.')).removeClass('cp-review-inline-status--ok cp-review-inline-status--warn').addClass('cp-review-inline-status--err');
-                    });
             });
-        });
 
-        chain.always(function () {
+            commitTargets.forEach(function (target) {
+                var $card = CP.$reviewList.find('.cp-review-card[data-proposal-id="' + target.proposal_id + '"]');
+                var $status = $card.find('.cp-review-inline-status');
+                var outcome = resultByProposalId[target.proposal_id] || {};
+                var status = (outcome.status || '').toString();
+                if (status === 'duplicate') {
+                    $status.text('Duplicate: update was already committed.').removeClass('cp-review-inline-status--ok cp-review-inline-status--err').addClass('cp-review-inline-status--warn');
+                } else if (status === 'failed') {
+                    $status.text(CP._cleanInlineText(outcome.error || 'Commit failed.')).removeClass('cp-review-inline-status--ok cp-review-inline-status--warn').addClass('cp-review-inline-status--err');
+                } else {
+                    $status.text('Saved to chart.').removeClass('cp-review-inline-status--warn cp-review-inline-status--err').addClass('cp-review-inline-status--ok');
+                }
+            });
+        }).fail(function (xhr) {
+            var message = CP._extractError(xhr, 'Commit failed for this proposal set.');
+            commitTargets.forEach(function (target) {
+                var $card = CP.$reviewList.find('.cp-review-card[data-proposal-id="' + target.proposal_id + '"]');
+                var $status = $card.find('.cp-review-inline-status');
+                $status.text(message).removeClass('cp-review-inline-status--ok cp-review-inline-status--warn').addClass('cp-review-inline-status--err');
+            });
+        }).always(function () {
             CP._commitInFlight = false;
             CP._reviewCommitted = true;
             CP.$reviewCommitBtn.prop('disabled', true).text('Commit Complete');

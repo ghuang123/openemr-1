@@ -107,6 +107,23 @@ final class LangfuseObservabilityFactory
                 ->addSpanProcessor($processor)
                 ->build();
             $this->tracerProvider = $provider;
+
+            // Critical: BatchSpanProcessor queues spans in-memory and only exports
+            // periodically. PHP-FPM tears down the worker at request end; without
+            // this hook, queued spans are dropped and Langfuse receives empty
+            // trace shells. The shutdown flush is what converts batch buffering
+            // from a leak into a controlled batch.
+            register_shutdown_function(function () use ($logger): void {
+                try {
+                    $this->forceFlush(3000);
+                    $this->tracerProvider?->shutdown();
+                } catch (\Throwable $e) {
+                    $logger->warning('ClinicalCoPilot: shutdown flush failed', [
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+            });
+
             $scoreEmitter = new LangfuseScoreEmitter(
                 $scoresEndpoint,
                 $publicKey,
