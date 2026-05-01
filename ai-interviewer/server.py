@@ -6,7 +6,9 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
-import anthropic
+from openai import OpenAI
+
+MODEL = "google/gemini-2.0-flash-001"
 
 load_dotenv()
 
@@ -94,21 +96,22 @@ async def chat(req: ChatRequest):
     messages = list(session["history"])
 
     async def generate():
-        client    = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+        client    = OpenAI(
+            api_key=os.getenv("OPENROUTER_API_KEY"),
+            base_url="https://openrouter.ai/api/v1",
+        )
         full_text = ""
 
         try:
-            with client.messages.stream(
-                model="claude-sonnet-4-6",
+            stream = client.chat.completions.create(
+                model=MODEL,
                 max_tokens=1500,
-                system=[{
-                    "type": "text",
-                    "text": _system_prompt,
-                    "cache_control": {"type": "ephemeral"},
-                }],
-                messages=messages,
-            ) as stream:
-                for text in stream.text_stream:
+                messages=[{"role": "system", "content": _system_prompt}] + messages,
+                stream=True,
+            )
+            for chunk in stream:
+                text = chunk.choices[0].delta.content or ""
+                if text:
                     full_text += text
                     yield f"data: {json.dumps({'token': text})}\n\n"
 

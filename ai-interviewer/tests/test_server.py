@@ -7,24 +7,26 @@ from fastapi.testclient import TestClient
 
 import unittest.mock as mock
 
+def _make_chunk(text):
+    chunk = mock.MagicMock()
+    chunk.choices = [mock.MagicMock()]
+    chunk.choices[0].delta.content = text
+    return chunk
+
 @pytest.fixture
 def client():
-    with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
-        with mock.patch("anthropic.Anthropic") as mock_anthropic:
-            mock_stream = mock.MagicMock()
-            mock_stream.__enter__ = mock.MagicMock(return_value=mock_stream)
-            mock_stream.__exit__ = mock.MagicMock(return_value=False)
-            mock_stream.text_stream = iter([
-                "━━━ FEEDBACK ━━━\n",
-                "Good answer.\n",
-                "━━━ POWER PHRASES ━━━\n",
-                "• I shipped this.\n",
-                "━━━ COACHING ━━━\n",
-                "Lead with DataRobot.\n",
-                "━━━ EXAMPLE ANSWER ━━━\n",
-                "I've been in AI since 2018.\n",
+    with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
+        with mock.patch("openai.OpenAI") as mock_openai:
+            mock_openai.return_value.chat.completions.create.return_value = iter([
+                _make_chunk("━━━ FEEDBACK ━━━\n"),
+                _make_chunk("Good answer.\n"),
+                _make_chunk("━━━ POWER PHRASES ━━━\n"),
+                _make_chunk("• I shipped this.\n"),
+                _make_chunk("━━━ COACHING ━━━\n"),
+                _make_chunk("Lead with DataRobot.\n"),
+                _make_chunk("━━━ EXAMPLE ANSWER ━━━\n"),
+                _make_chunk("I've been in AI since 2018.\n"),
             ])
-            mock_anthropic.return_value.messages.stream.return_value = mock_stream
 
             from server import app
             yield TestClient(app)
