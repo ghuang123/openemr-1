@@ -26,6 +26,7 @@ namespace OpenEMR\Tests\Isolated\ClinicalCoPilot\Evidence;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceInterface;
 use OpenEMR\ClinicalCoPilot\Evidence\FhirEvidenceSource;
+use OpenEMR\Tests\Isolated\ClinicalCoPilot\Evidence\Fhir\FhirEvidenceSourceTestBuilder;
 use PHPUnit\Framework\TestCase;
 use Psr\Clock\ClockInterface;
 use Psr\Log\NullLogger;
@@ -154,23 +155,43 @@ final class EvidenceSourceInterfaceContractTest extends TestCase
         self::assertSame('2026-05-01 12:00:00', $bundle->assembledAt->format('Y-m-d H:i:s'));
     }
 
-    public function testFhirStubAssembleThrowsLogicException(): void
+    /**
+     * Track 2 replaced the stub with a real implementation. The shape lock
+     * remains: a FhirEvidenceSource with no available patient FHIR id (e.g.
+     * resolver returns null) returns a well-formed empty bundle rather than
+     * throwing — the same guarantee the SQL adapter offers for an empty chart.
+     *
+     * Detailed FHIR adapter behavior is covered by FhirEvidenceSourceTest.
+     */
+    public function testFhirEvidenceSourceReturnsLockedShapeForUnknownPatient(): void
     {
-        $stub = new FhirEvidenceSource();
+        $fhirSource = FhirEvidenceSourceTestBuilder::buildWithEmptyResolver(
+            $this->buildClock(),
+            new NullLogger(),
+        );
 
-        $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('FHIR evidence source not yet implemented (Track 2)');
+        $result = $fhirSource->assemble(9001);
 
-        $stub->assemble(9001);
+        self::assertEqualsCanonicalizing(
+            self::EXPECTED_ASSEMBLE_KEYS,
+            array_keys($result),
+            'FhirEvidenceSource::assemble() shape must match EvidenceSourceInterface contract.',
+        );
+        self::assertSame(9001, $result['pid']);
     }
 
-    public function testFhirStubAssembleForPatientThrowsLogicException(): void
+    public function testFhirEvidenceSourceAssembleForPatientReturnsBundleWhenResolverEmpty(): void
     {
-        $stub = new FhirEvidenceSource();
+        $fhirSource = FhirEvidenceSourceTestBuilder::buildWithEmptyResolver(
+            $this->buildClock(),
+            new NullLogger(),
+        );
 
-        $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('FHIR evidence source not yet implemented (Track 2)');
+        $bundle = $fhirSource->assembleForPatient(9001);
 
-        $stub->assembleForPatient(9001);
+        self::assertSame(9001, $bundle->pid);
+        self::assertSame('2026-05-01 12:00:00', $bundle->assembledAt->format('Y-m-d H:i:s'));
+        self::assertSame([], $bundle->problems);
+        self::assertSame([], $bundle->reminders, 'Reminders are SQL-only — FHIR source must always return [].');
     }
 }

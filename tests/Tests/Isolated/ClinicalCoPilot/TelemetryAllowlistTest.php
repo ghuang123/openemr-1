@@ -62,6 +62,13 @@ final class TelemetryAllowlistTest extends TestCase
             'openemr.copilot.smart.fhir_iss'      => ['openemr.copilot.smart.fhir_iss'],
             'openemr.copilot.smart.resource_type' => ['openemr.copilot.smart.resource_type'],
             'openemr.copilot.smart.error_class'   => ['openemr.copilot.smart.error_class'],
+            // Track 2 FHIR adapter span attributes use the same prefix.
+            'openemr.copilot.fhir.resource_type'     => ['openemr.copilot.fhir.resource_type'],
+            'openemr.copilot.fhir.fetch_duration_ms' => ['openemr.copilot.fhir.fetch_duration_ms'],
+            'openemr.copilot.fhir.row_count'         => ['openemr.copilot.fhir.row_count'],
+            'openemr.copilot.fhir.mapping_status'    => ['openemr.copilot.fhir.mapping_status'],
+            'openemr.copilot.fhir.lossy_fields_hit'  => ['openemr.copilot.fhir.lossy_fields_hit'],
+            'openemr.copilot.fhir.skipped_rows'      => ['openemr.copilot.fhir.skipped_rows'],
             'gen_ai.system'                     => ['gen_ai.system'],
             'gen_ai.usage.input_tokens'         => ['gen_ai.usage.input_tokens'],
             'gen_ai.request.model'              => ['gen_ai.request.model'],

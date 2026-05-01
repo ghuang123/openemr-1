@@ -10,6 +10,14 @@
  * forPatient() call so per-request clock/logger semantics match the
  * existing direct-instantiation behavior at call sites.
  *
+ * Track 2 wiring: when the flag resolves to `fhir`, the factory constructs
+ * a fully-wired FhirEvidenceSource using the supplied $fhirSourceFactory
+ * closure. The closure is nullable so call sites that boot before a SMART
+ * launch is available (or in environments without the SMART client) still
+ * work — when null and the flag is `fhir`, the factory logs a warning and
+ * falls back to the SQL adapter. This preserves the off-by-default safety
+ * property documented in Track 1.
+ *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
  * @author    Grace Huang <gracexiyuan@gmail.com>
@@ -37,20 +45,41 @@ final class EvidenceSourceFactory
     /** @var 'sql'|'fhir'|null */
     private ?string $lastResolved = null;
 
+    /**
+     * @param (\Closure(int):FhirEvidenceSource)|null $fhirSourceFactory Builds a
+     *   ready-to-use FhirEvidenceSource for the supplied pid. Nullable: when
+     *   absent and the flag is `fhir`, the factory logs a warning and falls
+     *   back to the SQL adapter.
+     */
     public function __construct(
         private readonly ClockInterface $clock,
         private readonly LoggerInterface $logger,
+        private readonly ?\Closure $fhirSourceFactory = null,
     ) {}
 
     public function forPatient(int $pid): EvidenceSourceInterface
     {
         $resolved = $this->resolveFlag();
+        $fhirFactory = $this->fhirSourceFactory;
+
+        if ($resolved === 'fhir' && $fhirFactory === null) {
+            $this->logger->warning(
+                'COPILOT_EVIDENCE_SOURCE=fhir set, but no FHIR source factory wired; falling back to sql.',
+                ['pid' => $pid],
+            );
+            $resolved = 'sql';
+        }
+
         $this->lastResolved = $resolved;
 
-        return match ($resolved) {
-            'sql'  => new EvidenceAssembler($this->clock, $this->logger),
-            'fhir' => new FhirEvidenceSource(),
-        };
+        if ($resolved === 'sql') {
+            return new EvidenceAssembler($this->clock, $this->logger);
+        }
+        // Narrowed: $resolved === 'fhir' implies $fhirFactory is non-null.
+        // The early-return + reassignment above keeps PHPStan's flow analysis
+        // happy without an `assert` or annotation.
+        /** @var \Closure(int):FhirEvidenceSource $fhirFactory */
+        return $fhirFactory($pid);
     }
 
     /**

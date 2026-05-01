@@ -93,6 +93,27 @@ final class EvidenceSourceFactoryTest extends TestCase
 
     private function buildFactory(?LoggerInterface $logger = null): EvidenceSourceFactory
     {
+        // Track 2: factory now accepts an optional FHIR-source builder. The
+        // default test build supplies a stand-in closure that returns a stub
+        // FhirEvidenceSource via the shared test builder so the `'fhir'`
+        // branch is exercisable without HTTP wiring.
+        return new EvidenceSourceFactory(
+            $this->buildClock(),
+            $logger ?? new BufferLogger(),
+            static fn(int $pid): FhirEvidenceSource => \OpenEMR\Tests\Isolated\ClinicalCoPilot\Evidence\Fhir\FhirEvidenceSourceTestBuilder::buildWithEmptyResolver(
+                clock: new class implements ClockInterface {
+                    public function now(): \DateTimeImmutable
+                    {
+                        return new \DateTimeImmutable('2026-05-01 12:00:00', new \DateTimeZone('UTC'));
+                    }
+                },
+                logger: new \Psr\Log\NullLogger(),
+            ),
+        );
+    }
+
+    private function buildFactoryWithoutFhir(?LoggerInterface $logger = null): EvidenceSourceFactory
+    {
         return new EvidenceSourceFactory($this->buildClock(), $logger ?? new BufferLogger());
     }
 
@@ -117,7 +138,7 @@ final class EvidenceSourceFactoryTest extends TestCase
         self::assertSame('sql', $factory->lastResolved());
     }
 
-    public function testExplicitFhirFlagReturnsFhirStub(): void
+    public function testExplicitFhirFlagReturnsFhirSource(): void
     {
         putenv(self::FLAG_ENV . '=fhir');
         $factory = $this->buildFactory();
@@ -126,6 +147,26 @@ final class EvidenceSourceFactoryTest extends TestCase
 
         self::assertInstanceOf(FhirEvidenceSource::class, $source);
         self::assertSame('fhir', $factory->lastResolved());
+    }
+
+    public function testFhirFlagWithoutFhirSourceFactoryFallsBackToSqlWithWarning(): void
+    {
+        putenv(self::FLAG_ENV . '=fhir');
+        $logger = new BufferLogger();
+        $factory = $this->buildFactoryWithoutFhir($logger);
+
+        $source = $factory->forPatient(9001);
+
+        self::assertInstanceOf(EvidenceAssembler::class, $source);
+        self::assertSame('sql', $factory->lastResolved(), 'Missing fhir factory must fall back to sql.');
+
+        $warnings = array_filter(
+            $logger->entries,
+            static fn(array $e): bool => $e['level'] === 'warning'
+        );
+        self::assertNotEmpty($warnings, 'Expected a warning when fhir flag set without fhir factory.');
+        $entry = array_values($warnings)[0];
+        self::assertStringContainsString('no FHIR source factory wired', $entry['message']);
     }
 
     public function testUnknownValueLogsWarningAndFallsBackToSql(): void
