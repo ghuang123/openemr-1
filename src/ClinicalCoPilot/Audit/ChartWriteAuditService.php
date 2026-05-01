@@ -119,10 +119,14 @@ class ChartWriteAuditService implements ChartWriteAuditServiceInterface
     /**
      * Decrypt a value previously encrypted by this service.
      * Useful for tests and future audit readers.
+     *
+     * Upstream CryptoGen::decryptStandard returns false on failure (e.g. wrong
+     * key, malformed ciphertext). Normalize to null so callers can null-check.
      */
     public function decrypt(string $encryptedValue): ?string
     {
-        return $this->crypto->decryptStandard($encryptedValue);
+        $result = $this->crypto->decryptStandard($encryptedValue);
+        return $result === false ? null : $result;
     }
 
     // -----------------------------------------------------------------------

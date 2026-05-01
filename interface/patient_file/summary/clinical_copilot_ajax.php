@@ -153,8 +153,15 @@ if ($signingKey === '') {
     );
 }
 
+// Token TTL: defaults to 900s (15 min) to cover typical primary-care visits.
+// Tunable per environment via COPILOT_SESSION_TTL_SECONDS (clamped to a sane range).
+$copilotTtl = (int) (getenv('COPILOT_SESSION_TTL_SECONDS') ?: 900);
+if ($copilotTtl < 60 || $copilotTtl > 7200) {
+    $copilotTtl = 900;
+}
+
 $service = new CoPilotService(
-    sessionManager:    new CoPilotSessionManager($clock, $logger, $signingKey),
+    sessionManager:    new CoPilotSessionManager($clock, $logger, $signingKey, $copilotTtl),
     evidenceAssembler: new EvidenceAssembler($clock, $logger),
     verificationLayer: new VerificationLayer($logger),
     llmClient:         new OpenRouterClient($apiKey, $logger, $llmModel, $llmBaseUrl),
@@ -318,13 +325,12 @@ try {
                     $proposalSet['patient_pid'] = $pid;
                 }
 
-                // Wire encrypted audit service. CryptoGen passphrase comes from env,
-                // falls back to the default dev key when unset. Production (real PHI)
-                // requires upstream OpenEMR's full CryptoGen with proper key files —
-                // see docs/superpowers/specs/2026-05-01-tomorrow-planning-input.md §4.
-                $copilotAuditPassphrase = (string) (getenv('COPILOT_AUDIT_PASSPHRASE') ?: '');
+                // Wire encrypted audit service backed by upstream OpenEMR CryptoGen.
+                // Keys live in sites/<site>/documents/logs_and_misc/methods/ (auto-
+                // generated on first use). The new() ctor reads logger + siteDir
+                // from the active OEGlobalsBag — both safely defaulted.
                 $auditService = new \OpenEMR\ClinicalCoPilot\Audit\ChartWriteAuditService(
-                    new \OpenEMR\Common\Crypto\CryptoGen($copilotAuditPassphrase)
+                    new \OpenEMR\Common\Crypto\CryptoGen()
                 );
                 $writerResult = (new PostVisitChartWriter($auditService))->commitProposalSet($proposalSet, $userId);
                 echo json_encode([

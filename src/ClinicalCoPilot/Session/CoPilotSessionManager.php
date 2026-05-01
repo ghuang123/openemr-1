@@ -24,8 +24,21 @@ use Psr\Log\LoggerInterface;
 
 final class CoPilotSessionManager
 {
-    /** Default token lifetime in seconds (5 minutes). */
-    private const DEFAULT_TTL_SECONDS = 300;
+    /**
+     * Default token lifetime in seconds.
+     *
+     * Bumped 2026-05-01 from 300s (5min) → 900s (15min). Rationale:
+     * primary-care visit duration is typically 15-20 min and the prior 5-min
+     * TTL forced mid-visit token expiry, which destroyed briefing data on
+     * renewal (UX rec from agent D's audit). 15 min covers most visits;
+     * specialist/complex visits use the renewal flow. Override per env via
+     * `COPILOT_SESSION_TTL_SECONDS` for staging/production tuning.
+     *
+     * Security note: the token is bound to userId+pid, so a leaked token
+     * only authorizes Co-Pilot AJAX for that specific user+patient pair —
+     * not full chart access. The blast radius of the longer TTL is bounded.
+     */
+    private const DEFAULT_TTL_SECONDS = 900;
 
     public function __construct(
         private readonly ClockInterface $clock,
