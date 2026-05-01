@@ -189,6 +189,65 @@ final class PostGenerationValidatorTest extends TestCase
         $this->assertStringContainsString('Suggested patient questions', $fallback);
     }
 
+    public function testSafeFallbackDeduplicatesMedicationLines(): void
+    {
+        $bundle = $this->makeVerifiedBundle(
+            medications: [
+                $this->med('amLODIPine 2.5 MG Oral Tablet', '2025-01-01', null, 1),
+                $this->med('amLODIPine 2.5 MG Oral Tablet', '2025-01-01', null, 2),
+            ],
+        );
+
+        $fallback = $this->validator->buildSafeFallback($bundle);
+        $count = substr_count($fallback, 'Medication: amLODIPine 2.5 MG Oral Tablet');
+
+        $this->assertSame(1, $count, 'Fallback should dedupe repeated medication rows.');
+    }
+
+    public function testSafeFallbackFiltersImplausibleVitals(): void
+    {
+        $bundle = $this->makeVerifiedBundle(
+            vitals: [
+                'date' => '2026-01-01 00:00:00',
+                'bps' => 145,
+                'bpd' => 93,
+                'pulse' => 91,
+                'temperature' => 0,
+                'weight' => 195.8,
+                'BMI' => 30.3,
+            ],
+        );
+
+        $fallback = $this->validator->buildSafeFallback($bundle);
+
+        $this->assertStringContainsString('Blood pressure: 145/93 mmHg', $fallback);
+        $this->assertStringContainsString('Pulse: 91 bpm', $fallback);
+        $this->assertStringContainsString('Weight: 195.8 lbs', $fallback);
+        $this->assertStringNotContainsString('Temperature: 0 °F', $fallback);
+    }
+
+    public function testSafeFallbackCleansProblemNoiseSuffixes(): void
+    {
+        $bundle = $this->makeVerifiedBundle(
+            problems: [
+                [
+                    'id' => 1,
+                    'title' => 'Prediabetes (finding) (SNOMED:714628002)',
+                    'diagnosis' => null,
+                    'begdate' => null,
+                    'enddate' => null,
+                    'status' => null,
+                ],
+            ],
+        );
+
+        $fallback = $this->validator->buildSafeFallback($bundle);
+
+        $this->assertStringContainsString('Problem: Prediabetes', $fallback);
+        $this->assertStringNotContainsString('SNOMED:714628002', $fallback);
+        $this->assertStringNotContainsString('Prediabetes (finding)', $fallback);
+    }
+
     // -----------------------------------------------------------------
     // Two-axis classification — clinical-gap rules carry an action;
     // system-safety rules do not.

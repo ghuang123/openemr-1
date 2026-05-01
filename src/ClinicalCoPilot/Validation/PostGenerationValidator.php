@@ -552,68 +552,131 @@ final class PostGenerationValidator
 
         if (count($bundle->evidence->reminders) > 0) {
             $lines[] = 'Clinical reminders:';
+            $seenReminders = [];
             foreach ($bundle->evidence->reminders as $reminder) {
-                $status = strtoupper((string) ($reminder['due_status'] ?? 'due'));
-                $lines[] = '• [' . $status . '] ' . $reminder['category'] . ': ' . $reminder['item'];
+                $status = strtoupper($this->normalizeText((string) ($reminder['due_status'] ?? 'due')));
+                $category = $this->normalizeText((string) ($reminder['category'] ?? 'Reminder'));
+                $item = $this->normalizeText((string) ($reminder['item'] ?? ''));
+                if ($item === '') {
+                    continue;
+                }
+                $reminderKey = strtolower($status . '|' . $category . '|' . $item);
+                if (isset($seenReminders[$reminderKey])) {
+                    continue;
+                }
+                $seenReminders[$reminderKey] = true;
+                $lines[] = '• [' . $status . '] ' . $category . ': ' . $item;
             }
             $lines[] = '';
         }
 
         if (count($bundle->evidence->problems) > 0) {
             $lines[] = 'Active problems:';
+            $seenProblems = [];
             foreach ($bundle->evidence->problems as $problem) {
-                $detail = $problem['diagnosis'] !== null ? ' (' . $problem['diagnosis'] . ')' : '';
-                $lines[] = '• Problem: ' . $problem['title'] . $detail;
+                $title = $this->cleanProblemTitle((string) ($problem['title'] ?? ''));
+                if ($title === '') {
+                    continue;
+                }
+                $problemKey = strtolower($title);
+                if (isset($seenProblems[$problemKey])) {
+                    continue;
+                }
+                $seenProblems[$problemKey] = true;
+                $diagnosis = isset($problem['diagnosis']) && is_string($problem['diagnosis']) ? $this->normalizeText($problem['diagnosis']) : '';
+                $detail = $diagnosis !== '' ? ' (' . $diagnosis . ')' : '';
+                $lines[] = '• Problem: ' . $title . $detail;
             }
             $lines[] = '';
         }
 
         if ($bundle->evidence->vitals !== null) {
             $vitals = $bundle->evidence->vitals;
-            $lines[] = 'Most recent vitals: ' . ($vitals['date'] ?? 'date unknown');
-            if ($vitals['bps'] !== null && $vitals['bpd'] !== null) {
-                $lines[] = '• Blood pressure: ' . $vitals['bps'] . '/' . $vitals['bpd'] . ' mmHg';
+            $lines[] = 'Most recent vitals: ' . $this->normalizeText((string) ($vitals['date'] ?? 'date unknown'));
+            $bps = isset($vitals['bps']) && is_numeric($vitals['bps']) ? (float) $vitals['bps'] : null;
+            $bpd = isset($vitals['bpd']) && is_numeric($vitals['bpd']) ? (float) $vitals['bpd'] : null;
+            if ($bps !== null && $bpd !== null && $this->isPlausibleBloodPressure($bps, $bpd)) {
+                $lines[] = '• Blood pressure: ' . rtrim(rtrim((string) $bps, '0'), '.') . '/' . rtrim(rtrim((string) $bpd, '0'), '.') . ' mmHg';
             }
-            if ($vitals['pulse'] !== null) {
-                $lines[] = '• Pulse: ' . $vitals['pulse'] . ' bpm';
+            $pulse = isset($vitals['pulse']) && is_numeric($vitals['pulse']) ? (float) $vitals['pulse'] : null;
+            if ($pulse !== null && $this->isPlausiblePulse($pulse)) {
+                $lines[] = '• Pulse: ' . rtrim(rtrim((string) $pulse, '0'), '.') . ' bpm';
             }
-            if ($vitals['temperature'] !== null) {
-                $lines[] = '• Temperature: ' . $vitals['temperature'] . ' °F';
+            $temperature = isset($vitals['temperature']) && is_numeric($vitals['temperature']) ? (float) $vitals['temperature'] : null;
+            if ($temperature !== null && $this->isPlausibleTemperatureF($temperature)) {
+                $lines[] = '• Temperature: ' . rtrim(rtrim((string) $temperature, '0'), '.') . ' °F';
             }
-            if ($vitals['weight'] !== null) {
-                $lines[] = '• Weight: ' . $vitals['weight'] . ' lbs';
+            $weight = isset($vitals['weight']) && is_numeric($vitals['weight']) ? (float) $vitals['weight'] : null;
+            if ($weight !== null && $this->isPlausibleWeight($weight)) {
+                $lines[] = '• Weight: ' . rtrim(rtrim((string) $weight, '0'), '.') . ' lbs';
             }
-            if ($vitals['BMI'] !== null) {
-                $lines[] = '• BMI: ' . $vitals['BMI'];
+            $bmi = isset($vitals['BMI']) && is_numeric($vitals['BMI']) ? (float) $vitals['BMI'] : null;
+            if ($bmi !== null && $this->isPlausibleBmi($bmi)) {
+                $lines[] = '• BMI: ' . rtrim(rtrim((string) $bmi, '0'), '.');
             }
             $lines[] = '';
         }
 
         if (count($bundle->evidence->labs) > 0) {
             $lines[] = 'Recent labs:';
+            $seenLabs = [];
             foreach ($bundle->evidence->labs as $lab) {
-                $units = $lab['units'] !== '' ? ' ' . $lab['units'] : '';
-                $date = $lab['date'] !== null ? ' (' . substr($lab['date'], 0, 10) . ')' : '';
-                $lines[] = '• Lab: ' . $lab['name'] . ' ' . $lab['value'] . $units . $date;
+                $name = $this->normalizeText((string) ($lab['name'] ?? ''));
+                $value = $this->normalizeText((string) ($lab['value'] ?? ''));
+                $unitsRaw = isset($lab['units']) && is_string($lab['units']) ? $this->normalizeText($lab['units']) : '';
+                if ($name === '' || $value === '') {
+                    continue;
+                }
+                $labKey = strtolower($name . '|' . $value . '|' . $unitsRaw);
+                if (isset($seenLabs[$labKey])) {
+                    continue;
+                }
+                $seenLabs[$labKey] = true;
+                $units = $unitsRaw !== '' ? ' ' . $unitsRaw : '';
+                $date = isset($lab['date']) && is_string($lab['date']) && $lab['date'] !== '' ? ' (' . substr($lab['date'], 0, 10) . ')' : '';
+                $lines[] = '• Lab: ' . $name . ' ' . $value . $units . $date;
             }
             $lines[] = '';
         }
 
+        $lines[] = 'Medications and allergies:';
+        $seenMeds = [];
         foreach ($bundle->evidence->medications as $med) {
+            $title = $this->normalizeText((string) ($med['title'] ?? ''));
+            if ($title === '') {
+                continue;
+            }
+            $dosage = isset($med['dosage']) && is_string($med['dosage']) ? $this->normalizeText($med['dosage']) : '';
+            $medKey = strtolower($title . '|' . $dosage);
+            if (isset($seenMeds[$medKey])) {
+                continue;
+            }
+            $seenMeds[$medKey] = true;
             if ($med['begdate'] === null && $med['enddate'] === null) {
-                $lines[] = '• Medication: ' . $med['title'] . ' — current status unknown (no dates recorded).';
+                $lines[] = '• Medication: ' . $title . ' — current status unknown (no dates recorded).';
             } else {
-                $lines[] = '• Medication: ' . $med['title'];
+                $lines[] = '• Medication: ' . $title;
             }
         }
 
+        $seenAllergies = [];
         foreach ($bundle->evidence->allergies as $allergy) {
+            $title = $this->normalizeText((string) ($allergy['title'] ?? ''));
+            if ($title === '') {
+                continue;
+            }
+            $allergyKey = strtolower($title);
+            if (isset($seenAllergies[$allergyKey])) {
+                continue;
+            }
+            $seenAllergies[$allergyKey] = true;
             if ($allergy['reaction'] === null && $allergy['reaction_title'] === null) {
-                $lines[] = '• Allergy: ' . $allergy['title'] . ' — reaction not documented.';
+                $lines[] = '• Allergy: ' . $title . ' — reaction not documented.';
             } else {
-                $lines[] = '• Allergy: ' . $allergy['title'];
+                $lines[] = '• Allergy: ' . $title;
             }
         }
+        $lines[] = '';
 
         if (count($bundle->evidence->encounters) === 0) {
             $lines[] = '• No prior encounters visible in this environment; comparison not possible.';
@@ -632,5 +695,60 @@ final class PostGenerationValidator
         }
 
         return implode("\n", $lines);
+    }
+
+    private function cleanProblemTitle(string $title): string
+    {
+        $normalized = $this->normalizeText($title);
+        if ($normalized === '') {
+            return '';
+        }
+
+        $withoutCoding = preg_replace('/\s*\((?:SNOMED|ICD-10|ICD10|LOINC):[^)]+\)/i', '', $normalized);
+        if (!is_string($withoutCoding)) {
+            return $normalized;
+        }
+
+        $withoutSemanticSuffix = preg_replace('/\s*\((?:finding|disorder|situation|symptom|observable entity)\)$/i', '', $withoutCoding);
+        if (!is_string($withoutSemanticSuffix)) {
+            return $this->normalizeText($withoutCoding);
+        }
+
+        return $this->normalizeText($withoutSemanticSuffix);
+    }
+
+    private function normalizeText(string $value): string
+    {
+        $value = trim($value);
+        if ($value === '') {
+            return '';
+        }
+        $collapsed = preg_replace('/\s+/', ' ', $value);
+        return is_string($collapsed) ? trim($collapsed) : $value;
+    }
+
+    private function isPlausibleBloodPressure(float $systolic, float $diastolic): bool
+    {
+        return $systolic >= 60.0 && $systolic <= 260.0 && $diastolic >= 30.0 && $diastolic <= 160.0;
+    }
+
+    private function isPlausiblePulse(float $pulse): bool
+    {
+        return $pulse >= 20.0 && $pulse <= 220.0;
+    }
+
+    private function isPlausibleTemperatureF(float $temperature): bool
+    {
+        return $temperature >= 89.0 && $temperature <= 110.0;
+    }
+
+    private function isPlausibleWeight(float $weight): bool
+    {
+        return $weight >= 1.0 && $weight <= 1000.0;
+    }
+
+    private function isPlausibleBmi(float $bmi): bool
+    {
+        return $bmi >= 5.0 && $bmi <= 100.0;
     }
 }
