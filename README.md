@@ -2,7 +2,7 @@
 
 An AI clinical decision-support agent embedded directly into OpenEMR. The Co-Pilot reads the chart, grounds every claim in source data, and answers physician questions in real time — including automatically detecting questions spoken aloud during a patient visit (Auto-Insight).
 
-**Live demo:** https://openemr-app-production.up.railway.app — Login: `admin` / `pass`
+**Live demo:** https://openemr-app-production.up.railway.app — Login: `admin` / `y4q13FENtwhzwOfqOGUZ`
 
 **Docs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [USERS.md](USERS.md) · [AUDIT.md](AUDIT.md)
 
@@ -24,7 +24,7 @@ This branch is set up so Railway and local behavior stay aligned for Clinical Co
 ### 1) Validate live Railway demo
 
 - URL: `https://openemr-app-production.up.railway.app`
-- Login: `admin` / `pass`
+- Login: `admin` / `y4q13FENtwhzwOfqOGUZ`
 - Open patient chart (for example `pid=7` Jane-style seeded record)
 - Launch **Clinical Co-Pilot** panel and verify:
   - trust rail badges (verification/fallback/freshness/confidence)
