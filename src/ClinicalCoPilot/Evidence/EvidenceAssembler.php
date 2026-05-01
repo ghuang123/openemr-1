@@ -31,7 +31,7 @@ use Psr\Log\LoggerInterface;
  * - it fetches only the columns the verification layer needs,
  * - and it returns an immutable EvidenceBundle.
  */
-class EvidenceAssembler
+class EvidenceAssembler implements EvidenceSourceInterface
 {
     /** Maximum number of recent encounters to fetch. */
     private const MAX_ENCOUNTERS = 5;

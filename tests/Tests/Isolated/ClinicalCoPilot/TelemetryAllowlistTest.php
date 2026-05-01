@@ -54,6 +54,7 @@ final class TelemetryAllowlistTest extends TestCase
             'openemr.copilot.confidence_score'  => ['openemr.copilot.confidence_score'],
             'openemr.copilot.workflow_session_id' => ['openemr.copilot.workflow_session_id'],
             'openemr.copilot.cache_hit'         => ['openemr.copilot.cache_hit'],
+            'openemr.copilot.evidence_source'   => ['openemr.copilot.evidence_source'],
             'gen_ai.system'                     => ['gen_ai.system'],
             'gen_ai.usage.input_tokens'         => ['gen_ai.usage.input_tokens'],
             'gen_ai.request.model'              => ['gen_ai.request.model'],

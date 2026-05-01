@@ -1,0 +1,205 @@
+<?php
+
+/**
+ * EvidenceSourceFactoryTest — locks COPILOT_EVIDENCE_SOURCE flag resolution.
+ *
+ * Covers:
+ *  - default (unset env) → SQL adapter
+ *  - explicit `sql` → SQL adapter
+ *  - explicit `fhir` → FHIR stub
+ *  - unknown value → warning logged + fall back to SQL
+ *  - lastResolved() reflects most recent forPatient() call
+ *  - PHI-clean closed-set assertion: adversarial env values never escape {sql, fhir}
+ *
+ * The closed-set assertion folds in what would otherwise be a separate
+ * EvidenceSourceFactoryTelemetryTest — the value flowing into the
+ * `openemr.copilot.evidence_source` span attribute MUST always be a member
+ * of the closed enum so it cannot leak PHI.
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    Grace Huang <gracexiyuan@gmail.com>
+ * @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+declare(strict_types=1);
+
+namespace OpenEMR\Tests\Isolated\ClinicalCoPilot\Evidence;
+
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
+use OpenEMR\ClinicalCoPilot\Evidence\FhirEvidenceSource;
+use PHPUnit\Framework\TestCase;
+use Psr\Clock\ClockInterface;
+use Psr\Log\AbstractLogger;
+use Psr\Log\LoggerInterface;
+use Stringable;
+
+/**
+ * Minimal PSR-3 buffer logger for warning-assertion in this test.
+ */
+final class BufferLogger extends AbstractLogger
+{
+    /** @var list<array{level: mixed, message: string, context: array<mixed>}> */
+    public array $entries = [];
+
+    /**
+     * @param array<mixed> $context
+     */
+    public function log(mixed $level, string|Stringable $message, array $context = []): void
+    {
+        $this->entries[] = [
+            'level'   => $level,
+            'message' => (string) $message,
+            'context' => $context,
+        ];
+    }
+}
+
+final class EvidenceSourceFactoryTest extends TestCase
+{
+    private const FLAG_ENV = 'COPILOT_EVIDENCE_SOURCE';
+
+    private ?string $originalEnv = null;
+
+    protected function setUp(): void
+    {
+        // Snapshot whatever the env had so we can restore it.
+        $current = getenv(self::FLAG_ENV);
+        $this->originalEnv = $current === false ? null : $current;
+        // Always start with the env unset for deterministic tests.
+        putenv(self::FLAG_ENV);
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->originalEnv === null) {
+            putenv(self::FLAG_ENV);
+        } else {
+            putenv(self::FLAG_ENV . '=' . $this->originalEnv);
+        }
+    }
+
+    private function buildClock(): ClockInterface
+    {
+        return new class implements ClockInterface {
+            public function now(): \DateTimeImmutable
+            {
+                return new \DateTimeImmutable('2026-05-01 12:00:00', new \DateTimeZone('UTC'));
+            }
+        };
+    }
+
+    private function buildFactory(?LoggerInterface $logger = null): EvidenceSourceFactory
+    {
+        return new EvidenceSourceFactory($this->buildClock(), $logger ?? new BufferLogger());
+    }
+
+    public function testDefaultFlagReturnsSqlAdapter(): void
+    {
+        $factory = $this->buildFactory();
+
+        $source = $factory->forPatient(9001);
+
+        self::assertInstanceOf(EvidenceAssembler::class, $source);
+        self::assertSame('sql', $factory->lastResolved());
+    }
+
+    public function testExplicitSqlFlagReturnsSqlAdapter(): void
+    {
+        putenv(self::FLAG_ENV . '=sql');
+        $factory = $this->buildFactory();
+
+        $source = $factory->forPatient(9001);
+
+        self::assertInstanceOf(EvidenceAssembler::class, $source);
+        self::assertSame('sql', $factory->lastResolved());
+    }
+
+    public function testExplicitFhirFlagReturnsFhirStub(): void
+    {
+        putenv(self::FLAG_ENV . '=fhir');
+        $factory = $this->buildFactory();
+
+        $source = $factory->forPatient(9001);
+
+        self::assertInstanceOf(FhirEvidenceSource::class, $source);
+        self::assertSame('fhir', $factory->lastResolved());
+    }
+
+    public function testUnknownValueLogsWarningAndFallsBackToSql(): void
+    {
+        putenv(self::FLAG_ENV . '=garbage');
+        $logger = new BufferLogger();
+        $factory = $this->buildFactory($logger);
+
+        $source = $factory->forPatient(9001);
+
+        self::assertInstanceOf(EvidenceAssembler::class, $source);
+        self::assertSame('sql', $factory->lastResolved());
+
+        $warnings = array_filter(
+            $logger->entries,
+            static fn(array $e): bool => $e['level'] === 'warning'
+        );
+        self::assertNotEmpty($warnings, 'Expected a warning entry for unknown flag value.');
+
+        $entry = array_values($warnings)[0];
+        self::assertStringContainsString('Unknown COPILOT_EVIDENCE_SOURCE', $entry['message']);
+        self::assertSame('garbage', $entry['context']['received'] ?? null);
+        self::assertSame(['sql', 'fhir'], $entry['context']['valid_values'] ?? null);
+    }
+
+    public function testLastResolvedReflectsMostRecentForPatientCall(): void
+    {
+        $factory = $this->buildFactory();
+
+        // Default before any call:
+        self::assertSame('sql', $factory->lastResolved());
+
+        putenv(self::FLAG_ENV . '=fhir');
+        $factory->forPatient(9001);
+        self::assertSame('fhir', $factory->lastResolved());
+
+        putenv(self::FLAG_ENV . '=sql');
+        $factory->forPatient(9001);
+        self::assertSame('sql', $factory->lastResolved());
+
+        putenv(self::FLAG_ENV . '=garbage');
+        $factory->forPatient(9001);
+        self::assertSame('sql', $factory->lastResolved(), 'Garbage falls back to sql.');
+    }
+
+    /**
+     * PHI-clean closed-set: every adversarial env value still resolves to
+     * a member of {sql, fhir}. This is the property that lets call sites
+     * tag the active span with the resolved value safely.
+     */
+    public function testLastResolvedAlwaysInClosedSetForAdversarialInput(): void
+    {
+        $adversarial = [
+            'empty'             => '',
+            'uppercase garbage' => 'GARBAGE',
+            'trailing space'    => 'sql ',
+            'leading space'     => ' sql',
+            'uppercase sql'     => 'SQL',
+            'fhir trailing ws'  => 'fhir ',
+            'random binary'     => "\x01\x02\x03",
+            'sql injection'     => "sql' OR 1=1",
+            'fhir mixed case'   => 'FHIR',
+        ];
+
+        foreach ($adversarial as $label => $value) {
+            putenv(self::FLAG_ENV . '=' . $value);
+            $factory = $this->buildFactory();
+            $factory->forPatient(9001);
+
+            self::assertContains(
+                $factory->lastResolved(),
+                ['sql', 'fhir'],
+                sprintf('Adversarial value "%s" leaked outside closed set.', $label),
+            );
+        }
+    }
+}
