@@ -55,15 +55,13 @@ If a future PR review asks for `auto` or HAPI smoke in Track 1, point to this pa
 - `src/ClinicalCoPilot/Evidence/EvidenceSourceInterface.php`
 - `src/ClinicalCoPilot/Evidence/EvidenceSourceFactory.php`
 - `src/ClinicalCoPilot/Evidence/FhirEvidenceSource.php` (stub — throws `\LogicException` on every method)
-- `src/ClinicalCoPilot/Evidence/Lossy/LossyField.php` (value object)
-- `src/ClinicalCoPilot/Evidence/Lossy/KnownLossyFields.php` (typed const array)
 - `tests/Tests/Isolated/ClinicalCoPilot/Evidence/EvidenceSourceInterfaceContractTest.php`
 - `tests/Tests/Isolated/ClinicalCoPilot/Evidence/EvidenceSourceFactoryTest.php`
-- `tests/Tests/Isolated/ClinicalCoPilot/Evidence/EvidenceSourceFactoryTelemetryTest.php`
-- `tests/Tests/Isolated/ClinicalCoPilot/Evidence/Lossy/KnownLossyFieldsTest.php`
 - `tests/Tests/Integration/ClinicalCoPilot/Evidence/DualAdapterParityTest.php` — Phase 1 ships the SQL-side scaffolding only; the FHIR side is `markTestSkipped("FHIR adapter ships in Track 2")` until Track 2 lands.
-- `tests/Tests/Integration/ClinicalCoPilot/Evidence/fixtures/*.sql` (5 named fixtures; see Step 1.6)
+- `tests/Tests/Integration/ClinicalCoPilot/Evidence/fixtures/empty_chart.sql` + `simple_acute.sql` (2 fixtures only; see Step 1.5)
 - `tests/Tests/Integration/ClinicalCoPilot/Evidence/fixtures/README.md`
+
+> **Cut from Phase 1** (relative to source spec, applied 2026-05-02 after reviewer pass): `KnownLossyFields` registry, `LossyField` value object, separate telemetry test file, and 3 of 5 fixtures. The registry has no Phase 1 consumer (the FHIR-side parity test is skipped until Track 2); it ships in Track 2 alongside its first real consumer. The telemetry assertion folds into `EvidenceSourceFactoryTest`. The 3 deferred fixtures (`multi_comorbid`, `severe_allergies`, `reminders_heavy`) are parity witnesses Track 2 will need; ship them then. Do NOT add these back in Phase 1.
 
 **Modified files (Phase 1):**
 
@@ -116,6 +114,8 @@ interface EvidenceSourceInterface
 ```
 
 **CRITICAL:** Copy the `@return` array shape from `EvidenceAssembler::assemble()`'s existing PHPDoc onto the interface verbatim. PHPStan level 10 will reject the implementation otherwise. If the array shape PHPDoc on `EvidenceAssembler::assemble()` is incomplete, document the existing return shape inline FIRST in a precursor commit, then declare the interface.
+
+**Note on `EvidenceBundle` namespace:** `EvidenceBundle` lives in `OpenEMR\ClinicalCoPilot\Evidence` (same namespace as the new interface). No `use` import is required in the interface file. Verify before declaring; if `EvidenceBundle` is in a different namespace, add the appropriate `use`.
 
 ### Step 1.2 — Retrofit `EvidenceAssembler`
 
@@ -229,101 +229,17 @@ final class FhirEvidenceSource implements EvidenceSourceInterface
 }
 ```
 
-### Step 1.5 — Add `LossyField` value object + `KnownLossyFields` registry
-
-Create `src/ClinicalCoPilot/Evidence/Lossy/LossyField.php`:
-
-```php
-<?php
-declare(strict_types=1);
-
-namespace OpenEMR\ClinicalCoPilot\Evidence\Lossy;
-
-final readonly class LossyField
-{
-    public function __construct(
-        public string $fieldPath,
-        public string $openEmrShape,
-        public string $fhirShape,
-        public string $reasonLossy,
-        public string $mitigationRef,
-    ) {}
-}
-```
-
-Create `src/ClinicalCoPilot/Evidence/Lossy/KnownLossyFields.php`:
-
-```php
-<?php
-declare(strict_types=1);
-
-namespace OpenEMR\ClinicalCoPilot\Evidence\Lossy;
-
-final class KnownLossyFields
-{
-    /** @var list<LossyField>|null */
-    private static ?array $entries = null;
-
-    /** @return list<LossyField> */
-    public static function entries(): array
-    {
-        return self::$entries ??= [
-            new LossyField(
-                fieldPath: 'allergies[*].severity',
-                openEmrShape: '8 enum values: mild, mild_to_moderate, moderate, moderate_to_severe, severe, life_threatening_severity, fatal, unassigned',
-                fhirShape: 'AllergyIntolerance.criticality: 3 values low, high, unable-to-assess',
-                reasonLossy: 'FHIR R4 AllergyIntolerance.criticality does not encode severity gradations; six clinical severities collapse to two risk buckets.',
-                mitigationRef: 'Track 2 FHIR adapter: surface raw OpenEMR severity in an extension slot alongside the FHIR criticality so the verifier can detect mismatch.',
-            ),
-            new LossyField(
-                fieldPath: 'reminders[*]',
-                openEmrShape: 'array of {category, item, due_status} from clinical_rules.php',
-                fhirShape: 'no FHIR R4 representation',
-                reasonLossy: 'Clinical reminders are computed by the procedural OpenEMR rules engine; no FHIR resource mirrors this output.',
-                mitigationRef: 'Reminders stay SQL-only forever. FhirEvidenceSource never owns reminders. Track 5 hybrid orchestrator merges SQL-reminders with FHIR-other.',
-            ),
-            new LossyField(
-                fieldPath: 'encounters[*].provider_id',
-                openEmrShape: 'int users.id',
-                fhirShape: 'Encounter.participant.individual.reference is a Practitioner UUID',
-                reasonLossy: 'integer FK vs uuid reference: not lossy in clinical content but lossy as a join key.',
-                mitigationRef: 'Track 2 hybrid response includes both forms; verification layer pins on the int form for joins.',
-            ),
-            new LossyField(
-                fieldPath: 'notes[*].body',
-                openEmrShape: '400-char concatenation of subjective | objective | assessment | plan from form_soap',
-                fhirShape: 'DocumentReference resources with separate sections',
-                reasonLossy: 'The briefing 400-char composite is OpenEMR-Co-Pilot-specific; FHIR returns full sections.',
-                mitigationRef: 'FhirEvidenceSource composes the 400-char string client-side from DocumentReference content; parity test compares at composite level.',
-            ),
-            new LossyField(
-                fieldPath: 'vitals.BMI',
-                openEmrShape: 'form_vitals.BMI column (may be NULL or stored value)',
-                fhirShape: 'Observation LOINC 39156-5; may compute on the fly or return null',
-                reasonLossy: 'OpenEMR stores explicit BMI; FHIR may or may not return one depending on upstream Observation.',
-                mitigationRef: 'Treat null vs value divergence as accepted variance; verification layer prefers explicit value when both present.',
-            ),
-        ];
-    }
-}
-```
-
-(Entries are returned via a static method rather than a `const` because PHP class constants cannot hold `new` expressions until 8.1, and embedding them in a `const` requires PHP 8.4+ `new in initializers`. The method is memoized; call sites get the same array instance.)
-
-### Step 1.6 — Five named fixture patients
+### Step 1.5 — Two fixture patients
 
 Create `tests/Tests/Integration/ClinicalCoPilot/Evidence/fixtures/`:
 
-- `empty_chart.sql` — pid 9001. New patient, no encounters, no problems, no labs.
-- `simple_acute.sql` — pid 9002. One encounter, one acute problem (URI), one med (amoxicillin), no labs.
-- `multi_comorbid.sql` — pid 9003. 75-year-old with HTN, T2DM, CKD-3, CHF. ≥10 meds, ≥5 active problems, A1c + BMP labs, BP vitals.
-- `severe_allergies.sql` — pid 9004. Multiple allergies spanning all 8 OpenEMR severity values. The lossy-collapse witness.
-- `reminders_heavy.sql` — pid 9005. Triggers ≥6 clinical reminders (tobacco, BP, A1c, mammo, colon, flu vac).
+- `empty_chart.sql` — pid 9001. New patient, no encounters, no problems, no labs. Tests the "minimal bundle" path.
+- `simple_acute.sql` — pid 9002. One encounter, one acute problem (URI), one med (amoxicillin), no labs. Tests narrow normal path.
 - `README.md` — one-page table documenting expected counts per evidence type per fixture, so a regression in counts is human-readable in test output.
 
-If `multi_comorbid.sql` from Track 7 #1's spec already covers the 75-year-old case (Track 7 #1 ships its own profile JSON-driven fixture), reuse that fixture's data shape via `\copy` or `INSERT` references rather than duplicating SQL. Coordinate with Track 7 #1 if both ship in the same window.
+These two are sufficient for Phase 1's "bundle is well-formed" assertions. The other three fixtures (`multi_comorbid`, `severe_allergies`, `reminders_heavy`) from the source spec are parity witnesses — they have no Phase 1 consumer, so they ship with Track 2.
 
-### Step 1.7 — Tests
+### Step 1.6 — Tests
 
 #### `EvidenceSourceInterfaceContractTest.php`
 - For every `EvidenceSourceInterface` implementation registered in `EvidenceSourceFactory`, assert `assemble()` returns the locked array shape (use `array_keys` enumeration and PHPStan-level shape check). In Phase 1 the only live implementation is `EvidenceAssembler`; the test still runs against it.
@@ -335,28 +251,20 @@ If `multi_comorbid.sql` from Track 7 #1's spec already covers the 75-year-old ca
 - `COPILOT_EVIDENCE_SOURCE=fhir` returns `FhirEvidenceSource` (stub).
 - Unknown value (`COPILOT_EVIDENCE_SOURCE=garbage`) logs a warning and falls back to `sql`. Use a `BufferLogger`-style PSR-3 fake to assert the warning was logged with `received` and `valid_values` context.
 - `lastResolved()` reflects the resolved value of the most recent `forPatient()` call.
-
-#### `EvidenceSourceFactoryTelemetryTest.php`
-- Enumerate that `lastResolved()` only ever returns a value from the closed set `{sql, fhir}`. Property-style: for 100 random env values, the resolved string is always one of the two valid values.
-- This is the PHI-clean enumeration test referenced in the Track 1 spec.
-
-#### `KnownLossyFieldsTest.php`
-- Assert the entries list is non-empty.
-- Assert each entry has all five fields populated (no empty strings).
-- Assert the `allergies[*].severity` entry exists (canary for the canonical lossy mapping).
+- **Closed-set assertion (folded in from telemetry test):** for several adversarial env values (`""`, `"GARBAGE"`, `"sql "`, `" sql"`, `"SQL"`, `"fhir "`, random non-printable), `lastResolved()` returns only a value from `{sql, fhir}`. This is the PHI-clean span-attribute enumeration; one test method, not a separate file.
 
 #### `DualAdapterParityTest.php` (integration)
 - Skeleton with `markTestSkipped("FHIR adapter ships in Track 2")` for the FHIR side.
-- Run the SQL adapter against each of the 5 fixtures, assert the bundle is well-formed (non-null, has all expected slices).
+- Run the SQL adapter against each of the 2 Phase 1 fixtures, assert the bundle is well-formed (non-null, has all expected slices).
 - Reserve the parity-compare path for Track 2 to fill in.
 
-### Step 1.8 — Telemetry allowlist update
+### Step 1.7 — Telemetry allowlist update
 
 In `src/ClinicalCoPilot/Service/CoPilotService.php`, locate `isAllowedTelemetryKey()` (around line 1062 per TaskQueue.md). Add `'openemr.copilot.evidence_source'` to the allowed-prefix logic. The existing prefix `openemr.copilot.` already covers it — verify with the existing PHI canary test (`tests/Tests/Isolated/ClinicalCoPilot/TelemetryAllowlistTest.php`) and add an explicit positive test entry for `'openemr.copilot.evidence_source'`.
 
 In Phase 1, the factory's `lastResolved()` accessor is wired but no production code path tags the span yet — that happens in Phase 2.2 (REST consumer is the first to consume the factory).
 
-### Step 1.9 — Verification (run from repo root via Docker)
+### Step 1.8 — Verification (run from repo root via Docker)
 
 ```bash
 # Inside docker/development-easy/ — if not, prepend the path
@@ -368,17 +276,17 @@ composer phpcs
 
 All four must pass green. Coverage delta must be ≥ 0 (Phase 1 adds tests only; existing tests are untouched).
 
-### Step 1.10 — Phase 1 commit
+### Step 1.9 — Phase 1 commit
 
 ```
-feat(copilot/evidence): add EvidenceSourceInterface + factory + FHIR stub + lossy registry (Phase 1)
+feat(copilot/evidence): add EvidenceSourceInterface + factory + FHIR stub (Phase 1)
 
 Track 1 Phase 1 — declare the interface, retrofit EvidenceAssembler to
-implement it, ship FHIR stub + factory + KNOWN_FHIR_LOSSY_FIELDS
-registry, scaffold the parity rig + 5 named fixtures. Zero call-site
-changes; existing tests pass unchanged. Feature flag
-COPILOT_EVIDENCE_SOURCE=sql|fhir (default sql) is wired but no
-production path consumes it yet — that's Phase 2.
+implement it, ship FHIR stub + factory, scaffold the parity rig with
+2 fixtures. Zero call-site changes; existing tests pass unchanged.
+Feature flag COPILOT_EVIDENCE_SOURCE=sql|fhir (default sql) is wired
+but no production path consumes it yet — that's Phase 2. KNOWN_FHIR_LOSSY_FIELDS
+registry deferred to Track 2 alongside its first real consumer.
 
 Refs: docs/superpowers/specs/2026-05-02-track1-read-interface-refactor.md
 Assisted-by: Claude Code
@@ -412,9 +320,9 @@ Assisted-by: Claude Code
 
 **Files:**
 - `src/ClinicalCoPilot/Controller/CoPilotRestController.php` line ~85.
-- `src/ClinicalCoPilot/Service/CoPilotService.php` (constructor parameter widens to `EvidenceSourceInterface` here, since this is the first non-test consumer).
+- `src/ClinicalCoPilot/Service/CoPilotService.php` (constructor parameter type widens to `EvidenceSourceInterface` here, since this is the first non-test consumer).
 
-- Widen `CoPilotService` ctor: `EvidenceSourceInterface $evidenceSource` (rename param from `evidenceAssembler` if it would help readability — but only in this commit, and only at the constructor; existing internal uses of the param remain identical because the interface methods match the assembler's public surface).
+- Widen `CoPilotService` ctor parameter type to `EvidenceSourceInterface`. **DO NOT rename the parameter.** Keep the parameter name as `$evidenceAssembler` — every existing call site uses the named-argument form `evidenceAssembler:` (verified at `clinical_copilot_ajax.php:165`, `clinical_copilot_ajax.php:383`, `CoPilotRestController.php:85`, and `PostVisitSummaryAgentTest.php:105`). Renaming the parameter would break ALL named-arg call sites simultaneously, which is exactly what the 2-phase design exists to prevent. Type widening is a non-breaking change; renaming is breaking. Keep the name; only widen the type.
 - At the REST controller call site, replace `new EvidenceAssembler($clock, $logger)` with `$evidenceSourceFactory->forPatient($pid)`. Construct the factory inline at the call site (mirrors the existing pattern of constructing the assembler inline).
 - After construction, tag the active span with `openemr.copilot.evidence_source = $factory->lastResolved()`. Use the existing `setSafeCurrentSpanAttributes` pattern in `CoPilotService` — the attribute is allowlisted from Step 1.8.
 - Run `docker compose exec openemr /root/devtools api-test` — green.
@@ -455,9 +363,9 @@ Assisted-by: Claude Code
 
 **Files:**
 - `interface/patient_file/summary/clinical_copilot_ajax.php` line ~383.
-- `src/ClinicalCoPilot/PostVisit/PostVisitSummaryAgent.php` (constructor parameter widens to `EvidenceSourceInterface`).
+- `src/ClinicalCoPilot/PostVisit/PostVisitSummaryAgent.php` (constructor parameter type widens to `EvidenceSourceInterface`).
 
-- Widen `PostVisitSummaryAgent` ctor.
+- Widen `PostVisitSummaryAgent` ctor parameter type to `EvidenceSourceInterface`. **DO NOT rename the parameter** — same rule as 2.2; keep the name `$evidenceAssembler` to preserve named-arg compatibility at the AJAX call site.
 - Replace the AJAX call site's `new EvidenceAssembler(...)` with `$evidenceSourceFactory->forPatient($pid)`.
 - Tag the active span with `openemr.copilot.evidence_source`.
 - Manual smoke: hit the post-visit AJAX path; verify response unchanged on default flag.
@@ -483,7 +391,7 @@ Track 1 is done when ALL of:
 
 1. **Code merged to master, behind off-by-default feature flag.** `COPILOT_EVIDENCE_SOURCE` defaults to `sql`. The `fhir` value executes the stub which throws — this is intentional in v1 and is the gate Track 2 unblocks.
 2. **Unit + integration + parity tests green; coverage delta ≥ 0.** Run `docker compose exec openemr /root/devtools clean-sweep-tests`.
-3. **Field-level parity tests where the track touches read/write paths (with `KNOWN_FHIR_LOSSY_FIELDS` registry entries for any lossy mapping).** `DualAdapterParityTest` ships scaffolded with the FHIR side skipped; 5 entries seeded in the registry; CI rule wiring is pre-built (parity test FAILS if a future commit introduces a divergence not in the registry).
+3. **Field-level parity tests where the track touches read/write paths.** Track 1 does not touch a FHIR read/write path — `FhirEvidenceSource` is a stub. `DualAdapterParityTest` ships scaffolded with the FHIR side `markTestSkipped` until Track 2 lands. The `KNOWN_FHIR_LOSSY_FIELDS` registry ships in Track 2 alongside its first real consumer (the FHIR adapter); Track 1 does not pre-build it.
 4. **Telemetry — Langfuse spans + OTel traces emitting for new code paths.** Span attribute `openemr.copilot.evidence_source` emitted on every briefing/clarify/post-visit span. PHI-clean (closed set `{sql, fhir}`). Verified by `EvidenceSourceFactoryTelemetryTest`.
 5. **Documentation — `ARCHITECTURE.md` + `COVERAGE_MATRIX.md` updated.** **DEFERRED PER ORCHESTRATOR INSTRUCTION:** the user has instructed that ARCHITECTURE.md edits only happen after full regression passes green AND the behavior is 100% verified working. Track 1 implementation must NOT modify `ARCHITECTURE.md` in the implementation commits. After full regression confirms Track 1 is green, the orchestrator will surface a follow-up task to update `ARCHITECTURE.md` and `COVERAGE_MATRIX.md` in a separate commit. Do NOT edit ARCHITECTURE.md in this work.
 6. **Smoke-tested on Railway with screenshot or video evidence.** Deploy the merged Track 1 to Railway; trigger one briefing on PID 7 with `COPILOT_EVIDENCE_SOURCE` unset; capture screenshot of the panel + Langfuse trace showing `evidence_source=sql`. Toggle to `COPILOT_EVIDENCE_SOURCE=fhir` and confirm the stub-thrown LogicException is handled cleanly by the existing fallback path (no 500 visible to user; verifier returns `CannotAnswer`).
