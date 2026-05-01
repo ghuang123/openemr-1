@@ -26,7 +26,8 @@ use OpenEMR\ClinicalCoPilot\Cache\BriefingCache;
 use OpenEMR\ClinicalCoPilot\Dto\BriefingResponse;
 use OpenEMR\ClinicalCoPilot\Dto\ClarifyResponse;
 use OpenEMR\ClinicalCoPilot\Dto\SessionResponse;
-use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceInterface;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
 use OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient;
@@ -92,14 +93,34 @@ final class CoPilotService
 
     public function __construct(
         private readonly CoPilotSessionManager  $sessionManager,
-        private readonly EvidenceAssembler       $evidenceAssembler,
+        // Parameter name retained as $evidenceAssembler — every existing call
+        // site uses the named-argument form `evidenceAssembler:`. Widening the
+        // type from EvidenceAssembler to EvidenceSourceInterface is
+        // non-breaking; renaming the parameter would break ALL named-arg call
+        // sites, which is exactly what this 2-phase rollout exists to avoid.
+        private readonly EvidenceSourceInterface $evidenceAssembler,
         private readonly VerificationLayer       $verificationLayer,
         private readonly OpenRouterClient        $llmClient,
         private readonly PostGenerationValidator $validator,
         private readonly LoggerInterface         $logger,
         private readonly ObservabilityServiceInterface $observability,
         private readonly ?BriefingCache          $cache = null,
+        // Track 1 Phase 2.2: optional factory for span-attribute tagging.
+        // Null in legacy unit tests; populated by REST/AJAX entry points.
+        private readonly ?EvidenceSourceFactory $evidenceSourceFactory = null,
     ) {}
+
+    /**
+     * Returns the factory-resolved evidence source identifier (sql|fhir),
+     * or 'sql' as a safe default when no factory was injected. The result is
+     * always a member of the closed enum so it is PHI-clean for span tagging.
+     *
+     * @return 'sql'|'fhir'
+     */
+    private function resolvedEvidenceSource(): string
+    {
+        return $this->evidenceSourceFactory?->lastResolved() ?? 'sql';
+    }
 
     /**
      * Issues a short-lived co-pilot session token bound to the given user and patient.
@@ -171,6 +192,8 @@ final class CoPilotService
                     'openemr.copilot.verification_status' => $bundle->status->value,
                     'openemr.copilot.flag_count' => count($bundle->flags),
                     'openemr.copilot.suggested_question_count' => count($suggestedQuestions),
+                    // PHI-clean closed-set tag emitted by Track 1 factory.
+                    'openemr.copilot.evidence_source' => $this->resolvedEvidenceSource(),
                     // Langfuse Sessions: groups briefing + clarify under one
                     // session timeline in the Langfuse UI. The workflow_session_id
                     // is sha256(token|userId|pid), already stable across turns.
@@ -468,6 +491,8 @@ final class CoPilotService
                     'openemr.copilot.flag_count' => count($bundle->flags),
                     'openemr.copilot.suggested_question_count' => count($questions),
                     'openemr.copilot.question_length' => mb_strlen($question),
+                    // PHI-clean closed-set tag emitted by Track 1 factory.
+                    'openemr.copilot.evidence_source' => $this->resolvedEvidenceSource(),
                     // Same workflow_session_id as the briefing for this token+pid;
                     // groups the multi-turn visit into one Langfuse session.
                     'langfuse.session.id' => $workflowSessionId,

@@ -25,7 +25,7 @@ declare(strict_types=1);
 namespace OpenEMR\ClinicalCoPilot\Controller;
 
 use OpenEMR\ClinicalCoPilot\Cache\BriefingCache;
-use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException;
 use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
@@ -80,15 +80,22 @@ final class CoPilotRestController
             return;
         }
 
+        // Resolve the evidence source via the Track 1 factory. The pid is not
+        // known at controller boot; pass 0 as a placeholder — the factory's
+        // resolution is flag-driven and pid-independent in v1. The factory is
+        // held by the service for span-attribute tagging on each request.
+        $evidenceSourceFactory = new EvidenceSourceFactory($clock, $logger);
+
         $this->service = new CoPilotService(
             sessionManager:    new CoPilotSessionManager($clock, $logger, $signingKey),
-            evidenceAssembler: new EvidenceAssembler($clock, $logger),
+            evidenceAssembler: $evidenceSourceFactory->forPatient(0),
             verificationLayer: new VerificationLayer($logger),
             llmClient:         new OpenRouterClient($apiKey, $logger, $llmModel, $llmBaseUrl),
             validator:         new PostGenerationValidator($logger),
             logger:            $logger,
             observability:     LangfuseObservabilityFactory::createFromEnvironment($logger),
             cache:             new BriefingCache($logger),
+            evidenceSourceFactory: $evidenceSourceFactory,
         );
     }
 
