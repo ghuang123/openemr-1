@@ -393,6 +393,13 @@
     background: #fef2f2;
     border-color: #fecaca;
 }
+.cp-trace-meta {
+    margin: 4px 0 0;
+    color: #475569;
+    font-size: 11px;
+    line-height: 1.45;
+    word-break: break-word;
+}
 .cp-followup-presets {
     display: flex;
     flex-wrap: wrap;
@@ -990,6 +997,7 @@
                     <span id="cp-confidence-badge" class="cp-confidence-badge" hidden aria-label="Confidence signal"></span>
                 </div>
                 <p id="cp-confidence-rationale" class="cp-trust-rationale" hidden></p>
+                <p id="cp-trace-meta" class="cp-trace-meta" hidden></p>
             </div>
 
             {# Session control bar — Start/Stop recording #}
@@ -1152,6 +1160,7 @@
         $freshnessBadge:  null,
         $confidenceBadge: null,
         $confidenceRationale: null,
+        $traceMeta: null,
         $briefingText:      null,
         $clarifyLog:        null,
         $clarifyLoadRow:    null,
@@ -1198,6 +1207,7 @@
         CP.$freshnessBadge = $('#cp-freshness-badge');
         CP.$confidenceBadge = $('#cp-confidence-badge');
         CP.$confidenceRationale = $('#cp-confidence-rationale');
+        CP.$traceMeta = $('#cp-trace-meta');
         CP.$briefingText      = $('#cp-briefing-text');
         CP.$clarifyLog        = $('#cp-clarify-log');
         CP.$clarifyLoadRow    = $('#cp-clarify-loading-row');
@@ -1318,18 +1328,37 @@
         if (!SpeechRecognition) { return; }
 
         CP._recognition = new SpeechRecognition();
-        CP._recognition.continuous      = true;
-        CP._recognition.interimResults  = true;
-        CP._recognition.lang            = 'en-US';
-        CP._sessionActive               = false;
-        CP._sessionText                 = '';
-        CP._sessionTimerHandle          = null;
-        CP._sessionSecs                 = 0;
+        CP._recognition.continuous         = true;
+        CP._recognition.interimResults     = true;
+        CP._recognition.lang               = 'en-US';
+        CP._sessionActive                  = false;
+        CP._sessionText                    = '';
+        CP._sessionTimerHandle             = null;
+        CP._sessionSecs                    = 0;
+        CP._activeRecordingSessionId       = null;
+        CP._chunkSeq                       = 0;
 
         CP._recognition.onresult = function (event) {
             for (var i = event.resultIndex; i < event.results.length; i++) {
                 if (event.results[i].isFinal) {
-                    CP._sessionText += event.results[i][0].transcript + ' ';
+                    var finalText = event.results[i][0].transcript;
+                    CP._sessionText += finalText + ' ';
+                    /* Persist final chunk — only when a recording session is active */
+                    if (CP._activeRecordingSessionId) {
+                        var seq = CP._chunkSeq++;
+                        $.post(CP.ajaxUrl, {
+                            csrf_token_form:  CP.csrf,
+                            action:           'session_record_event',
+                            pid:              CP.pid,
+                            session_id:       CP._activeRecordingSessionId,
+                            event_type:       'final',
+                            content:          finalText,
+                            source_timestamp: new Date().toISOString(),
+                            chunk_seq:        seq
+                        }).fail(function () {
+                            console.warn('[copilot] session_record_event failed for chunk ' + seq);
+                        });
+                    }
                 }
             }
             /* Render confirmed text; latest interim chunk in muted style */
@@ -1379,9 +1408,11 @@
     CP._sessionStart = function () {
         if (!CP._recognition) { return; }
         if (!CP._confirmRecordingConsent()) { return; }
-        CP._sessionActive  = true;
-        CP._sessionText    = '';
-        CP._sessionSecs    = 0;
+        CP._sessionActive            = true;
+        CP._sessionText              = '';
+        CP._sessionSecs              = 0;
+        CP._activeRecordingSessionId = null;
+        CP._chunkSeq                 = 0;
 
         CP.$transcriptSection.prop('hidden', false);
         CP.$transcript.empty();
@@ -1395,6 +1426,25 @@
             var s = CP._sessionSecs % 60;
             CP.$sessionTimer.text(m + ':' + (s < 10 ? '0' : '') + s);
         }, 1000);
+
+        /* Persist session start — fire-and-forget; failure is silent */
+        var workflowSessionId = (CP.briefingData &&
+            CP.briefingData.trace_metadata &&
+            CP.briefingData.trace_metadata.copilot_workflow_session_id) || '';
+        $.post(CP.ajaxUrl, {
+            csrf_token_form:     CP.csrf,
+            action:              'session_record_start',
+            pid:                 CP.pid,
+            workflow_session_id: workflowSessionId,
+            mode:                'persisted'
+        }).done(function (data) {
+            if (data && data.ok && data.session_id) {
+                CP._activeRecordingSessionId = data.session_id;
+            }
+        }).fail(function () {
+            /* silent — recording UX must not be disrupted */
+            console.warn('[copilot] session_record_start failed; transcript will not be persisted');
+        });
 
         try { CP._recognition.start(); } catch (e) {}
     };
@@ -1410,6 +1460,21 @@
         CP.$sessionBtnLabel.text('Start Session');
         CP.$sessionTimer.prop('hidden', true);
         if (!CP._sessionText.trim()) { CP.$transcriptSection.prop('hidden', true); }
+
+        /* Persist session close — fire-and-forget; failure is silent */
+        if (CP._activeRecordingSessionId) {
+            var closingId = CP._activeRecordingSessionId;
+            CP._activeRecordingSessionId = null;
+            $.post(CP.ajaxUrl, {
+                csrf_token_form: CP.csrf,
+                action:          'session_record_close',
+                pid:             CP.pid,
+                session_id:      closingId,
+                status:          'completed'
+            }).fail(function () {
+                console.warn('[copilot] session_record_close failed for session ' + closingId);
+            });
+        }
     };
 
     /* ── Open / Close ───────────────────────────────────────────────────── */
@@ -1532,6 +1597,7 @@
         CP.$freshnessBadge.prop('hidden', true).text('');
         CP.$confidenceBadge.prop('hidden', true).text('');
         CP.$confidenceRationale.prop('hidden', true).text('');
+        CP.$traceMeta.prop('hidden', true).text('');
         CP.$clarifyInput.val('').prop('disabled', false);
         CP.$clarifySubmit.prop('disabled', false);
         CP.$clarifyLoadRow.prop('hidden', true);
@@ -1690,6 +1756,7 @@
         CP._renderActionLists(data);
         CP._renderFreshness(data.generated_at_utc || '');
         CP._renderConfidence(data.confidence_signal || null, CP.$confidenceBadge, status, !!data.used_fallback);
+        CP._renderTraceMeta(data.trace_metadata || null);
     };
 
     /* ── Action Lists (patient questions + clinician chart-update prompts) ─── */
@@ -1874,7 +1941,7 @@
     };
 
     CP._renderConfidence = function (signal, $target, status, fallback) {
-        var score, label, rationale, cls, text;
+        var score, label, rationale, cls, text, definitionVersion, source;
         if (!$target || !$target.length) {
             return;
         }
@@ -1889,6 +1956,15 @@
         score = Math.max(0, Math.min(100, Math.round(signal.score)));
         label = CP._cleanInlineText(signal.label || '');
         rationale = CP._cleanInlineText(signal.rationale || '');
+        definitionVersion = CP._cleanInlineText(signal.definition_version || '');
+        source = CP._cleanInlineText(signal.source || '');
+        if (definitionVersion || source) {
+            rationale += (rationale ? ' ' : '') + '['
+                + (definitionVersion ? 'score v' + definitionVersion : '')
+                + (definitionVersion && source ? ' · ' : '')
+                + (source || '')
+                + ']';
+        }
         cls = CP._confidenceClass(score);
         text = 'Confidence ' + score + '/100';
         if (label) {
@@ -1913,6 +1989,49 @@
             .attr('title', rationale)
             .text(text)
             .appendTo($target);
+    };
+
+    CP._formatUsd = function (value) {
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+            return 'cost pending';
+        }
+        return '$' + value.toFixed(4);
+    };
+
+    CP._renderTraceMeta = function (traceMetadata) {
+        var model, input, output, total, cost, traceId, cacheText;
+        var parts = [];
+
+        if (!CP.$traceMeta || !CP.$traceMeta.length || !traceMetadata || typeof traceMetadata !== 'object') {
+            if (CP.$traceMeta && CP.$traceMeta.length) {
+                CP.$traceMeta.text('').prop('hidden', true);
+            }
+            return;
+        }
+
+        model = CP._cleanInlineText(traceMetadata.model_id || '');
+        input = parseInt(traceMetadata.input_tokens, 10);
+        output = parseInt(traceMetadata.output_tokens, 10);
+        total = parseInt(traceMetadata.total_tokens, 10);
+        cost = CP._formatUsd(traceMetadata.estimated_cost_usd);
+        traceId = CP._cleanInlineText(traceMetadata.trace_id || '');
+        cacheText = traceMetadata.cached === true ? 'cache hit' : 'fresh generation';
+
+        if (!Number.isFinite(input)) { input = 0; }
+        if (!Number.isFinite(output)) { output = 0; }
+        if (!Number.isFinite(total)) { total = input + output; }
+
+        if (model) {
+            parts.push('Model: ' + model);
+        }
+        parts.push('Tokens: ' + input + '/' + output + '/' + total);
+        parts.push('Cost: ' + cost);
+        parts.push('Path: ' + cacheText);
+        if (traceId) {
+            parts.push('Trace: ' + traceId.slice(0, 12));
+        }
+
+        CP.$traceMeta.text(parts.join(' · ')).prop('hidden', parts.length === 0);
     };
 
     CP._renderMarkdownInto = function ($target, text) {
@@ -1954,6 +2073,10 @@
 
         normalized = text
             .replace(/\r\n?/g, '\n')
+            .split('\n')
+            .map(function (line) { return CP._cleanBriefingLine(line); })
+            .join('\n')
+            .replace(/\n{3,}/g, '\n\n')
             // Normalize common bullet glyphs to markdown list bullets.
             .replace(/^\s*[•·▪◦●]\s+/gm, '- ')
             .replace(/^\s*[–—]\s+/gm, '- ')
@@ -1966,6 +2089,40 @@
             .trim();
 
         return normalized;
+    };
+
+    CP._cleanBriefingLine = function (line) {
+        var trimmed = String(line == null ? '' : line).replace(/\r/g, '');
+        var tableMatch;
+
+        trimmed = trimmed.replace(/\*\*/g, '').replace(/`/g, '');
+
+        if (/^\s*[-*_]{3,}\s*$/.test(trimmed)) {
+            return '';
+        }
+        if (/^\s*\|(?:\s*[-:]+\s*\|)+\s*$/.test(trimmed)) {
+            return '';
+        }
+
+        tableMatch = trimmed.match(/^\s*\|(.+)\|\s*$/);
+        if (tableMatch) {
+            var cells = tableMatch[1]
+                .split('|')
+                .map(function (cell) { return $.trim(cell.replace(/^"+|"+$/g, '')); })
+                .filter(function (cell) { return cell.length > 0; });
+            if (cells.length === 2) {
+                return '- ' + cells[0] + ': ' + cells[1];
+            }
+            if (cells.length > 2) {
+                return '- ' + cells.join(' | ');
+            }
+            return '';
+        }
+
+        trimmed = trimmed.replace(/^\s*#{1,6}\s+/, '### ');
+        trimmed = trimmed.replace(/^\s*["'`]+\s*/, '');
+        trimmed = trimmed.replace(/\s*["'`]+\s*$/, '');
+        return trimmed;
     };
 
     CP._renderFreshness = function (generatedAtUtc) {
@@ -2138,7 +2295,9 @@
         blocks = normalized.split(/\n{2,}/);
         start('Clinical Summary');
         blocks.forEach(function (block) {
-            var lines = block.split('\n').map(function (line) { return $.trim(line); }).filter(Boolean);
+            var lines = block.split('\n')
+                .map(function (line) { return $.trim(CP._cleanBriefingLine(line)); })
+                .filter(Boolean);
             var titleMatch;
             if (lines.length === 0) {
                 return;
