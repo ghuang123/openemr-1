@@ -58,6 +58,9 @@ final class TelemetryAllowlistTest extends TestCase
             'gen_ai.usage.input_tokens'         => ['gen_ai.usage.input_tokens'],
             'gen_ai.request.model'              => ['gen_ai.request.model'],
             'gen_ai.response.finish_reason'     => ['gen_ai.response.finish_reason'],
+            // Narrow Langfuse-specific allowlist (exact-match, not prefix).
+            'langfuse.session.id'               => ['langfuse.session.id'],
+            'langfuse.user.id'                  => ['langfuse.user.id'],
         ];
     }
 
@@ -87,6 +90,10 @@ final class TelemetryAllowlistTest extends TestCase
             'db statement'       => ['db.statement'],
             'plain word'         => ['name'],
             'capital prefix'     => ['OPENEMR.copilot.x'],
+            // Langfuse allowlist is narrow exact-match, not prefix —
+            // arbitrary langfuse.* keys must still be blocked.
+            'langfuse arbitrary' => ['langfuse.tag.foo'],
+            'langfuse trace id'  => ['langfuse.trace.id'],
             'leading whitespace' => [' openemr.copilot.x'],
         ];
     }
