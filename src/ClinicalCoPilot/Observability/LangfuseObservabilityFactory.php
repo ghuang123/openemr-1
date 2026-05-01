@@ -80,7 +80,7 @@ final class LangfuseObservabilityFactory
 
             $transport = (new OtlpHttpTransportFactory())->create(
                 $endpoint,
-                ContentTypes::JSON,
+                ContentTypes::PROTOBUF,
                 $headers,
                 'none',
                 self::resolveTimeoutSeconds(),
