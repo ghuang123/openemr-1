@@ -31,7 +31,7 @@ The architecture is not designed around general clinical question answering, pop
 - Schedule context pre-fetch before chart open.
 - Multi-patient or batch workflows.
 - External records, CCDA document reasoning, or HIE integration.
-- Order entry, prescription writing, or any other write-back action.
+- **Autonomous chart write-back without per-field approval** — fully autonomous writes remain deferred. **Human-in-the-loop write-back for post-visit proposals (medications, problems, allergies, vitals) is now implemented behind a doctor Accept/Edit/Reject review UI** (commits 9cd404d0d, ab5f51631, f4678ff63). Each write produces an encrypted audit row in `copilot_chart_audit` via `ChartWriteAuditService`.
 - Diagnostic suggestions, treatment recommendations, or autonomous clinical decision support.
 
 Schedule context pre-fetch remains a valid future extension from [USERS.md](/Users/gracehuang/Dev/Gauntlet/openemr/USERS.md:241), but it is intentionally deferred from the committed MVP architecture. Supporting it now would add a second entry point, a second patient-context establishment path, and a broader authorization and evaluation surface before the core chart-open trust flow is stable.
@@ -206,7 +206,7 @@ The co-pilot backend exposes three REST endpoints, all under the standard OpenEM
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| `POST` | `/api/copilot/session` | Issue a short-lived HMAC-signed co-pilot token bound to `userId + pid`. Token lifetime: 5 minutes. |
+| `POST` | `/api/copilot/session` | Issue a short-lived HMAC-signed co-pilot token bound to `userId + pid`. Token lifetime: 15 minutes (900s, default; configurable via `COPILOT_SESSION_TTL_SECONDS` env var, valid range 60–7200s). |
 | `POST` | `/api/copilot/briefing` | Generate or return a cached pre-visit briefing. Requires valid token. |
 | `POST` | `/api/copilot/clarify` | Answer a same-session clarification question. Requires valid token + same `pid`. |
 
@@ -344,7 +344,7 @@ The implemented mechanism is:
 - the embedded UI sends the `pid` and the current OpenEMR REST bearer token to `POST /api/copilot/session`,
 - the OpenEMR auth layer validates the REST session before the controller runs,
 - the controller calls `CoPilotSessionManager::issue(userId, pid)`, which computes `HMAC-SHA256(userId:pid:expiresAt, COPILOT_SESSION_KEY)` and returns `hmac.base64(payload)` as the co-pilot token,
-- the token is stored in browser memory (not in a cookie), valid for 5 minutes,
+- the token is stored in browser memory (not in a cookie), valid for 15 minutes (900s, default; configurable via `COPILOT_SESSION_TTL_SECONDS` env var, valid range 60–7200s),
 - every subsequent `/briefing` and `/clarify` request presents the token alongside the `pid`,
 - and `CoPilotSessionManager::validate()` re-checks the HMAC, expiry, and that the token's bound `pid` matches the request's `pid` before any chart read.
 
@@ -429,7 +429,7 @@ composer phpunit -- --group live
 5. If a question is detected, no auto-insight call is already in flight, and the physician has not disabled auto-insight, the UI fires a `clarify` request to the existing endpoint — identical to Flow B from step 2 onward.
 6. The answer is appended to the clarify log with an "Auto-Insight" badge; the detected question is marked in the live transcript.
 7. If a second question is detected before the first call completes, it is dropped (one-in-flight gate). The physician can use manual clarify for dropped questions.
-8. Token expiry (session TTL 5 minutes) during a long visit produces a transient notice in the log without interrupting the voice session or disabling manual clarify.
+8. Token expiry (session TTL 15 minutes (900s, default; configurable via `COPILOT_SESSION_TTL_SECONDS` env var, valid range 60–7200s)) during a long visit produces a transient notice in the log without interrupting the voice session or disabling manual clarify.
 
 ### Flow D: recording consent gate (required before session recording)
 
@@ -670,9 +670,9 @@ For a 1-5 physician outpatient clinic (the MVP target from USERS.md):
 
 ### Scaling beyond MVP
 
-At higher volumes (1K-100K daily users), the architecture would introduce async pre-fetch, Redis caching, and rate limiting per the scaling roadmap in `docs/PROJECT_CONTEXT.md`. For MVP, session TTL (5 minutes) is the natural flow control — a physician cannot generate more than one active co-pilot session per chart open.
+At higher volumes (1K-100K daily users), the architecture would introduce async pre-fetch, Redis caching, and rate limiting per the scaling roadmap in `docs/PROJECT_CONTEXT.md`. For MVP, session TTL (15 minutes (900s, default; configurable via `COPILOT_SESSION_TTL_SECONDS` env var, valid range 60–7200s)) is the natural flow control — a physician cannot generate more than one active co-pilot session per chart open.
 
-**Rate limiting:** not implemented in this build. The 5-minute session TTL limits the request rate naturally at small scale. Explicit per-user rate limiting is a pre-production requirement.
+**Rate limiting:** not implemented in this build. The 15-minute session TTL (900s default, configurable via `COPILOT_SESSION_TTL_SECONDS` env var, valid range 60–7200s) limits the request rate naturally at small scale. Explicit per-user rate limiting is a pre-production requirement.
 
 ### Cost
 
