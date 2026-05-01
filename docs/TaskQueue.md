@@ -24,6 +24,9 @@ These are intentionally **not done tonight**. Each has a research-backed plan in
 - [ ] **LLM-as-judge eval layer** — add 5-criterion clinical-quality rubric scored by `claude-opus-4`. ~3.5 hours. Closes the gap between "system passes regression tests" and "output is clinically useful."
 - [ ] **Latency optimizations** — top 3: streaming LLM response (~3,000ms perceived), pre-warm cache on nurse check-in, decouple reminders from cache hash. ~3.5 days for all three.
 - [ ] **Production alerting + monitors** — 5 critical Langfuse-backed alerts + 4 SLOs + daily health report. ~20 hours.
+- [ ] **Reminder text humanization (P1, surfaced 2026-05-01 from Railway test)** — `EvidenceAssembler::fetchClinicalReminders()` falls back to raw DB keys when `list_options` lookup misses, producing LLM output like "Clinical reminders: do past due" in the briefing. Fix: add a hardcoded fallback map for `act_cat_*` keys (~20 lines in `EvidenceAssembler.php` lines 455-467). Defensive against incomplete seed data. **Effort: 30-60 min.** **High priority** — directly affects doctor trust on first read of the briefing.
+- [ ] **Clarify section labeling consistency (P3, cosmetic)** — section eyebrow says "Ask a Follow-Up" but textarea placeholder says "Ask a chart-grounded question…". Pick one phrasing. 1-line fix in `templates/patient/copilot/panel.html.twig:1239`. **Effort: 5 min.**
+- [ ] **FHIR hybrid plan (multi-week)** — see `docs/FHIR_TOMORROW_HANDOFF.md`. Track 1 (read interface refactor) + Track 7 #1 (token budget guard) are foundational prerequisites. Honest 90-day deliverable: read-only against external FHIR sandbox for 4 resources; writes stay SQL. ~14-19 weeks critical path.
 
 ---
 
