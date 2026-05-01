@@ -30,6 +30,7 @@ namespace OpenEMR\Tests\Isolated\ClinicalCoPilot\Evidence;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
 use OpenEMR\ClinicalCoPilot\Evidence\FhirEvidenceSource;
+use OpenEMR\ClinicalCoPilot\Evidence\HybridEvidenceSource;
 use PHPUnit\Framework\TestCase;
 use Psr\Clock\ClockInterface;
 use Psr\Log\AbstractLogger;
@@ -138,14 +139,17 @@ final class EvidenceSourceFactoryTest extends TestCase
         self::assertSame('sql', $factory->lastResolved());
     }
 
-    public function testExplicitFhirFlagReturnsFhirSource(): void
+    public function testExplicitFhirFlagReturnsHybridSource(): void
     {
+        // Track 5: when the flag resolves to `fhir`, the factory now returns
+        // a HybridEvidenceSource (not pure FhirEvidenceSource). Pure-FHIR is
+        // available only via direct instantiation in tests.
         putenv(self::FLAG_ENV . '=fhir');
         $factory = $this->buildFactory();
 
         $source = $factory->forPatient(9001);
 
-        self::assertInstanceOf(FhirEvidenceSource::class, $source);
+        self::assertInstanceOf(HybridEvidenceSource::class, $source);
         self::assertSame('fhir', $factory->lastResolved());
     }
 
