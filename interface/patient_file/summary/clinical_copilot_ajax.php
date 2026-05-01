@@ -41,6 +41,7 @@ use OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException;
 use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
 use OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient;
 use OpenEMR\ClinicalCoPilot\Observability\LangfuseObservabilityFactory;
+use OpenEMR\ClinicalCoPilot\PostVisit\PostVisitChartWriter;
 use OpenEMR\ClinicalCoPilot\Service\CoPilotService;
 use OpenEMR\ClinicalCoPilot\Support\DiagnosticError;
 use OpenEMR\ClinicalCoPilot\Support\LoggingSafetyGate;
@@ -293,6 +294,45 @@ try {
             } catch (\Throwable $e) {
                 error_log('copilot session_record_inject_test_transcript error: ' . $e->getMessage());
                 echo json_encode(['ok' => false, 'error' => 'Internal error injecting test transcript']);
+            }
+            break;
+
+        case 'chart_commit':
+            try {
+                $proposalSetRaw = $_POST['proposal_set'] ?? null;
+                $proposalSet = is_string($proposalSetRaw)
+                    ? json_decode($proposalSetRaw, true)
+                    : $proposalSetRaw;
+
+                if (!is_array($proposalSet)) {
+                    echo json_encode([
+                        'ok' => false,
+                        'error_code' => 'ERR_INVALID_PROPOSAL_SET',
+                        'message' => 'proposal_set must be a JSON object or array.',
+                    ]);
+                    break;
+                }
+
+                if (!isset($proposalSet['patient_pid'])) {
+                    $proposalSet['patient_pid'] = $pid;
+                }
+
+                $writerResult = (new PostVisitChartWriter())->commitProposalSet($proposalSet, $userId);
+                echo json_encode([
+                    'ok' => true,
+                    'result' => $writerResult,
+                ]);
+            } catch (\Throwable $e) {
+                $logger->error('ClinicalCoPilot chart_commit error', [
+                    'exception' => $e,
+                    'pid' => $pid,
+                    'user_id' => $userId,
+                ]);
+                echo json_encode([
+                    'ok' => false,
+                    'error_code' => 'ERR_CHART_COMMIT_FAILED',
+                    'message' => 'Chart commit failed.',
+                ]);
             }
             break;
 
