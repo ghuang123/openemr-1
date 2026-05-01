@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI Interview Coach</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:          #0F1117;
+      --surface:     #1A1D27;
+      --border:      #2A2D3A;
+      --text:        #E8EAF0;
+      --muted:       #6B7280;
+      --accent:      #6366F1;
+      --accent-glow: rgba(99,102,241,0.15);
+      --feedback:    #3B82F6;
+      --feedback-bg: rgba(59,130,246,0.08);
+      --phrases:     #F59E0B;
+      --phrases-bg:  rgba(245,158,11,0.08);
+      --coaching:    #10B981;
+      --coaching-bg: rgba(16,185,129,0.08);
+      --example:     #8B5CF6;
+      --example-bg:  rgba(139,92,246,0.10);
+    }
+
+    body {
+      font-family: 'Inter', sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* ── START SCREEN ── */
+    #start-screen {
+      text-align: center;
+      padding: 2rem;
+      max-width: 520px;
+    }
+    .logo { font-size: 2.5rem; margin-bottom: 1rem; }
+    h1 { font-size: 2rem; font-weight: 700; margin-bottom: 0.5rem; }
+    .subtitle { color: var(--muted); font-size: 1.05rem; margin-bottom: 2rem; line-height: 1.6; }
+    .btn-primary {
+      background: var(--accent);
+      color: white;
+      border: none;
+      padding: 0.85rem 2.5rem;
+      border-radius: 8px;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    .btn-primary:hover { opacity: 0.85; }
+    .btn-secondary {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 0.65rem 1.5rem;
+      border-radius: 8px;
+      font-size: 0.875rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 0.15s;
+    }
+    .btn-secondary:hover { border-color: var(--muted); color: var(--text); }
+
+    /* ── INTERVIEW SCREEN ── */
+    #interview-screen {
+      width: 100%;
+      max-width: 780px;
+      padding: 1.5rem;
+      display: none;
+      flex-direction: column;
+      gap: 1.25rem;
+      min-height: 100vh;
+    }
+
+    .progress-bar-container {
+      background: var(--border);
+      border-radius: 4px;
+      height: 4px;
+      overflow: hidden;
+    }
+    .progress-bar-fill {
+      height: 100%;
+      background: var(--accent);
+      transition: width 0.4s ease;
+    }
+
+    .question-meta {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+    .q-number { color: var(--muted); font-size: 0.875rem; font-family: 'JetBrains Mono', monospace; }
+    .category-badge {
+      font-size: 0.75rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 0.2rem 0.65rem;
+      border-radius: 4px;
+      background: var(--accent-glow);
+      color: var(--accent);
+    }
+
+    .question-text {
+      font-size: 1.45rem;
+      font-weight: 600;
+      line-height: 1.45;
+      color: var(--text);
+    }
+
+    .answer-area textarea {
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      color: var(--text);
+      font-family: 'Inter', sans-serif;
+      font-size: 0.95rem;
+      line-height: 1.6;
+      padding: 1rem 1.25rem;
+      resize: vertical;
+      min-height: 140px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    .answer-area textarea:focus { border-color: var(--accent); }
+    .answer-area textarea::placeholder { color: var(--muted); }
+
+    .answer-actions {
+      display: flex;
+      gap: 0.75rem;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    /* ── COACHING SECTIONS ── */
+    #coaching-area {
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .section-card {
+      border-radius: 10px;
+      padding: 1.1rem 1.25rem;
+      border-left: 3px solid;
+      line-height: 1.65;
+      font-size: 0.9rem;
+    }
+    .section-card.feedback  { background: var(--feedback-bg);  border-color: var(--feedback); }
+    .section-card.phrases   { background: var(--phrases-bg);   border-color: var(--phrases); }
+    .section-card.coaching  { background: var(--coaching-bg);  border-color: var(--coaching); }
+    .section-card.example   { background: var(--example-bg);   border-color: var(--example); }
+
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 0.6rem;
+    }
+    .section-label {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      font-family: 'JetBrains Mono', monospace;
+    }
+    .feedback  .section-label { color: var(--feedback); }
+    .phrases   .section-label { color: var(--phrases); }
+    .coaching  .section-label { color: var(--coaching); }
+    .example   .section-label { color: var(--example); }
+
+    .speak-btn {
+      background: none;
+      border: none;
+      cursor: pointer;
+      font-size: 1rem;
+      opacity: 0.6;
+      transition: opacity 0.15s;
+      padding: 0.15rem 0.4rem;
+      border-radius: 4px;
+    }
+    .speak-btn:hover { opacity: 1; background: rgba(255,255,255,0.06); }
+
+    .section-body { white-space: pre-wrap; }
+
+    .cursor {
+      display: inline-block;
+      width: 2px;
+      height: 1em;
+      background: var(--text);
+      vertical-align: text-bottom;
+      animation: blink 1s step-end infinite;
+    }
+    @keyframes blink { 50% { opacity: 0; } }
+
+    /* ── END SCREEN ── */
+    #end-screen {
+      text-align: center;
+      max-width: 520px;
+      padding: 2rem;
+      display: none;
+    }
+    #end-screen h2 { font-size: 1.75rem; margin-bottom: 0.5rem; }
+    #end-screen p  { color: var(--muted); margin-bottom: 1.5rem; }
+
+    /* ── VOICE SETTINGS ── */
+    .voice-settings {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .voice-settings select {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 0.2rem 0.5rem;
+      border-radius: 4px;
+      font-size: 0.8rem;
+    }
+    .voice-toggle {
+      background: none;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 0.25rem 0.65rem;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 0.78rem;
+    }
+    .voice-toggle.on { border-color: var(--example); color: var(--example); }
+
+    .kbd {
+      display: inline-block;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 0.1rem 0.4rem;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+
+<!-- ── START ─────────────────────────────────────────────────── -->
+<div id="start-screen">
+  <div class="logo">🎯</div>
+  <h1>AI Interview Coach</h1>
+  <p class="subtitle">Practice your PM-to-AI-Engineer story. Get real-time feedback, power phrases, and a polished example answer after every question.</p>
+  <button class="btn-primary" onclick="startInterview()">Start Interview</button>
+  <p style="margin-top:1rem;font-size:0.8rem;color:var(--muted)"><span class="kbd">⌘ Enter</span> submits answer · <span class="kbd">⌘ Enter</span> advances after coaching</p>
+</div>
+
+<!-- ── INTERVIEW ──────────────────────────────────────────────── -->
+<div id="interview-screen">
+  <div>
+    <div class="progress-bar-container">
+      <div class="progress-bar-fill" id="progress-fill" style="width:0%"></div>
+    </div>
+  </div>
+
+  <div>
+    <div class="question-meta">
+      <span class="q-number" id="q-number">Question 1 of 10</span>
+      <span class="category-badge" id="category-badge">Opener</span>
+    </div>
+    <p class="question-text" id="question-text">Loading...</p>
+  </div>
+
+  <div class="answer-area" id="answer-area">
+    <textarea id="answer-input" placeholder="Type your answer here... Take your time, just like a real interview."></textarea>
+    <div class="answer-actions">
+      <button class="btn-primary" onclick="submitAnswer()">Submit Answer</button>
+      <div class="voice-settings">
+        <span>🔊 Auto-speak example:</span>
+        <button class="voice-toggle" id="voice-toggle" onclick="toggleVoice()">OFF</button>
+        <select id="voice-select" style="display:none"></select>
+      </div>
+    </div>
+  </div>
+
+  <div id="coaching-area" class="hidden">
+    <div class="section-card feedback hidden" id="card-feedback">
+      <div class="section-header">
+        <span class="section-label">Feedback</span>
+        <button class="speak-btn" onclick="speakSection('feedback')" title="Read aloud">🔊</button>
+      </div>
+      <div class="section-body" id="body-feedback"></div>
+    </div>
+    <div class="section-card phrases hidden" id="card-phrases">
+      <div class="section-header">
+        <span class="section-label">Power Phrases</span>
+        <button class="speak-btn" onclick="speakSection('phrases')" title="Read aloud">🔊</button>
+      </div>
+      <div class="section-body" id="body-phrases"></div>
+    </div>
+    <div class="section-card coaching hidden" id="card-coaching">
+      <div class="section-header">
+        <span class="section-label">Coaching</span>
+        <button class="speak-btn" onclick="speakSection('coaching')" title="Read aloud">🔊</button>
+      </div>
+      <div class="section-body" id="body-coaching"></div>
+    </div>
+    <div class="section-card example hidden" id="card-example">
+      <div class="section-header">
+        <span class="section-label">Example Answer</span>
+        <button class="speak-btn" onclick="speakSection('example')" title="Read aloud">🔊</button>
+      </div>
+      <div class="section-body" id="body-example"></div>
+    </div>
+
+    <div style="display:flex; gap:0.75rem; padding-top:0.5rem; align-items:center;">
+      <button class="btn-primary hidden" id="next-btn" onclick="nextQuestion()">Next Question →</button>
+      <button class="btn-secondary hidden" id="stop-btn" onclick="stopSpeaking()">⏹ Stop</button>
+    </div>
+  </div>
+</div>
+
+<!-- ── END ────────────────────────────────────────────────────── -->
+<div id="end-screen">
+  <div style="font-size:2.5rem;margin-bottom:1rem">🏁</div>
+  <h2>Session Complete</h2>
+  <p>Great practice! Review your coaching above and focus on the power phrases.</p>
+  <button class="btn-primary" onclick="restartInterview()" style="margin-bottom:0.75rem">Start New Session</button>
+</div>
+
+<script>
+// ── STATE ──────────────────────────────────────────────────────
+let sessionId    = null;
+let currentQ     = 1;
+let totalQ       = 10;
+let voiceEnabled = false;
+let voices       = [];
+let buffers      = { feedback: '', phrases: '', coaching: '', example: '' };
+let currentSection = null;
+let _rawBuffer   = '';
+
+const MARKERS = {
+  feedback: '━━━ FEEDBACK ━━━',
+  phrases:  '━━━ POWER PHRASES ━━━',
+  coaching: '━━━ COACHING ━━━',
+  example:  '━━━ EXAMPLE ANSWER ━━━',
+};
+
+// ── VOICE ──────────────────────────────────────────────────────
+window.speechSynthesis.onvoiceschanged = () => {
+  voices = window.speechSynthesis.getVoices();
+  const sel = document.getElementById('voice-select');
+  sel.innerHTML = '';
+  voices.forEach((v, i) => {
+    const opt = document.createElement('option');
+    opt.value = i;
+    opt.textContent = `${v.name} (${v.lang})`;
+    if (v.name.includes('Google US English') || v.name.includes('Samantha')) opt.selected = true;
+    sel.appendChild(opt);
+  });
+};
+
+function toggleVoice() {
+  voiceEnabled = !voiceEnabled;
+  const btn = document.getElementById('voice-toggle');
+  const sel = document.getElementById('voice-select');
+  btn.textContent   = voiceEnabled ? 'ON' : 'OFF';
+  btn.className     = 'voice-toggle' + (voiceEnabled ? ' on' : '');
+  sel.style.display = voiceEnabled ? 'inline-block' : 'none';
+}
+
+function speak(text) {
+  if (!voiceEnabled || !text.trim()) return;
+  window.speechSynthesis.cancel();
+  const utt = new SpeechSynthesisUtterance(text);
+  const sel = document.getElementById('voice-select');
+  const idx = parseInt(sel.value, 10);
+  if (voices[idx]) utt.voice = voices[idx];
+  utt.rate  = 0.92;
+  utt.pitch = 1.0;
+  window.speechSynthesis.speak(utt);
+  document.getElementById('stop-btn').classList.remove('hidden');
+}
+
+function speakSection(name) { speak(buffers[name]); }
+
+function stopSpeaking() { window.speechSynthesis.cancel(); }
+
+// ── INTERVIEW FLOW ─────────────────────────────────────────────
+async function startInterview() {
+  const resp = await fetch('/api/start', { method: 'POST' });
+  const data = await resp.json();
+  sessionId = data.session_id;
+  currentQ  = data.number;
+  totalQ    = data.total;
+  showScreen('interview');
+  renderQuestion(data);
+}
+
+function renderQuestion(data) {
+  document.getElementById('q-number').textContent      = `Question ${data.number} of ${data.total}`;
+  document.getElementById('category-badge').textContent = capitalise(data.category);
+  document.getElementById('question-text').textContent  = data.question;
+  document.getElementById('progress-fill').style.width  = `${((data.number - 1) / data.total) * 100}%`;
+  document.getElementById('answer-input').value = '';
+
+  Object.keys(buffers).forEach(k => buffers[k] = '');
+  ['feedback','phrases','coaching','example'].forEach(k => {
+    document.getElementById(`card-${k}`).classList.add('hidden');
+    document.getElementById(`body-${k}`).textContent = '';
+  });
+
+  showPhase('question');
+}
+
+async function submitAnswer() {
+  const answer = document.getElementById('answer-input').value.trim();
+  if (!answer) { alert('Please type an answer before submitting.'); return; }
+
+  showPhase('coaching');
+  document.getElementById('next-btn').classList.add('hidden');
+  document.getElementById('stop-btn').classList.add('hidden');
+  _rawBuffer     = '';
+  currentSection = null;
+
+  const resp = await fetch('/api/chat', {
+    method:  'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body:    JSON.stringify({ session_id: sessionId, answer }),
+  });
+
+  const reader  = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let   lineBuf = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    lineBuf += decoder.decode(value, { stream: true });
+    const lines = lineBuf.split('\n');
+    lineBuf = lines.pop();
+
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const raw = line.slice(5).trim();
+      if (!raw) continue;
+      let parsed;
+      try { parsed = JSON.parse(raw); } catch { continue; }
+
+      if (parsed.done) { onStreamDone(); break; }
+      if (parsed.token) processToken(parsed.token);
+    }
+  }
+}
+
+function processToken(token) {
+  _rawBuffer += token;
+
+  for (const [name, marker] of Object.entries(MARKERS)) {
+    if (_rawBuffer.includes(marker) && currentSection !== name) {
+      if (currentSection) removeCursor(currentSection);
+      currentSection = name;
+      _rawBuffer = _rawBuffer.split(marker).pop();
+      showCard(name);
+      break;
+    }
+  }
+
+  if (currentSection) {
+    const startsPartialMarker = Object.values(MARKERS).some(m =>
+      m.startsWith(_rawBuffer.slice(-10)) && _rawBuffer.slice(-10).length > 3
+    );
+    if (!startsPartialMarker) {
+      appendToSection(currentSection, token);
+    }
+  }
+}
+
+function showCard(name) {
+  document.getElementById(`card-${name}`).classList.remove('hidden');
+  document.getElementById('coaching-area').classList.remove('hidden');
+}
+
+function appendToSection(name, text) {
+  buffers[name] += text;
+  const el = document.getElementById(`body-${name}`);
+  const existing = el.querySelector('.cursor');
+  if (existing) existing.remove();
+  el.textContent = buffers[name];
+  const cursor = document.createElement('span');
+  cursor.className = 'cursor';
+  el.appendChild(cursor);
+}
+
+function removeCursor(name) {
+  const el = document.getElementById(`body-${name}`);
+  const c  = el.querySelector('.cursor');
+  if (c) c.remove();
+}
+
+function onStreamDone() {
+  if (currentSection) removeCursor(currentSection);
+  _rawBuffer = '';
+  document.getElementById('next-btn').classList.remove('hidden');
+  if (buffers.example) speak(buffers.example);
+}
+
+async function nextQuestion() {
+  stopSpeaking();
+  document.getElementById('next-btn').classList.add('hidden');
+
+  const resp = await fetch('/api/next', {
+    method:  'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body:    JSON.stringify({ session_id: sessionId }),
+  });
+  const data = await resp.json();
+
+  if (data.done) { showScreen('end'); return; }
+
+  currentQ = data.number;
+  renderQuestion(data);
+}
+
+function restartInterview() {
+  sessionId = null;
+  showScreen('start');
+}
+
+// ── UI HELPERS ─────────────────────────────────────────────────
+function showScreen(name) {
+  document.getElementById('start-screen').style.display     = name === 'start'     ? 'block' : 'none';
+  document.getElementById('interview-screen').style.display = name === 'interview' ? 'flex'  : 'none';
+  document.getElementById('end-screen').style.display       = name === 'end'       ? 'block' : 'none';
+}
+
+function showPhase(phase) {
+  document.getElementById('answer-area').classList.toggle('hidden',   phase !== 'question');
+  document.getElementById('coaching-area').classList.toggle('hidden', phase !== 'coaching');
+}
+
+function capitalise(str) {
+  return str.charAt(0).toUpperCase() + str.slice(1);
+}
+
+// ── KEYBOARD SHORTCUT ──────────────────────────────────────────
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+    e.preventDefault();
+    const nextBtn = document.getElementById('next-btn');
+    if (!nextBtn.classList.contains('hidden')) {
+      nextQuestion();
+    } else {
+      submitAnswer();
+    }
+  }
+});
+</script>
+</body>
+</html>
