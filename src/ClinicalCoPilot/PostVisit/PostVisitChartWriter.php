@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace OpenEMR\ClinicalCoPilot\PostVisit;
 
+use OpenEMR\ClinicalCoPilot\Audit\ApprovedChartWrite;
+use OpenEMR\ClinicalCoPilot\Audit\ChartWriteAuditServiceInterface;
+use OpenEMR\ClinicalCoPilot\Audit\NullChartWriteAuditService;
 use OpenEMR\Common\Database\QueryUtils;
 
 class PostVisitChartWriter
@@ -16,6 +19,15 @@ class PostVisitChartWriter
 
     private const ALLOWED_CATEGORIES = ['medication', 'problem', 'allergy', 'vital'];
     private const ALLOWED_OPERATIONS = ['add', 'modify', 'discontinue'];
+
+    private ChartWriteAuditServiceInterface $auditService;
+
+    public function __construct(?ChartWriteAuditServiceInterface $auditService = null)
+    {
+        // Default to Null implementation so existing callers/tests are unaffected.
+        // Production callers pass a real ChartWriteAuditService for encrypted DB audits.
+        $this->auditService = $auditService ?? new NullChartWriteAuditService();
+    }
 
     /**
      * @param array<string, mixed> $proposal
@@ -429,6 +441,7 @@ class PostVisitChartWriter
      */
     private function audit(int $userId, array $proposal, int $success, string $status, ?string $error): void
     {
+        // Existing structured error_log path — kept for ops debugging.
         $this->emitAuditLog([
             'event' => 'copilot_chart_commit',
             'user_id' => $userId,
@@ -439,6 +452,41 @@ class PostVisitChartWriter
             'operation' => (string) ($proposal['operation'] ?? ''),
             'error' => $error,
         ]);
+
+        // New encrypted DB audit path. Defensive: any failure in audit recording
+        // must NOT leak past this method — chart-write success cannot be undone
+        // by audit-write failure. A future hardening step will move this inside
+        // the chart-write transaction.
+        try {
+            $proposalId = (string) ($proposal['proposal_id'] ?? '');
+            $category = (string) ($proposal['category'] ?? '');
+            $operation = (string) ($proposal['operation'] ?? '');
+            $fields = is_array($proposal['fields'] ?? null) ? $proposal['fields'] : [];
+            $traceId = is_string($proposal['source_trace_id'] ?? null) ? $proposal['source_trace_id'] : null;
+            $promptVersion = is_string($proposal['prompt_version'] ?? null) ? $proposal['prompt_version'] : null;
+            $pid = isset($proposal['patient_pid']) && is_numeric($proposal['patient_pid'])
+                ? (int) $proposal['patient_pid']
+                : 0;
+
+            $write = new ApprovedChartWrite(
+                proposalId: $proposalId,
+                pid: $pid,
+                userId: $userId,
+                section: $category,
+                field: $operation,
+                beforeValue: null,
+                afterValue: $fields !== [] ? json_encode($fields) : null,
+                approvalAction: $success === 1 ? 'approved' : 'rejected',
+                traceId: $traceId,
+                promptVersion: $promptVersion,
+            );
+
+            // Use recordApproval (no callback) so we don't disturb the existing
+            // chart-write flow. The audit row is encrypted at rest via CryptoGen.
+            $this->auditService->recordApproval($write);
+        } catch (\Throwable $e) {
+            error_log('ChartWriteAuditService recordApproval failed: ' . $e->getMessage());
+        }
     }
 
     private function externalIdFromProposalId(string $proposalId): string

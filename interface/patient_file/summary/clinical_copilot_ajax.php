@@ -318,7 +318,15 @@ try {
                     $proposalSet['patient_pid'] = $pid;
                 }
 
-                $writerResult = (new PostVisitChartWriter())->commitProposalSet($proposalSet, $userId);
+                // Wire encrypted audit service. CryptoGen passphrase comes from env,
+                // falls back to the default dev key when unset. Production (real PHI)
+                // requires upstream OpenEMR's full CryptoGen with proper key files —
+                // see docs/superpowers/specs/2026-05-01-tomorrow-planning-input.md §4.
+                $copilotAuditPassphrase = (string) (getenv('COPILOT_AUDIT_PASSPHRASE') ?: '');
+                $auditService = new \OpenEMR\ClinicalCoPilot\Audit\ChartWriteAuditService(
+                    new \OpenEMR\Common\Crypto\CryptoGen($copilotAuditPassphrase)
+                );
+                $writerResult = (new PostVisitChartWriter($auditService))->commitProposalSet($proposalSet, $userId);
                 echo json_encode([
                     'ok' => true,
                     'results' => is_array($writerResult['results'] ?? null) ? $writerResult['results'] : [],
