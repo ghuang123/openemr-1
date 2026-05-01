@@ -50,3 +50,6 @@ docker/development-easy-redis/docker-compose.override.yml
 .gemini/
 .claude/
 *.skill
+ai-interviewer/__pycache__/
+ai-interviewer/.venv/
+ai-interviewer/.env
