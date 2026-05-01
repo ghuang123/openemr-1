@@ -37,12 +37,12 @@ declare(strict_types=1);
 
 namespace OpenEMR\ClinicalCoPilot\Audit;
 
-use OpenEMR\Common\Crypto\CryptoGen;
+use OpenEMR\Common\Crypto\CryptoInterface;
 
 class ChartWriteAuditService implements ChartWriteAuditServiceInterface
 {
     public function __construct(
-        private readonly CryptoGen $crypto,
+        private readonly CryptoInterface $crypto,
     ) {
     }
 
