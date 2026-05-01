@@ -71,6 +71,8 @@ Patient reads are server-side within the OpenEMR trust boundary. All SQL is issu
 
 If lower-level access is added in future, it must remain encapsulated behind OpenEMR-owned server-side code rather than exposed to the model-facing layer.
 
+The FHIR deviation is **time-boxed** and tracked in the FHIR Migration Plan section below — it is not a permanent architectural choice.
+
 ### 4. Verification is deterministic before it is generative
 
 The model does not get to decide what counts as sufficient evidence. The verification layer does.
@@ -90,21 +92,22 @@ The co-pilot is a deterministic pipeline, not a ReAct loop or multi-agent system
 
 This is a deliberate constraint. ReAct loops allow a model to decide which tools to call and in what order — useful for open-ended tasks, but unsafe in a clinical context where the evidence boundary and data sources must be fully determined by code, not inferred by the model. The single-shot pipeline keeps the model's role strictly bounded to phrasing.
 
-### 6. LLM selection: model-agnostic routing, free tier for MVP
+### 6. LLM selection: model-agnostic routing with automatic fallback
 
 The synthesis layer uses the OpenRouter API, which provides a model-agnostic routing layer over a large set of hosted models. The choice of model is controlled entirely by the `COPILOT_MODEL` environment variable — no code change required to swap models.
 
-**MVP default (Dockerfile):** `meta-llama/llama-3.3-8b-instruct:free`
-**Code fallback (when `COPILOT_MODEL` is not set):** `inclusionai/ling-2.6-flash:free`
-**Local path:** set `COPILOT_LLM_BASE_URL` to any OpenAI-compatible endpoint (e.g., Ollama) — the same client code runs; `isOpenRouter` is set to false.
+**Primary model (code default):** `deepseek/deepseek-chat` (DeepSeek V3) — fast, low cost (~$0.27/1M input tokens)
+**Automatic fallback:** `anthropic/claude-haiku-4-5` — triggered automatically on 429 (rate limit) or 5xx responses from the primary; non-retriable errors (400/401/403) do not trigger fallback
+**Local path:** set `COPILOT_LLM_BASE_URL` to any OpenAI-compatible endpoint (e.g., Ollama) — the same client code runs; `isOpenRouter` is set to false and the fallback path is disabled
 
 Key constraints on the model:
 - Max output: 800 tokens (enforced by the API call, not by the model)
 - Hard timeout: 45 seconds per request
+- Temperature: 0.2 (low, for deterministic clinical phrasing)
 - Structured output: not required — the model returns prose; the post-generation validator checks it with regex rules
 - Context window: total input is typically under 3,000 tokens (evidence bundle + system prompt); well within any model's window
 
-**Rationale for OpenRouter over direct provider APIs:** single client code path for both cloud and local models; free tier available for MVP/demo without any spend; model can be changed without code review.
+**Rationale for OpenRouter over direct provider APIs:** single client code path for both cloud and local models; fallback across providers without managing multiple API keys; model can be changed without code review.
 
 ### 7. Observability from day one, metadata only
 
@@ -125,7 +128,13 @@ Allowed trace fields include:
 
 > **Not yet in traces:** per-query dollar cost estimate. Token counts are recorded; a cost multiplier lookup per model ID is the natural next step but is not implemented in the current build.
 
-**Observability backend:** Langfuse (optional, controlled by `COPILOT_LANGFUSE_ENABLED` env var). When disabled, a `NullObservabilityService` is injected — the same trace calls in the code succeed silently with no network calls or side effects. This means all trace instrumentation is present from day one and can be turned on without code changes.
+**Observability backend:** Langfuse, with three deployment postures sharing one code path:
+
+- **Langfuse Cloud (regular tier, `cloud.langfuse.com`)** — current demo posture. Synthetic data only; no BAA needed.
+- **Langfuse Cloud HIPAA tier (`hipaa.cloud.langfuse.com`)** — production posture once a BAA is in place. Real PHI permitted; SOC 2 Type II + ISO 27001 + annual pen test included on Pro / Enterprise plans.
+- **Self-hosted (compose file in `docker/development-easy/docker-compose.langfuse.yml`)** — documented alternative for air-gapped or no-cloud-allowed environments. Postgres + Clickhouse + Redis + MinIO + Langfuse web/worker.
+
+Switching between postures is an env-var change (`LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_OTEL_ENDPOINT`) plus, for the HIPAA tier, a signed BAA. The Co-Pilot's verifier, validator, prompt registry, and trace contract do not change. Tracing is controlled by `COPILOT_LANGFUSE_ENABLED`; when disabled, a `NullObservabilityService` is injected — the same trace calls in the code succeed silently with no network calls or side effects.
 
 The trace must not persist:
 
@@ -133,6 +142,63 @@ The trace must not persist:
 - raw prompts
 - raw model outputs
 - or full API / SQL payload bodies
+
+### 8. Clinician-first panel UX (April 2026 update)
+
+The co-pilot panel is now optimized for physician workflow speed rather than developer observability controls.
+
+The chart-open flow is:
+
+- open panel,
+- auto-establish co-pilot session,
+- auto-generate briefing,
+- and render the result in sectioned clinical cards.
+
+Design updates:
+
+- briefing generation is automatically triggered once session creation succeeds (manual "Generate Briefing" remains as fallback),
+- trace display controls are removed from the physician panel (trace metadata still exists server-side for operations),
+- copy and regenerate footer controls are removed to reduce non-clinical UI noise,
+- follow-up is guided by preset clinical prompt chips plus free-text input,
+- session transcript remains visible during recording but no longer includes "Ask AI about this" shortcut injection,
+- and the session recording path now requires an explicit clinician consent-confirmation popup before recording starts.
+
+This preserves the same backend trust boundaries while reducing panel friction and accidental misuse.
+
+## FHIR Migration Plan
+
+The MVP deliberately uses raw SQL via `QueryUtils` because the OpenEMR FHIR
+layer does not expose the uncertainty-driving fields the verifier requires
+(`lists.begdate`, `lists.enddate`, `lists.reaction`). This deviation is
+time-boxed and tracked, not permanent.
+
+### Triggers to start migration
+
+- OpenEMR FHIR layer surfaces the three uncertainty fields via standard
+  extensions, **or**
+- Acquisition due-diligence requires standards-based interop, **or**
+- A second clinical site asks for FHIR-based integration.
+
+### Phased plan
+
+| Phase | Work | Effort | Owner |
+|---|---|---|---|
+| 1 | Field-mapping audit: every evidence field used today vs. FHIR equivalent | 1 week | Backend lead |
+| 2 | Add OpenEMR FHIR extensions for `begdate`, `enddate`, `reaction` | 2 weeks | Backend lead + upstream coordination |
+| 3 | Implement `EvidenceAssembler`-via-FHIR behind a `COPILOT_EVIDENCE_BACKEND=fhir\|sql` feature flag; run both backends in parallel and diff outputs for 30 days | 2 weeks | Backend lead |
+| 4 | Cutover: flip default to FHIR; remove SQL backend after 60 days clean | 1 week | Backend lead |
+
+### Rollback
+
+Feature-flag flip; SQL backend retained for one full release cycle after
+cutover.
+
+### Why this is documented now
+
+The architecture's defensibility depends on naming this deviation
+explicitly and committing to a path back to the standard. The verifier and
+post-generation validator are backend-agnostic, so migration changes the
+data layer without changing safety properties.
 
 ## API Surface
 
@@ -310,6 +376,24 @@ The gate checks exactly two things: SQL SELECT query audit logging (`audit_event
 
 Credential presence (`COPILOT_SESSION_KEY`, `OPENROUTER_API_KEY`) is checked separately in the controller constructor before the gate runs — a missing key causes an immediate `bootError` with a distinct admin message.
 
+## Test Strategy
+
+The test suite has two layers, both runnable without a database or Docker.
+
+**Isolated unit tests** (`tests/Tests/Isolated/ClinicalCoPilot/`) cover individual classes — `VerificationLayer`, `PostGenerationValidator`, `EvidenceBundle`, and `BriefingCache` — with direct constructor injection and no network calls.
+
+**Product-level evals** (`tests/Tests/Isolated/ClinicalCoPilot/ProductLevelEvalTest.php`) exercise the full evidence → verification → LLM → post-validation pipeline with fixture data. They test four dimensions: source grounding (no hallucinated facts), uncertainty preservation (null-date medications must not appear active), out-of-scope guard (no diagnoses or treatment plans), and pipeline integrity (mock LLM, cache hit/miss, fallback path, PII exclusion from chart block).
+
+Tests tagged `#[Group('live')]` make real LLM calls via OpenRouter and are excluded from CI unless `OPENROUTER_API_KEY` is set in the environment.
+
+```bash
+# Run all isolated tests (no Docker required)
+composer phpunit-isolated
+
+# Run live evals against the real LLM
+composer phpunit -- --group live
+```
+
 ## Request Flows
 
 ### Flow A: chart-open pre-visit briefing
@@ -346,6 +430,15 @@ Credential presence (`COPILOT_SESSION_KEY`, `OPENROUTER_API_KEY`) is checked sep
 6. The answer is appended to the clarify log with an "Auto-Insight" badge; the detected question is marked in the live transcript.
 7. If a second question is detected before the first call completes, it is dropped (one-in-flight gate). The physician can use manual clarify for dropped questions.
 8. Token expiry (session TTL 5 minutes) during a long visit produces a transient notice in the log without interrupting the voice session or disabling manual clarify.
+
+### Flow D: recording consent gate (required before session recording)
+
+1. Physician clicks **Start Session** in the co-pilot panel.
+2. UI presents a consent confirmation dialog requiring clinician acknowledgment that patient recording consent is in place.
+3. If clinician cancels, recording does not start.
+4. If clinician confirms, Web Speech session starts and transcript capture proceeds as in Flow C.
+
+The consent gate is a UI-layer compliance safeguard; policy wording should remain configurable to align with local legal counsel and state-specific consent rules.
 
 ## Patient Context and Session Rules
 
@@ -437,6 +530,95 @@ The verification layer must implement at least the following rule classes:
 - If verifier state marks an allergy reaction as undocumented, the output must not state a specific reaction.
 - If a claim is date-qualified by the verifier, the output must preserve that qualification rather than restate it as current fact.
 - If the output violates verifier state, the system must either regenerate under stricter constraints or fall back to a deterministic safe rendering path.
+
+## Four-Outcome Invariant
+
+**Every uncertain state in the system ends in exactly one of four outcomes:**
+
+1. **Ask the patient** — the chart can't resolve the question, surface it as a
+   patient-facing question (verifier-driven, pre-LLM).
+2. **Ask the clinician to reconcile the chart** — the model produced content
+   the chart can't support, surface a chart-update prompt
+   (validator-driven, post-LLM).
+3. **Render a supported fact** — verified evidence allows a present-tense
+   claim, the LLM phrases it, the validator confirms it.
+4. **Render nothing** — verifier returns `cannot_answer` *or* validator
+   blocks the output, the deterministic safe fallback runs.
+
+This is the system's central safety property. **There is no fifth outcome
+where the agent silently guesses, suppresses, or absorbs uncertainty.**
+Every code path reaches one of these four ends; any path that does not is a
+defect.
+
+The two question pipelines below are how outcomes 1 and 2 are produced.
+
+## Two Question Pipelines
+
+The architecture surfaces uncertainty in two complementary places, and both
+points produce structured human actions rather than synthesised guesses.
+This is the system's central design symmetry: every uncertain input
+becomes a question for the patient, and every unsafe output becomes a
+question for the doctor.
+
+### Pre-LLM: patient-facing questions (verifier-driven)
+
+When the verification layer detects a chart gap that is clinically
+relevant but unresolvable from chart data alone, it attaches a
+`suggestedPatientQuestion` to the corresponding `ClaimFlag`. These flow
+into `BriefingResponse.suggestedPatientQuestions` and render as the
+"three doorway questions" the panel surfaces alongside the briefing.
+
+Examples:
+- Lisinopril has null `begdate` and `enddate` → "Are you still taking
+  Lisinopril?"
+- Penicillin allergy has empty `reaction` → "What happens when you take
+  penicillin?"
+- No prior visible encounter → "Has anything important happened in your
+  health since your last visit?"
+
+These exist regardless of LLM output; they are produced by the
+deterministic verifier. The LLM may lightly rephrase the question text
+but it must not change the underlying clinical intent — the gap is
+verifier-owned.
+
+### Post-LLM: clinician-facing actions (validator-driven)
+
+When the post-generation validator detects that the LLM output contradicts
+verifier state or makes a clinically grounded claim that the chart cannot
+support, it attaches a `suggestedClinicianAction` to the
+`ValidationViolation`. These flow into
+`BriefingResponse.clinicianActions` and render as a "confirm with patient
+and update chart" panel alongside the deterministic safe-fallback
+briefing.
+
+Two violation classes exist:
+
+| Class | Examples | Carries action? |
+|---|---|---|
+| Clinical-knowledge gap | active-medication assertion, undocumented reaction assertion, ungrounded comparison, fabricated date, fabricated vital, certainty escalation, silent-evidence negation | **Yes** — the gap is a chart-update opportunity |
+| System-safety violation | out-of-scope clinical claim, PHI re-injection, prompt-injection echo, urgency escalation, drug-interaction claim, question-structure violation | **No** — these are not data gaps; the deterministic fallback is the only safe response |
+
+The clinician action template includes the specific record (medication
+title, allergy title, year) where the violation context provides one, so
+the chart update is concrete rather than abstract.
+
+### Why the symmetry matters
+
+Both pipelines convert system uncertainty into a human action. The agent
+never has a path that looks like *"I couldn't tell, so I'll assume safe
+and stay quiet"* — every uncertain input is escalated to the patient
+through the verifier; every unsafe output is escalated to the doctor
+through the validator. This is what makes the architecture defensible:
+when a reviewer asks *"how do you handle X?"* for almost any X involving
+uncertainty, the answer is consistent — *"we surface a question; a human
+decides."*
+
+A second-order benefit: the validator becomes a UX feature, not just a
+guardrail. When a future change to the prompt drifts and the model starts
+asserting active medication status again, the panel does not just hide
+the LLM output — it shows the doctor exactly which records to confirm
+with the patient and update in the chart. Prompt drift becomes a
+chart-quality opportunity instead of a silent regression.
 
 ## Failure Modes
 
@@ -588,10 +770,67 @@ Ground truth is the three demo patients in the OpenEMR development environment (
 
 ### What is not yet in place
 
-- Automated CI integration for eval runs
-- Human evaluation loop
-- Eval-driven regression tracking per model version change
-- Daily correctness monitoring against live patient data
+- Human evaluation loop UI
+- Daily correctness monitoring against live patient data (out of scope
+  until a covered-entity pilot exists with BAA chain)
+
+## CI/CD and Eval Regression Tracking
+
+### Generic CI
+
+Inherited from the OpenEMR project: `.github/workflows/` runs PHPStan,
+Rector, isolated tests, integration tests, conventional-commits validation,
+spellcheck, and styling checks on every PR.
+
+### Co-Pilot–specific CI
+
+`.github/workflows/copilot-eval.yml` adds:
+
+- **Per-PR isolated job** (`isolated-copilot-tests`): runs `composer
+  phpunit-isolated -- --filter ClinicalCoPilot` on any PR touching
+  `src/ClinicalCoPilot/**`, the AJAX endpoint, the panel template, or
+  the Co-Pilot test directories. PHP 8.2 only — narrower and faster than
+  the inherited multi-version isolated suite.
+- **Daily live-eval job** (`live-eval`): runs `composer phpunit -- --group
+  live` against the synthetic-personas fixture set when
+  `OPENROUTER_API_KEY` is set as a repo secret. Output is archived as a
+  build artifact named `eval-results-${sha}` for regression comparison.
+  Skips with a clear `::notice::` log line when the secret is absent —
+  this avoids burning credits on forks and keeps the workflow safe by
+  default.
+- **Manual dispatch:** `workflow_dispatch` lets reviewers run the live
+  eval on demand before merging risky changes.
+
+### Prompt-version regression discipline
+
+`PromptRegistry::VERSION` is checked into source. The convention: any PR
+that bumps the prompt version must include an updated eval-results
+artifact. Promoting this convention to a test-gated check (a
+`PromptVersionRegressionTest` that fails the build if the prompt version
+changed without an accompanying eval-rerun marker) is a near-term roadmap
+item.
+
+### Coverage discipline
+
+Patch coverage for `src/ClinicalCoPilot/**` is tracked separately via the
+inherited `validate-codecov.yml`. Data-provider methods carry the standard
+`@codeCoverageIgnore` annotation per `CLAUDE.md` so they do not register
+as uncovered.
+
+## Flow C vs voice-scribe — clarification
+
+The phrase "Flow C" appears in two places with different meanings; they are
+not the same flow.
+
+| Name | Built? | What it does | Where documented |
+|---|---|---|---|
+| **Flow C — In-visit auto-insight** | Yes, shipping | Browser Web Speech transcribes; client-side rule-based question detector classifies finalized segments; if a question is detected, fires the existing `clarify` endpoint with an "Auto-Insight" badge. **Read-only path; no chart write-back.** | This document, §Request Flows, Flow C |
+| **Voice scribe — Deferred encounter-form fill** | No, deferred | Same browser-side audio capture, but downstream is different: LLM extracts structured encounter-form fields (CC, HPI, ROS, vitals, plan); doctor reviews each field with explicit Accept / Edit / Skip; **write-back to the active encounter only**, after per-field approval. | Deferred (see below) |
+
+Both share the principle that audio never leaves the browser runtime. The
+deferred piece is the structured extraction and the write-back path —
+those have their own trust model, authorization surface, and evaluation
+needs that are too broad to absorb into the MVP.
 
 ## Deferred Extension: Schedule Context Pre-Fetch
 
@@ -606,6 +845,39 @@ When added later, it should be treated as a separate request path with its own g
 - and its own evaluation cases.
 
 The key design rule is that it should extend the existing trust model, not create a second looser one.
+
+## Deferred Extension: Voice-scribe encounter-form fill (Flow E future)
+
+A future write-back-capable flow (sometimes informally called "voice
+scribe") would:
+
+- capture audio via the same browser Web Speech path used by Flow C,
+- send the finalized transcript to a local Whisper sidecar **or** a
+  BAA-governed cloud STT (audio is PHI; unprotected cloud STT is not
+  permitted),
+- extract structured encounter-form fields via an LLM call,
+- present each field to the physician for explicit Accept / Edit / Skip,
+- write only approved fields to the active encounter form.
+
+### Preconditions before building
+
+- Local Whisper sidecar working in a Co-Pilot-shaped Docker stack, or BAA
+  signed with a hosted STT provider
+- A target encounter-form schema chosen (SOAP / vitals / custom) — the
+  field-level extraction prompt depends on it
+- Existing Flow A and Flow B stable in production for at least 30 days
+  with no SEV-1/2 incidents
+
+### Why this is intentionally deferred
+
+Write-back creates a new trust model — the AI can change the chart, not
+just observe it. That requires its own audit surface, its own
+authorization scope (per encounter, not per chart), its own evaluation
+cases, and a different physician trust posture. Pulling that into MVP
+would multiply the scope; deferring it preserves the read-only invariant
+that makes the current system defensible.
+
+
 
 ## Prompt Ownership and Change Control
 

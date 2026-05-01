@@ -6,6 +6,77 @@ An AI clinical decision-support agent embedded directly into OpenEMR. The Co-Pil
 
 **Docs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [USERS.md](USERS.md) · [AUDIT.md](AUDIT.md)
 
+**Submission Docs (grader quick links):**
+- [GAUNTLET_STATUS_UPDATE.md](docs/GAUNTLET_STATUS_UPDATE.md)
+- [CLINICAL_COPILOT_DECK.md](docs/CLINICAL_COPILOT_DECK.md)
+- [DOCTOR_WALKTHROUGH.md](docs/DOCTOR_WALKTHROUGH.md)
+- [CLINICAL_COPILOT_GOLDEN_STANDARD.md](docs/CLINICAL_COPILOT_GOLDEN_STANDARD.md)
+- [COVERAGE_MATRIX.md](docs/COVERAGE_MATRIX.md)
+- [COPILOT_ANALYTICS_DASHBOARD_SPEC.md](docs/COPILOT_ANALYTICS_DASHBOARD_SPEC.md)
+- [COPILOT_SESSION_RECORDING_PLAN.md](docs/COPILOT_SESSION_RECORDING_PLAN.md)
+
+---
+
+## Grader Quick Start (Railway + Local Parity)
+
+This branch is set up so Railway and local behavior stay aligned for Clinical Co-Pilot.
+
+### 1) Validate live Railway demo
+
+- URL: `https://openemr-app-production.up.railway.app`
+- Login: `admin` / `pass`
+- Open patient chart (for example `pid=7` Jane-style seeded record)
+- Launch **Clinical Co-Pilot** panel and verify:
+  - trust rail badges (verification/fallback/freshness/confidence)
+  - actionable briefing
+  - clarify response path
+
+### 2) Validate local environment
+
+Use development-easy:
+
+```bash
+cd docker/development-easy
+docker compose up --detach --wait
+```
+
+Then run doctor-value eval:
+
+```bash
+cd /var/www/localhost/htdocs/openemr
+python3 scripts/doctor_value_eval.py --base-url http://localhost:8300 --username admin --password pass --patient-retries 3
+```
+
+### 3) Validate Railway golden cohort from your machine
+
+Run targeted probe (Jane/John + Synthea sample):
+
+```bash
+python3 - <<'PY'
+import scripts.doctor_value_eval as d
+base='https://openemr-app-production.up.railway.app'
+for pid in [7,8,9,10]:
+    op=d.build_opener()
+    csrf=d.login(op,base,'default','admin','pass')
+    r=d.evaluate_patient(op,base,'default',{'pid':pid,'pubpid':'','name':''},csrf)
+    print(pid, r['verification_status'], r['used_fallback'], r['passed'])
+PY
+```
+
+### 4) What changed for reliability and grading
+
+- Deterministic confidence signal in briefing + clarify responses
+- Expanded post-generation validation and safer fallback behavior
+- Langfuse/OpenTelemetry metadata improvements (`total_tokens`, generation attributes)
+- UI readability polish in panel trust rail/cards/clarify sections
+- Railway/local drift protection via Dockerfile coverage validation
+
+### 5) Privacy and secret-safety posture
+
+- No real credentials are committed in this branch.
+- Local artifacts (`output/`, `.playwright-cli/`, local IDE files) are excluded from commit scope.
+- Observability is metadata-only by default for safer trace operations.
+
 ---
 
 ## Run Locally

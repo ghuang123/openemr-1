@@ -1,0 +1,381 @@
+<?php
+
+/**
+ * VerificationLayerTest — covers deterministic verification rules from ARCHITECTURE.md.
+ *
+ * Cases covered:
+ *   1. Medication records with null dates → MissingTemporalData flag, status Partial or SupportedWithUncertainty
+ *   2. Allergies with missing reaction details → MissingReactionDetail flag
+ *   3. Note-sourced claims require date qualification → NoteSourcedClaim flag
+ *   4. No prior visible encounter → NoEncounterBaseline flag, comparison language blocked
+ *   7. Metadata-only trace — verifier result is recorded; no PHI in flag reason for session domain
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    Grace Huang <gracexiyuan@gmail.com>
+ * @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+declare(strict_types=1);
+
+namespace OpenEMR\Tests\Isolated\ClinicalCoPilot;
+
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceBundle;
+use OpenEMR\ClinicalCoPilot\Verification\ClaimFlagDomain;
+use OpenEMR\ClinicalCoPilot\Verification\ClaimFlagKind;
+use OpenEMR\ClinicalCoPilot\Verification\VerificationLayer;
+use OpenEMR\ClinicalCoPilot\Verification\VerificationStatus;
+use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
+
+final class VerificationLayerTest extends TestCase
+{
+    private VerificationLayer $layer;
+
+    protected function setUp(): void
+    {
+        $this->layer = new VerificationLayer(new NullLogger());
+    }
+
+    // -----------------------------------------------------------------
+    // Case 1: Medication with null dates → MissingTemporalData flag
+    // -----------------------------------------------------------------
+
+    public function testMedicationWithNullDatesFlagsAsUnknown(): void
+    {
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Lisinopril', begdate: null, enddate: null),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $temporalFlags = $result->flagsOfKind(ClaimFlagKind::MissingTemporalData);
+        $this->assertCount(1, $temporalFlags, 'Medication with null dates must produce MissingTemporalData flag');
+        $this->assertSame(ClaimFlagDomain::Medication, $temporalFlags[0]->domain);
+        $this->assertStringContainsString('Lisinopril', $temporalFlags[0]->reason);
+        $this->assertNotNull($temporalFlags[0]->suggestedPatientQuestion);
+        $this->assertStringContainsString('Lisinopril', $temporalFlags[0]->suggestedPatientQuestion ?? '');
+    }
+
+    public function testMedicationWithNullDatesProducesPartialOrUncertainStatus(): void
+    {
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Metformin', begdate: null, enddate: null),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertContains(
+            $result->status,
+            [VerificationStatus::SupportedWithUncertainty, VerificationStatus::Partial],
+            'All-null-date medications must degrade status to at least SupportedWithUncertainty'
+        );
+    }
+
+    public function testMedicationWithDatesProducesNoTemporalFlag(): void
+    {
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Atorvastatin', begdate: '2023-01-01', enddate: null),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::MissingTemporalData));
+    }
+
+    // -----------------------------------------------------------------
+    // Case 2: Allergy with empty reaction → MissingReactionDetail flag
+    // -----------------------------------------------------------------
+
+    public function testAllergyWithEmptyReactionFlagsCorrectly(): void
+    {
+        $bundle = $this->makeBundle(
+            allergies: [
+                $this->allergy('Penicillin', reaction: null, reactionTitle: null),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $reactionFlags = $result->flagsOfKind(ClaimFlagKind::MissingReactionDetail);
+        $this->assertCount(1, $reactionFlags, 'Allergy with no reaction must produce MissingReactionDetail flag');
+        $this->assertSame(ClaimFlagDomain::Allergy, $reactionFlags[0]->domain);
+        $this->assertStringContainsString('Penicillin', $reactionFlags[0]->reason);
+        $this->assertNotNull($reactionFlags[0]->suggestedPatientQuestion);
+    }
+
+    public function testAllergyWithDocumentedReactionProducesNoReactionFlag(): void
+    {
+        $bundle = $this->makeBundle(
+            allergies: [
+                $this->allergy('Sulfa', reaction: 'hives', reactionTitle: 'Hives'),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::MissingReactionDetail));
+    }
+
+    // -----------------------------------------------------------------
+    // Case 3: Note-sourced claims must be date-qualified
+    // -----------------------------------------------------------------
+
+    public function testNoteWithDateFlagsAsNoteSourcedClaim(): void
+    {
+        $bundle = $this->makeBundle(
+            notes: [
+                $this->note(id: 1, date: '2024-06-15', body: 'Patient reports feeling better.'),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $noteFlags = $result->flagsOfKind(ClaimFlagKind::NoteSourcedClaim);
+        $this->assertCount(1, $noteFlags, 'Every note must be flagged for date qualification');
+        $this->assertStringContainsString('2024-06-15', $noteFlags[0]->reason);
+    }
+
+    public function testNoteWithNullDateFlagsAsUndateable(): void
+    {
+        $bundle = $this->makeBundle(
+            notes: [
+                $this->note(id: 2, date: null, body: 'Some old note.'),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $noteFlags = $result->flagsOfKind(ClaimFlagKind::NoteSourcedClaim);
+        $this->assertCount(1, $noteFlags);
+        $this->assertStringContainsString('no date', $noteFlags[0]->reason);
+    }
+
+    // -----------------------------------------------------------------
+    // Case 4: No prior encounter → NoEncounterBaseline flag
+    // -----------------------------------------------------------------
+
+    public function testNoEncounterProducesBaselineFlag(): void
+    {
+        $bundle = $this->makeBundle(encounters: []);
+
+        $result = $this->layer->verify($bundle);
+
+        $baselineFlags = $result->flagsOfKind(ClaimFlagKind::NoEncounterBaseline);
+        $this->assertCount(1, $baselineFlags, 'No encounters must produce NoEncounterBaseline flag');
+        $this->assertStringContainsString('comparison', strtolower($baselineFlags[0]->reason));
+    }
+
+    public function testHavingEncountersProducesNoBaselineFlag(): void
+    {
+        $bundle = $this->makeBundle(
+            encounters: [
+                ['id' => 1, 'date' => '2024-11-01', 'reason' => 'Follow-up', 'facility' => 'Clinic', 'provider_id' => 5],
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::NoEncounterBaseline));
+    }
+
+    // -----------------------------------------------------------------
+    // Case 7: Metadata check — suggestedPatientQuestions are well-formed
+    // -----------------------------------------------------------------
+
+    public function testSuggestedPatientQuestionsAreCollectedAcrossDomains(): void
+    {
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Metoprolol', begdate: null, enddate: null),
+            ],
+            allergies: [
+                $this->allergy('Aspirin', reaction: null, reactionTitle: null),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $questions = $result->suggestedPatientQuestions();
+        $this->assertCount(2, $questions, 'Each flagged gap should produce one suggested patient question');
+        foreach ($questions as $q) {
+            $this->assertNotEmpty($q);
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // CannotAnswer status: no data at all
+    // -----------------------------------------------------------------
+
+    public function testEmptyBundleProducesCannotAnswerStatus(): void
+    {
+        $bundle = $this->makeBundle();
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertSame(VerificationStatus::CannotAnswer, $result->status);
+    }
+
+    // -----------------------------------------------------------------
+    // Rule 6: Freshness — vitals older than 365 days produce StaleEvidence flag
+    // -----------------------------------------------------------------
+
+    public function testStaleVitalsFireFreshnessFlag(): void
+    {
+        $assembledAt = new \DateTimeImmutable('2026-04-30T00:00:00Z');
+        $vitals = $this->vitals('2024-01-01', bps: 120, bpd: 80);
+        $bundle = $this->makeBundle(vitals: $vitals, assembledAt: $assembledAt);
+
+        $result = $this->layer->verify($bundle);
+
+        $stale = $result->flagsOfKind(ClaimFlagKind::StaleEvidence);
+        $this->assertCount(1, $stale, 'Vitals older than 365 days must produce StaleEvidence flag');
+        $this->assertSame(ClaimFlagDomain::Vitals, $stale[0]->domain);
+        $this->assertNotNull($stale[0]->suggestedPatientQuestion);
+    }
+
+    public function testFreshVitalsDoNotFireFreshnessFlag(): void
+    {
+        $assembledAt = new \DateTimeImmutable('2026-04-30T00:00:00Z');
+        $vitals = $this->vitals('2026-02-14', bps: 120, bpd: 80);
+        $bundle = $this->makeBundle(vitals: $vitals, assembledAt: $assembledAt);
+
+        $result = $this->layer->verify($bundle);
+
+        $stale = $result->flagsOfKind(ClaimFlagKind::StaleEvidence);
+        $this->assertCount(0, $stale, 'Recent vitals must not produce StaleEvidence flag');
+    }
+
+    public function testNullVitalsDoNotFireFreshnessFlag(): void
+    {
+        $bundle = $this->makeBundle();
+
+        $result = $this->layer->verify($bundle);
+
+        $stale = $result->flagsOfKind(ClaimFlagKind::StaleEvidence);
+        $this->assertCount(0, $stale, 'Null vitals must not produce StaleEvidence flag');
+    }
+
+    public function testUnparseableVitalsDateSkipsFreshnessRuleSilently(): void
+    {
+        $assembledAt = new \DateTimeImmutable('2026-04-30T00:00:00Z');
+        $vitals = $this->vitals('not-a-date', bps: 120, bpd: 80);
+        $bundle = $this->makeBundle(vitals: $vitals, assembledAt: $assembledAt);
+
+        // Must not throw; freshness rule must skip silently.
+        $result = $this->layer->verify($bundle);
+
+        $stale = $result->flagsOfKind(ClaimFlagKind::StaleEvidence);
+        $this->assertCount(0, $stale, 'Unparseable vitals date must not produce a freshness flag');
+    }
+
+    // -----------------------------------------------------------------
+    // Helpers
+    // -----------------------------------------------------------------
+
+    /**
+     * @param list<array<string, mixed>>  $medications
+     * @param list<array<string, mixed>>  $allergies
+     * @param list<array<string, mixed>>  $encounters
+     * @param list<array<string, mixed>>  $notes
+     * @param array<string, mixed>|null   $vitals
+     */
+    private function makeBundle(
+        array $medications = [],
+        array $allergies   = [],
+        array $encounters  = [],
+        array $notes       = [],
+        ?array $vitals     = null,
+        ?\DateTimeImmutable $assembledAt = null,
+    ): EvidenceBundle {
+        return new EvidenceBundle(
+            pid: 1,
+            medications: $medications,
+            allergies: $allergies,
+            encounters: $encounters,
+            notes: $notes,
+            problems: [],
+            vitals: $vitals,
+            reminders: [],
+            labs: [],
+            assembledAt: $assembledAt ?? new \DateTimeImmutable('2026-01-01T00:00:00Z'),
+        );
+    }
+
+    /** @return array<string, mixed> */
+    private function vitals(
+        ?string $date,
+        ?int $bps = null,
+        ?int $bpd = null,
+        ?int $pulse = null,
+        ?float $temperature = null,
+    ): array {
+        return [
+            'date'        => $date,
+            'bps'         => $bps,
+            'bpd'         => $bpd,
+            'weight'      => null,
+            'BMI'         => null,
+            'pulse'       => $pulse,
+            'temperature' => $temperature,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function med(
+        string $title,
+        ?string $begdate,
+        ?string $enddate,
+        int $id = 1,
+    ): array {
+        return [
+            'id'       => $id,
+            'title'    => $title,
+            'begdate'  => $begdate,
+            'enddate'  => $enddate,
+            'dosage'   => null,
+            'route'    => null,
+            'size'     => null,
+            'interval' => null,
+            'drug_id'  => null,
+            'active'   => null,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function allergy(
+        string $title,
+        ?string $reaction,
+        ?string $reactionTitle,
+        int $id = 1,
+    ): array {
+        return [
+            'id'                  => $id,
+            'title'               => $title,
+            'begdate'             => null,
+            'enddate'             => null,
+            'reaction'            => $reaction,
+            'reaction_title'      => $reactionTitle,
+            'severity'            => null,
+            'verification_status' => null,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function note(int $id, ?string $date, string $body): array
+    {
+        return [
+            'id'           => $id,
+            'date'         => $date,
+            'body'         => $body,
+            'encounter_id' => null,
+        ];
+    }
+}

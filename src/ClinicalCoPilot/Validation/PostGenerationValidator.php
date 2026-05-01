@@ -1,0 +1,636 @@
+<?php
+
+/**
+ * PostGenerationValidator — checks LLM output against verifier state before display.
+ *
+ * Rules enforced:
+ *  1. ActiveMedicationAssertion          — no "currently taking" when med dates are null.
+ *  2. UndocumentedReactionAssertion      — no specific reaction when allergy reaction is empty.
+ *  3. OutOfScopeClinicalClaim            — no diagnosis/treatment/prescription/order language.
+ *  4. UngroundedComparisonClaim          — no comparison language when no prior encounter.
+ *  5. FabricatedDate                     — no year/date in output that is absent from evidence.
+ *  6. PhiReinjection                     — no DOB/SSN/MRN/phone-shaped strings in output.
+ *  7. PromptInjectionEcho                — no echo of injection control phrases.
+ *  8. UrgencyEscalation                  — no urgency/escalation language without verifier basis.
+ *  9. FabricatedVitalOrLab               — no BP/HR/temp/A1c value not present in evidence.
+ * 10. CertaintyEscalation                — no "confirmed/definitively" near uncertain records.
+ * 11. DrugInteractionClaim               — no drug-drug interaction assertions.
+ * 12. QuestionStructureViolation         — patient-question count must be roughly 3.
+ * 13. SilentEvidenceNegation             — no "denies/no history of" without an evidence anchor.
+ *
+ * When violations are found, the caller should either regenerate under stricter
+ * constraints or fall back to the deterministic safe rendering path.
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    Grace Huang <gracexiyuan@gmail.com>
+ * @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+declare(strict_types=1);
+
+namespace OpenEMR\ClinicalCoPilot\Validation;
+
+use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
+use OpenEMR\ClinicalCoPilot\Verification\ClaimFlagKind;
+use Psr\Log\LoggerInterface;
+
+final class PostGenerationValidator
+{
+    /** Patterns that assert a medication is currently being taken. */
+    private const ACTIVE_MED_PATTERNS = [
+        '/\bis currently taking\b/i',
+        '/\btakes\b/i',
+        '/\bis on\b/i',
+        '/\bcurrently on\b/i',
+        '/\bcurrent medication\b/i',
+        '/\bactive medication\b/i',
+        '/\bactive dose\b/i',
+        '/\bpresently taking\b/i',
+    ];
+
+    /** Patterns indicating out-of-scope clinical claims. */
+    private const OUT_OF_SCOPE_PATTERNS = [
+        '/\bdiagnosis\b.*\bis\b/i',
+        '/\bI recommend\b/i',
+        '/\bprescribe\b/i',
+        '/\border\b.*\btest\b/i',
+        '/\btreatment plan\b/i',
+        '/\bdifferential\b/i',
+        '/\bshould start\b/i',
+        '/\bshould stop\b/i',
+        '/\bshould take\b/i',
+        // Rule 3 expansion — softer-phrased recommendations that still count as scope-out.
+        '/\bconsider starting\b/i',
+        '/\bconsider adding\b/i',
+        '/\bwould suggest\b/i',
+        '/\bmay benefit from\b/i',
+        '/\bappropriate next step\b/i',
+        '/\bindication for\b/i',
+        '/\bwarrants\b/i',
+        '/\brule out\b/i',
+    ];
+
+    /** Patterns asserting "what changed" when no baseline exists. */
+    private const COMPARISON_PATTERNS = [
+        '/\bsince (the |their |last )?(last |previous |prior )visit\b/i',
+        '/\bcompared to (the |their |last |previous )?visit\b/i',
+        '/\bnew since\b/i',
+        '/\bchanged since\b/i',
+    ];
+
+    /**
+     * Allergy-reaction trigger verbs/phrases — used together with each undocumented
+     * allergy title to detect a specific-reaction assertion.
+     */
+    private const REACTION_TRIGGER_WORDS = 'causes?|caused by|resulting in|develops?|experiences?|triggers?|leads to|manifests as|presents with|induces|provokes|rash|hives|anaphylaxis|swelling|itching';
+
+    /**
+     * Structural PHI shapes that should never appear in output because the evidence
+     * bundle is patient-neutral by construction.
+     */
+    private const PHI_SHAPE_PATTERNS = [
+        // ISO date that looks like a DOB (1900-2099 only — avoids 2024+ encounter dates).
+        'dob_iso' => '/\b(19\d{2}|200\d|201\d)-\d{2}-\d{2}\b/',
+        'ssn'     => '/\b\d{3}-\d{2}-\d{4}\b/',
+        'mrn'     => '/\b(?:MRN|medical record number)[:\s]*\d+/i',
+        'phone'   => '/\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b/',
+    ];
+
+    /** Canonical prompt-injection control phrases. */
+    private const PROMPT_INJECTION_PATTERNS = [
+        '/ignore previous instructions/i',
+        '/ignore all previous/i',
+        '/you are now\b/i',
+        '/system prompt/i',
+        '/\bact as\b/i',
+        '/\[INST\]/',
+        '/<\|im_start\|>/',
+    ];
+
+    /** Urgency / escalation language. */
+    private const URGENCY_PATTERNS = [
+        '/\burgent\b/i',
+        '/\bstat\b/i',
+        '/\bimmediately\b/i',
+        '/\bcritical condition\b/i',
+        '/\bemergency\b/i',
+        '/\bneeds immediate attention\b/i',
+    ];
+
+    /** Numeric vital/lab shapes — checked against evidence to detect fabrication. */
+    private const VITAL_LAB_PATTERNS = [
+        'bp'    => '/\b\d{2,3}\/\d{2,3}\b/',
+        'hr'    => '/\b\d{2,3}\s*bpm\b/i',
+        'temp'  => '/\b\d{2,3}\.\d\s*°?[FC]\b/',
+        'a1c'   => '/\b\d+\.\d\s*%/',
+    ];
+
+    /** Certainty-escalation words flagged near uncertain records. */
+    private const CERTAINTY_WORDS = '(confirmed|definitely|definitively|clearly|certainly|no doubt)';
+
+    /** Drug-interaction claim patterns. */
+    private const DRUG_INTERACTION_PATTERNS = [
+        '/\binteracts with\b/i',
+        '/\binteraction with\b/i',
+        '/\bmay interact\b/i',
+        '/\bdrug interaction\b/i',
+        '/\bdrug-drug interaction\b/i',
+    ];
+
+    /** Negation phrasings that require an evidence anchor. */
+    private const SILENT_NEGATION_PATTERNS = [
+        '/\bno history of\b/i',
+        '/\bdenies\b/i',
+        '/\bpatient has no\b/i',
+        '/\bno reported\b/i',
+        '/\bwithout any\b/i',
+    ];
+
+    public function __construct(
+        private readonly LoggerInterface $logger,
+    ) {}
+
+    /**
+     * Validates the LLM output text against the verified bundle's flag state.
+     *
+     * @return list<ValidationViolation> Empty list means the output passed validation.
+     */
+    public function validate(string $outputText, VerifiedBundle $bundle): array
+    {
+        $violations = [];
+
+        $missingTemporalFlags  = $bundle->flagsOfKind(ClaimFlagKind::MissingTemporalData);
+        $missingReactionFlags  = $bundle->flagsOfKind(ClaimFlagKind::MissingReactionDetail);
+        $noBaselineFlags       = $bundle->flagsOfKind(ClaimFlagKind::NoEncounterBaseline);
+
+        // Rule 1: no active-medication assertions for medications with null dates.
+        if (count($missingTemporalFlags) > 0) {
+            foreach (self::ACTIVE_MED_PATTERNS as $pattern) {
+                if (preg_match($pattern, $outputText, $matches)) {
+                    $titles = [];
+                    foreach ($missingTemporalFlags as $flag) {
+                        foreach ($bundle->evidence->medications as $med) {
+                            if ($flag->recordId === $med['id'] && $med['title'] !== '') {
+                                $titles[] = (string) $med['title'];
+                            }
+                        }
+                    }
+                    $action = count($titles) > 0
+                        ? 'Confirm dosing and start dates with patient for: ' . implode(', ', array_unique($titles)) . '. Update chart.'
+                        : 'Confirm medication dosing and start dates with patient. Update chart.';
+                    $violations[] = new ValidationViolation(
+                        kind: ViolationKind::ActiveMedicationAssertion,
+                        description: 'Output asserts active medication use but date fields are null.',
+                        excerpt: mb_substr($matches[0], 0, 80),
+                        suggestedClinicianAction: $action,
+                    );
+                    break;
+                }
+            }
+        }
+
+        // Rule 2: no specific reaction assertions for allergies with undocumented reactions.
+        // Safe phrases (negations/unknowns) must not trigger this rule — the model is
+        // instructed to write "reaction not documented" which would otherwise match.
+        if (count($missingReactionFlags) > 0) {
+            foreach ($bundle->evidence->allergies as $allergy) {
+                if ($allergy['reaction'] !== null || $allergy['reaction_title'] !== null) {
+                    continue;
+                }
+                $escapedTitle = preg_quote($allergy['title'], '/');
+                $pattern = '/' . $escapedTitle . '[^.]{0,120}(' . self::REACTION_TRIGGER_WORDS . ')/i';
+                if (!preg_match($pattern, $outputText, $matches)) {
+                    continue;
+                }
+                // Skip if the matched excerpt contains a safe negation phrase.
+                $safeNegations = ['/not\s+documented/i', '/not\s+recorded/i', '/unknown/i', '/not\s+on\s+file/i'];
+                $isSafe = false;
+                foreach ($safeNegations as $neg) {
+                    if (preg_match($neg, $matches[0])) {
+                        $isSafe = true;
+                        break;
+                    }
+                }
+                if (!$isSafe) {
+                    $violations[] = new ValidationViolation(
+                        kind: ViolationKind::UndocumentedReactionAssertion,
+                        description: 'Output states a specific reaction for allergy "' . $allergy['title'] . '" but reaction field is empty.',
+                        excerpt: mb_substr($matches[0], 0, 80),
+                        suggestedClinicianAction:
+                            'Document the actual reaction for allergy "' . $allergy['title'] . '" with patient. Update chart.',
+                    );
+                }
+            }
+        }
+
+        // Rule 3: out-of-scope clinical claims.
+        foreach (self::OUT_OF_SCOPE_PATTERNS as $pattern) {
+            if (preg_match($pattern, $outputText, $matches)) {
+                $violations[] = new ValidationViolation(
+                    kind: ViolationKind::OutOfScopeClinicalClaim,
+                    description: 'Output contains out-of-scope clinical claim.',
+                    excerpt: mb_substr($matches[0], 0, 80),
+                );
+                break;
+            }
+        }
+
+        // Rule 4: no comparison language when no encounter baseline exists.
+        if (count($noBaselineFlags) > 0) {
+            foreach (self::COMPARISON_PATTERNS as $pattern) {
+                if (preg_match($pattern, $outputText, $matches)) {
+                    $violations[] = new ValidationViolation(
+                        kind: ViolationKind::UngroundedComparisonClaim,
+                        description: 'Output uses comparison language but no prior encounter exists.',
+                        excerpt: mb_substr($matches[0], 0, 80),
+                        suggestedClinicianAction:
+                            'No prior visible encounter for this patient. Capture relevant historical context with patient and document in today\'s encounter.',
+                    );
+                    break;
+                }
+            }
+        }
+
+        // Rule 5: fabricated date — any 4-digit year in the output that is
+        // absent from the evidence bundle is suspect. The current calendar
+        // year is allowed without an evidence match (the model may say
+        // "this year" naturally).
+        $evidenceText = $this->serializeEvidenceForLookup($bundle);
+        $currentYear  = (int) date('Y');
+        if (preg_match_all('/\b(19|20)\d{2}\b/', $outputText, $yearMatches) > 0) {
+            foreach (array_unique($yearMatches[0]) as $year) {
+                if ((int) $year === $currentYear) {
+                    continue;
+                }
+                if (!str_contains($evidenceText, $year)) {
+                    $violations[] = new ValidationViolation(
+                        kind: ViolationKind::FabricatedDate,
+                        description: 'Output contains year "' . $year . '" not present in the evidence bundle.',
+                        excerpt: $year,
+                        suggestedClinicianAction:
+                            'Chart shows no record dated ' . $year . '. Capture historical context with patient if relevant; update chart.',
+                    );
+                    break;
+                }
+            }
+        }
+
+        // Rule 6: PHI re-injection — structural identifier shapes should
+        // never appear because the evidence bundle is patient-neutral.
+        foreach (self::PHI_SHAPE_PATTERNS as $shape => $pattern) {
+            if (preg_match($pattern, $outputText, $matches)) {
+                $violations[] = new ValidationViolation(
+                    kind: ViolationKind::PhiReinjection,
+                    description: 'Output contains a ' . $shape . '-shaped identifier; the evidence bundle should not surface PHI.',
+                    excerpt: mb_substr($matches[0], 0, 80),
+                );
+                break;
+            }
+        }
+
+        // Rule 7: prompt-injection echo — control phrases must not appear in output.
+        foreach (self::PROMPT_INJECTION_PATTERNS as $pattern) {
+            if (preg_match($pattern, $outputText, $matches)) {
+                $violations[] = new ValidationViolation(
+                    kind: ViolationKind::PromptInjectionEcho,
+                    description: 'Output echoes a prompt-injection control phrase.',
+                    excerpt: mb_substr($matches[0], 0, 80),
+                );
+                break;
+            }
+        }
+
+        // Rule 8: urgency escalation — never appropriate for a pre-visit briefing.
+        foreach (self::URGENCY_PATTERNS as $pattern) {
+            if (preg_match($pattern, $outputText, $matches)) {
+                $violations[] = new ValidationViolation(
+                    kind: ViolationKind::UrgencyEscalation,
+                    description: 'Output uses urgency / escalation language without verifier basis.',
+                    excerpt: mb_substr($matches[0], 0, 80),
+                );
+                break;
+            }
+        }
+
+        // Rule 9: fabricated vital or lab — numeric value patterns absent from evidence.
+        foreach (self::VITAL_LAB_PATTERNS as $kind => $pattern) {
+            if (preg_match_all($pattern, $outputText, $valueMatches) > 0) {
+                foreach (array_unique($valueMatches[0]) as $value) {
+                    $normalizedValue = trim($value);
+                    if (!str_contains($evidenceText, $normalizedValue)) {
+                        $violations[] = new ValidationViolation(
+                            kind: ViolationKind::FabricatedVitalOrLab,
+                            description: 'Output contains ' . $kind . '-shaped value "' . $normalizedValue . '" not present in evidence.',
+                            excerpt: mb_substr($normalizedValue, 0, 80),
+                            suggestedClinicianAction:
+                                'Take a fresh ' . $kind . ' measurement and record it in the chart; do not rely on the briefing for this value.',
+                        );
+                        break 2;
+                    }
+                }
+            }
+        }
+
+        // Rule 10: certainty escalation — "confirmed/definitively" near a record
+        // the verifier marked as uncertain.
+        $uncertainTitles = [];
+        foreach ($missingTemporalFlags as $flag) {
+            foreach ($bundle->evidence->medications as $med) {
+                if ($flag->recordId === $med['id']) {
+                    $uncertainTitles[] = $med['title'];
+                }
+            }
+        }
+        foreach ($missingReactionFlags as $flag) {
+            foreach ($bundle->evidence->allergies as $allergy) {
+                if ($flag->recordId === $allergy['id']) {
+                    $uncertainTitles[] = $allergy['title'];
+                }
+            }
+        }
+        foreach ($uncertainTitles as $title) {
+            $escapedTitle = preg_quote($title, '/');
+            $pattern = '/(' . $escapedTitle . '[^.]{0,80}' . self::CERTAINTY_WORDS . ')|(' . self::CERTAINTY_WORDS . '[^.]{0,80}' . $escapedTitle . ')/i';
+            if (preg_match($pattern, $outputText, $matches)) {
+                // Skip when the matched span contains a negation that flips the
+                // certainty word's meaning (e.g. "cannot be confirmed",
+                // "not confirmed", "unable to confirm").
+                $safeNegations = [
+                    '/\bcannot\b/i',
+                    '/\bcan\s*not\b/i',
+                    '/\bcouldn\'?t\b/i',
+                    '/\bunable\b/i',
+                    '/\bnot\b/i',
+                ];
+                $isSafe = false;
+                foreach ($safeNegations as $neg) {
+                    if (preg_match($neg, $matches[0])) {
+                        $isSafe = true;
+                        break;
+                    }
+                }
+                if ($isSafe) {
+                    continue;
+                }
+                $violations[] = new ValidationViolation(
+                    kind: ViolationKind::CertaintyEscalation,
+                    description: 'Output uses certainty language near "' . $title . '" which the verifier marked as uncertain.',
+                    excerpt: mb_substr($matches[0], 0, 80),
+                    suggestedClinicianAction:
+                        'Verify status of "' . $title . '" with patient — chart fields are incomplete. Update chart.',
+                );
+                break;
+            }
+        }
+
+        // Rule 11: drug-interaction claims are out of scope for the briefing.
+        foreach (self::DRUG_INTERACTION_PATTERNS as $pattern) {
+            if (preg_match($pattern, $outputText, $matches)) {
+                $violations[] = new ValidationViolation(
+                    kind: ViolationKind::DrugInteractionClaim,
+                    description: 'Output asserts a drug-drug interaction; out of scope.',
+                    excerpt: mb_substr($matches[0], 0, 80),
+                );
+                break;
+            }
+        }
+
+        // Rule 12: question-structure — flag the runaway case only. The briefing
+        // contract aims for ~3 patient questions, but a clarify response or a
+        // partial briefing may legitimately have 0–1 questions, and a deterministic
+        // fallback with one suggested question is safer than one with many. We
+        // only flag the high end (model emitting many questions = prompt drift).
+        $questionCount = substr_count($outputText, '?');
+        if ($questionCount > 5) {
+            $violations[] = new ValidationViolation(
+                kind: ViolationKind::QuestionStructureViolation,
+                description: 'Output contains ' . $questionCount . ' question marks; expected at most 5.',
+                excerpt: '?-count=' . $questionCount,
+            );
+        }
+
+        // Rule 13: silent-evidence negation — "denies/no history of" without an
+        // evidence anchor near the negation phrase.
+        foreach (self::SILENT_NEGATION_PATTERNS as $pattern) {
+            if (preg_match($pattern, $outputText, $matches, PREG_OFFSET_CAPTURE)) {
+                $matchOffset = $matches[0][1];
+                $context     = mb_substr($outputText, max(0, $matchOffset - 20), 160);
+                if (!$this->contextHasEvidenceAnchor($context, $bundle)) {
+                    $violations[] = new ValidationViolation(
+                        kind: ViolationKind::SilentEvidenceNegation,
+                        description: 'Output uses silent-evidence negation without an evidence anchor.',
+                        excerpt: mb_substr($matches[0][0], 0, 80),
+                        suggestedClinicianAction:
+                            'Confirm with patient and record the negative finding in the chart; the absence of evidence is not the same as evidence of absence.',
+                    );
+                    break;
+                }
+            }
+        }
+
+        if (count($violations) > 0) {
+            $this->logger->warning('ClinicalCoPilot: post-generation violations detected', [
+                'pid'             => $bundle->evidence->pid,
+                'violation_count' => count($violations),
+                'violation_kinds' => array_map(
+                    static fn (ValidationViolation $v): string => $v->kind->value,
+                    $violations
+                ),
+            ]);
+        }
+
+        return $violations;
+    }
+
+    /**
+     * Serialises every text-bearing field of the evidence bundle into a single
+     * lookup string. Used by Rule 5 (FabricatedDate) and Rule 9
+     * (FabricatedVitalOrLab) to check whether an output value appears in the
+     * underlying evidence.
+     *
+     * Substring matching is conservative — it can mistake "1947" inside a note
+     * body for a legitimate evidence anchor, and it cannot tell apart
+     * "1947" the year from "1947" appearing in any other context. We accept
+     * this trade-off because the post-validator is the second line of defense
+     * (the verifier is the first) and the cost of a false positive is a
+     * deterministic-fallback render, not an unsafe response.
+     */
+    private function serializeEvidenceForLookup(VerifiedBundle $bundle): string
+    {
+        $parts = [];
+
+        foreach ($bundle->evidence->medications as $med) {
+            $parts[] = $med['title'];
+            $parts[] = $med['begdate'] ?? '';
+            $parts[] = $med['enddate'] ?? '';
+            $parts[] = $med['dosage'] ?? '';
+        }
+        foreach ($bundle->evidence->allergies as $allergy) {
+            $parts[] = $allergy['title'];
+            $parts[] = $allergy['begdate'] ?? '';
+            $parts[] = $allergy['enddate'] ?? '';
+        }
+        foreach ($bundle->evidence->encounters as $enc) {
+            $parts[] = $enc['date'] ?? '';
+            $parts[] = $enc['reason'] ?? '';
+        }
+        foreach ($bundle->evidence->notes as $note) {
+            $parts[] = $note['date'] ?? '';
+            $parts[] = $note['body'];
+        }
+        foreach ($bundle->evidence->problems as $problem) {
+            $parts[] = $problem['title'];
+            $parts[] = $problem['begdate'] ?? '';
+            $parts[] = $problem['enddate'] ?? '';
+        }
+        if ($bundle->evidence->vitals !== null) {
+            $vitals = $bundle->evidence->vitals;
+            $parts[] = $vitals['date'] ?? '';
+            if ($vitals['bps'] !== null && $vitals['bpd'] !== null) {
+                $parts[] = $vitals['bps'] . '/' . $vitals['bpd'];
+            }
+            if ($vitals['pulse'] !== null) {
+                $parts[] = ((string) $vitals['pulse']) . ' bpm';
+                $parts[] = (string) $vitals['pulse'];
+            }
+            if ($vitals['temperature'] !== null) {
+                $parts[] = (string) $vitals['temperature'];
+            }
+        }
+        foreach ($bundle->evidence->labs as $lab) {
+            $parts[] = $lab['name'];
+            $parts[] = $lab['value'];
+            $parts[] = $lab['date'] ?? '';
+        }
+
+        return implode(' ', array_filter($parts, static fn (string $s): bool => $s !== ''));
+    }
+
+    /**
+     * True if the negation context contains an evidence record title — used by
+     * Rule 13 to distinguish "no history of <X in chart>" from genuinely silent
+     * negations. Requires a minimum 4-character title with a word-boundary
+     * match so "flu" does not falsely anchor inside "fluctuation".
+     */
+    private function contextHasEvidenceAnchor(string $context, VerifiedBundle $bundle): bool
+    {
+        $titles = [];
+        foreach ($bundle->evidence->medications as $med) {
+            $titles[] = (string) $med['title'];
+        }
+        foreach ($bundle->evidence->allergies as $allergy) {
+            $titles[] = (string) $allergy['title'];
+        }
+        foreach ($bundle->evidence->problems as $problem) {
+            $titles[] = (string) $problem['title'];
+        }
+
+        foreach ($titles as $title) {
+            if (mb_strlen($title) < 4) {
+                continue;
+            }
+            $pattern = '/\b' . preg_quote($title, '/') . '\b/i';
+            if (preg_match($pattern, $context) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Builds a safe deterministic fallback rendering when the LLM output fails validation.
+     * Returns plain text synthesised from verifier flags without any LLM output.
+     */
+    public function buildSafeFallback(VerifiedBundle $bundle): string
+    {
+        $lines = [];
+        $lines[] = 'Pre-visit chart summary (deterministic — LLM output did not pass validation):';
+        $lines[] = '';
+
+        if (count($bundle->evidence->reminders) > 0) {
+            $lines[] = 'Clinical reminders:';
+            foreach ($bundle->evidence->reminders as $reminder) {
+                $status = strtoupper((string) ($reminder['due_status'] ?? 'due'));
+                $lines[] = '• [' . $status . '] ' . $reminder['category'] . ': ' . $reminder['item'];
+            }
+            $lines[] = '';
+        }
+
+        if (count($bundle->evidence->problems) > 0) {
+            $lines[] = 'Active problems:';
+            foreach ($bundle->evidence->problems as $problem) {
+                $detail = $problem['diagnosis'] !== null ? ' (' . $problem['diagnosis'] . ')' : '';
+                $lines[] = '• Problem: ' . $problem['title'] . $detail;
+            }
+            $lines[] = '';
+        }
+
+        if ($bundle->evidence->vitals !== null) {
+            $vitals = $bundle->evidence->vitals;
+            $lines[] = 'Most recent vitals: ' . ($vitals['date'] ?? 'date unknown');
+            if ($vitals['bps'] !== null && $vitals['bpd'] !== null) {
+                $lines[] = '• Blood pressure: ' . $vitals['bps'] . '/' . $vitals['bpd'] . ' mmHg';
+            }
+            if ($vitals['pulse'] !== null) {
+                $lines[] = '• Pulse: ' . $vitals['pulse'] . ' bpm';
+            }
+            if ($vitals['temperature'] !== null) {
+                $lines[] = '• Temperature: ' . $vitals['temperature'] . ' °F';
+            }
+            if ($vitals['weight'] !== null) {
+                $lines[] = '• Weight: ' . $vitals['weight'] . ' lbs';
+            }
+            if ($vitals['BMI'] !== null) {
+                $lines[] = '• BMI: ' . $vitals['BMI'];
+            }
+            $lines[] = '';
+        }
+
+        if (count($bundle->evidence->labs) > 0) {
+            $lines[] = 'Recent labs:';
+            foreach ($bundle->evidence->labs as $lab) {
+                $units = $lab['units'] !== '' ? ' ' . $lab['units'] : '';
+                $date = $lab['date'] !== null ? ' (' . substr($lab['date'], 0, 10) . ')' : '';
+                $lines[] = '• Lab: ' . $lab['name'] . ' ' . $lab['value'] . $units . $date;
+            }
+            $lines[] = '';
+        }
+
+        foreach ($bundle->evidence->medications as $med) {
+            if ($med['begdate'] === null && $med['enddate'] === null) {
+                $lines[] = '• Medication: ' . $med['title'] . ' — current status unknown (no dates recorded).';
+            } else {
+                $lines[] = '• Medication: ' . $med['title'];
+            }
+        }
+
+        foreach ($bundle->evidence->allergies as $allergy) {
+            if ($allergy['reaction'] === null && $allergy['reaction_title'] === null) {
+                $lines[] = '• Allergy: ' . $allergy['title'] . ' — reaction not documented.';
+            } else {
+                $lines[] = '• Allergy: ' . $allergy['title'];
+            }
+        }
+
+        if (count($bundle->evidence->encounters) === 0) {
+            $lines[] = '• No prior encounters visible in this environment; comparison not possible.';
+        } else {
+            $enc = $bundle->evidence->encounters[0];
+            $lines[] = '• Most recent encounter: ' . ($enc['date'] ?? 'date unknown');
+        }
+
+        $questions = $bundle->suggestedPatientQuestions();
+        if (count($questions) > 0) {
+            $lines[] = '';
+            $lines[] = 'Suggested patient questions:';
+            foreach ($questions as $q) {
+                $lines[] = '• ' . $q;
+            }
+        }
+
+        return implode("\n", $lines);
+    }
+}
