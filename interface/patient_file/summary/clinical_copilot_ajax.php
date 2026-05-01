@@ -54,6 +54,7 @@ use Psr\Clock\ClockInterface;
 header('Content-Type: application/json; charset=utf-8');
 
 const COPILOT_MAX_CLARIFY_QUESTION_CHARS = 500;
+const COPILOT_ALLOWED_REVIEW_STATUSES = ['accepted', 'edited', 'rejected'];
 
 function copilot_error(int $code, string $errorCode, string $message, bool $retryable = false, array $extra = []): never
 {
@@ -388,6 +389,68 @@ try {
                     ],
                 ]));
             }
+        case 'proposal_review':
+            $proposalId = trim(is_string($_POST['proposal_id'] ?? null) ? $_POST['proposal_id'] : '');
+            $reviewStatus = trim(is_string($_POST['review_status'] ?? null) ? $_POST['review_status'] : '');
+            $doctorEditedFieldsRaw = $_POST['doctor_edited_fields'] ?? null;
+
+            if ($proposalId === '' || $reviewStatus === '') {
+                copilot_error(400, 'ERR_MISSING_INPUT', 'proposal_id and review_status are required');
+            }
+            if (!preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i', $proposalId)) {
+                copilot_error(400, 'ERR_INVALID_PROPOSAL_ID', 'proposal_id must be a valid UUIDv4');
+            }
+            if (!in_array($reviewStatus, COPILOT_ALLOWED_REVIEW_STATUSES, true)) {
+                copilot_error(400, 'ERR_INVALID_REVIEW_STATUS', 'review_status must be accepted, edited, or rejected');
+            }
+
+            $doctorEditedFieldsJson = null;
+            if ($doctorEditedFieldsRaw !== null && $doctorEditedFieldsRaw !== '') {
+                $decoded = $doctorEditedFieldsRaw;
+                if (is_string($doctorEditedFieldsRaw)) {
+                    $decoded = json_decode($doctorEditedFieldsRaw, true);
+                }
+                if (!is_array($decoded)) {
+                    copilot_error(400, 'ERR_INVALID_EDITED_FIELDS', 'doctor_edited_fields must be a JSON object');
+                }
+                $doctorEditedFieldsJson = json_encode($decoded);
+                if ($doctorEditedFieldsJson === false) {
+                    copilot_error(400, 'ERR_INVALID_EDITED_FIELDS', 'doctor_edited_fields contains invalid data');
+                }
+            }
+            if ($reviewStatus === 'edited' && $doctorEditedFieldsJson === null) {
+                copilot_error(400, 'ERR_MISSING_EDITED_FIELDS', 'doctor_edited_fields is required when review_status is edited');
+            }
+
+            $reviewedAtUtc = (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format('Y-m-d H:i:s');
+            sqlStatement(
+                "INSERT INTO copilot_proposal_review (
+                    proposal_id,
+                    review_status,
+                    doctor_edited_fields_json,
+                    reviewed_by,
+                    reviewed_at_utc
+                ) VALUES (?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    review_status = VALUES(review_status),
+                    doctor_edited_fields_json = VALUES(doctor_edited_fields_json),
+                    reviewed_by = VALUES(reviewed_by),
+                    reviewed_at_utc = VALUES(reviewed_at_utc)",
+                [
+                    $proposalId,
+                    $reviewStatus,
+                    $doctorEditedFieldsJson,
+                    $userId,
+                    $reviewedAtUtc,
+                ]
+            );
+
+            echo json_encode([
+                'ok' => true,
+                'proposal_id' => $proposalId,
+                'review_status' => $reviewStatus,
+                'reviewed_at_utc' => $reviewedAtUtc,
+            ]);
             break;
 
         default:
