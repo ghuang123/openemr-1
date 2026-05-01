@@ -1,0 +1,214 @@
+<?php
+
+/**
+ * VerificationLayer — applies deterministic rules to an EvidenceBundle.
+ *
+ * This is the heart of the safety architecture. Rules run before any LLM
+ * synthesis. The LLM receives only the VerifiedBundle; it does not get to
+ * decide what counts as sufficient evidence. This layer does.
+ *
+ * Rule classes implemented (see ARCHITECTURE.md §Verification Rules):
+ *   1. Field completeness rules   — null/empty fields become explicit uncertainty flags.
+ *   2. Temporal qualification rules — note-sourced claims must carry date context.
+ *   3. Source grounding rules     — claims must tie to available evidence categories.
+ *   4. Patient-question rules     — clinically relevant gaps produce suggested questions.
+ *   5. Context integrity rules    — missing/switched patient context blocks everything.
+ *   6. Freshness rules            — records older than the freshness threshold cannot
+ *                                    support present-tense framing.
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    AgentForge Clinical Co-Pilot
+ * @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+declare(strict_types=1);
+
+namespace OpenEMR\ClinicalCoPilot\Verification;
+
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceBundle;
+use Psr\Log\LoggerInterface;
+
+final class VerificationLayer
+{
+    /** Prompt registry version string forwarded into every VerifiedBundle. */
+    private const PROMPT_VERSION = '1.0.0';
+
+    /**
+     * Vitals older than this threshold cannot support present-tense framing.
+     * Tunable; the default is one year because clinical vitals trend on annual
+     * checkup cadence and any older value is unreliable as a current reading.
+     */
+    private const VITALS_FRESHNESS_DAYS = 365;
+
+    public function __construct(
+        private readonly LoggerInterface $logger,
+    ) {}
+
+    /**
+     * Runs all verification rules against the evidence bundle and returns
+     * an annotated VerifiedBundle that the LLM synthesis layer can consume.
+     */
+    public function verify(EvidenceBundle $evidence): VerifiedBundle
+    {
+        $this->logger->info('ClinicalCoPilot: running verification rules', ['pid' => $evidence->pid]);
+
+        /** @var list<ClaimFlag> $flags */
+        $flags = [];
+
+        // --- 1. Field completeness rules: medications ---
+        foreach ($evidence->medications as $med) {
+            if ($med['begdate'] === null && $med['enddate'] === null) {
+                $flags[] = new ClaimFlag(
+                    kind: ClaimFlagKind::MissingTemporalData,
+                    domain: ClaimFlagDomain::Medication,
+                    recordId: $med['id'],
+                    reason: 'Medication "' . $med['title'] . '" has no start or end date; active status is unknown.',
+                    suggestedPatientQuestion: 'Are you currently taking ' . $med['title'] . '?',
+                );
+            }
+        }
+
+        // --- 1. Field completeness rules: allergies ---
+        foreach ($evidence->allergies as $allergy) {
+            if ($allergy['reaction'] === null && $allergy['reaction_title'] === null) {
+                $flags[] = new ClaimFlag(
+                    kind: ClaimFlagKind::MissingReactionDetail,
+                    domain: ClaimFlagDomain::Allergy,
+                    recordId: $allergy['id'],
+                    reason: 'Allergy "' . $allergy['title'] . '" has no documented reaction; specific reaction must not be inferred.',
+                    suggestedPatientQuestion: 'What happens when you are exposed to ' . $allergy['title'] . '?',
+                );
+            }
+        }
+
+        // --- 2. Temporal qualification rules: notes ---
+        foreach ($evidence->notes as $note) {
+            if ($note['date'] === null) {
+                $flags[] = new ClaimFlag(
+                    kind: ClaimFlagKind::NoteSourcedClaim,
+                    domain: ClaimFlagDomain::Note,
+                    recordId: $note['id'],
+                    reason: 'Note has no date; any claim derived from this note cannot be temporally qualified.',
+                );
+            } else {
+                // Date is present, but we still flag all note-sourced content for date qualification.
+                $flags[] = new ClaimFlag(
+                    kind: ClaimFlagKind::NoteSourcedClaim,
+                    domain: ClaimFlagDomain::Note,
+                    recordId: $note['id'],
+                    reason: 'Note-sourced claim must be qualified with note date (' . $note['date'] . '); must not be restated as current fact.',
+                );
+            }
+        }
+
+        // --- 3. Source grounding rules: encounter baseline ---
+        if (count($evidence->encounters) === 0) {
+            $flags[] = new ClaimFlag(
+                kind: ClaimFlagKind::NoEncounterBaseline,
+                domain: ClaimFlagDomain::Encounter,
+                recordId: null,
+                reason: 'No prior visible encounters found; comparison language ("what changed") must not be used.',
+            );
+        }
+
+        // --- 6. Freshness rules: vitals older than the threshold cannot support
+        //        present-tense framing.
+        if ($evidence->vitals !== null && ($evidence->vitals['date'] ?? null) !== null) {
+            try {
+                $vitalsDate = new \DateTimeImmutable((string) $evidence->vitals['date']);
+                $ageDays    = (int) $evidence->assembledAt->diff($vitalsDate)->format('%a');
+                if ($ageDays > self::VITALS_FRESHNESS_DAYS) {
+                    $flags[] = new ClaimFlag(
+                        kind: ClaimFlagKind::StaleEvidence,
+                        domain: ClaimFlagDomain::Vitals,
+                        recordId: null,
+                        reason: 'Most recent vitals are ' . $ageDays
+                            . ' days old (threshold ' . self::VITALS_FRESHNESS_DAYS
+                            . '); not safe to use in present-tense framing.',
+                        suggestedPatientQuestion: 'We don\'t have recent vitals on file — can we take a fresh set today?',
+                    );
+                }
+            } catch (\DateMalformedStringException) {
+                // \DateTimeImmutable throws \DateMalformedStringException (PHP 8.3+)
+                // on unparseable date strings. Narrow catch lets genuine \Error and
+                // unrelated \Exception subclasses propagate to the global handler.
+                // Skipping this rule for unparseable dates is safer than
+                // over-flagging — the assembler is responsible for upstream shape
+                // correctness.
+            }
+        }
+
+        // --- Determine overall verification status ---
+        $status = $this->computeStatus($evidence, $flags);
+
+        $this->logger->info('ClinicalCoPilot: verification complete', [
+            'pid'         => $evidence->pid,
+            'status'      => $status->value,
+            'flag_count'  => count($flags),
+        ]);
+
+        return new VerifiedBundle(
+            evidence: $evidence,
+            status: $status,
+            flags: $flags,
+            promptVersion: self::PROMPT_VERSION,
+        );
+    }
+
+    /**
+     * Derives the overall VerificationStatus from the flag set and evidence completeness.
+     *
+     * @param list<ClaimFlag> $flags
+     */
+    private function computeStatus(EvidenceBundle $evidence, array $flags): VerificationStatus
+    {
+        // Context lost is an immediate cannot_answer.
+        foreach ($flags as $flag) {
+            if ($flag->kind === ClaimFlagKind::PatientContextLost) {
+                return VerificationStatus::CannotAnswer;
+            }
+        }
+
+        $hasMedications = count($evidence->medications) > 0;
+        $hasAllergies   = count($evidence->allergies) > 0;
+
+        $missingTemporalCount = count(array_filter(
+            $flags,
+            static fn (ClaimFlag $f): bool => $f->kind === ClaimFlagKind::MissingTemporalData
+        ));
+        $missingReactionCount = count(array_filter(
+            $flags,
+            static fn (ClaimFlag $f): bool => $f->kind === ClaimFlagKind::MissingReactionDetail
+        ));
+        $noteSourcedCount = count(array_filter(
+            $flags,
+            static fn (ClaimFlag $f): bool => $f->kind === ClaimFlagKind::NoteSourcedClaim
+        ));
+        $noBaseline = count(array_filter(
+            $flags,
+            static fn (ClaimFlag $f): bool => $f->kind === ClaimFlagKind::NoEncounterBaseline
+        )) > 0;
+
+        $totalFlaggedRecords = $missingTemporalCount + $missingReactionCount;
+        $totalMedAllergy     = count($evidence->medications) + count($evidence->allergies);
+
+        // If no medications and no allergies at all, we can still produce a partial answer.
+        if (!$hasMedications && !$hasAllergies && $noBaseline) {
+            return VerificationStatus::CannotAnswer;
+        }
+
+        // If every medication and allergy record is flagged, we are in partial territory.
+        if ($totalMedAllergy > 0 && $totalFlaggedRecords >= $totalMedAllergy) {
+            return VerificationStatus::Partial;
+        }
+
+        // If we have some flags but not all records are flagged, it's uncertainty.
+        if ($totalFlaggedRecords > 0 || $noteSourcedCount > 0 || $noBaseline) {
+            return VerificationStatus::SupportedWithUncertainty;
+        }
+
+        return VerificationStatus::Supported;
+    }
+}

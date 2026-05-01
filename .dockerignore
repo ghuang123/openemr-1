@@ -1,0 +1,43 @@
+# Git history — largest single exclusion (1.1 GB)
+.git
+
+# Dev-only Docker configs — not needed in the image
+# Exception: docker/copilot-start.sh is the Railway startup script
+docker/
+!docker/copilot-start.sh
+!docker/synthea-seed.sql
+
+# Test suite — not needed at runtime
+tests/
+
+# CI configs — not needed at runtime
+ci/
+.github/
+
+# Docs and scripts only needed for humans
+docs/
+ARCHITECTURE.md
+USERS.md
+CONTRIBUTING.md
+API_README.md
+FHIR_README.md
+
+# Editor/IDE artifacts
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Local env files (secrets must come from Railway env vars, not baked into image)
+.env
+.env.*
+!.env.example
+
+# Node and PHP build artifacts (re-built during image build stages)
+node_modules/
+vendor/
+
+# Gemini/local-only planning files
+.gemini/
+get_session.php
+login_and_get_cookie.php

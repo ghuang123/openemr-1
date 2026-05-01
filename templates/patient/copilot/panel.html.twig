@@ -1,0 +1,2188 @@
+{#
+  Clinical Co-Pilot — patient chart panel.
+
+  Variables:
+    pid         int     Patient identifier
+    csrf        string  CSRF token for POST requests
+    ajaxUrl     string  URL to clinical_copilot_ajax.php
+    patientName string  Escaped display name (already text-escaped by PHP)
+#}
+<style>
+/* ── Co-Pilot Design Tokens ───────────────────────────────────────────── */
+.cp-root {
+    --cp-navy:          #1c3557;
+    --cp-navy-hover:    #16294a;
+    --cp-teal:          #1a6b5c;
+    --cp-teal-hover:    #14503e;
+    --cp-teal-light:    #e6f4f1;
+    --cp-amber:         #8a5a00;
+    --cp-amber-light:   #fff8e6;
+    --cp-rose:          #7a2020;
+    --cp-rose-light:    #fdf0f0;
+    --cp-slate:         #4a5a6e;
+    --cp-muted:         #7a8a9e;
+    --cp-border:        #d4dbe6;
+    --cp-surface:       #ffffff;
+    --cp-ground:        #f4f6f9;
+    --cp-text:          #1a2535;
+    --cp-text-secondary: #4a5a6e;
+
+    /* status colours */
+    --cp-supported-fg:  #1a5c38;
+    --cp-supported-bg:  #e8f5ee;
+    --cp-uncertain-fg:  #5c4a1a;
+    --cp-uncertain-bg:  #f5eed8;
+    --cp-partial-fg:    #7a3a10;
+    --cp-partial-bg:    #f5e5d8;
+    --cp-blocked-fg:    #7a2020;
+    --cp-blocked-bg:    #fdf0f0;
+    --cp-radius-sm:     6px;
+    --cp-radius-md:     10px;
+    --cp-radius-lg:     14px;
+    --cp-shadow-soft:   0 6px 18px rgba(10, 20, 40, 0.08);
+    --cp-shadow-panel:  -8px 0 36px rgba(10, 20, 40, 0.18);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+/* ── Launch Button ────────────────────────────────────────────────────── */
+#cp-launch-btn {
+    display: none; /* Hidden until JS places it in the header or falls back */
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    background: var(--cp-navy);
+    color: #fff;
+    border: none;
+    border-radius: var(--cp-radius-sm);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: .01em;
+    cursor: pointer;
+    transition: background 150ms;
+    white-space: nowrap;
+}
+#cp-launch-btn.cp-btn-visible { display: inline-flex; }
+#cp-launch-btn:hover,
+#cp-launch-btn:focus-visible {
+    background: var(--cp-navy-hover);
+    outline: 2px solid var(--cp-navy);
+    outline-offset: 2px;
+}
+#cp-launch-btn svg { flex-shrink: 0; }
+/* Floating fallback when header injection is unavailable */
+#cp-launch-btn.cp-btn-floating {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    z-index: 1039;
+    box-shadow: 0 4px 20px rgba(10, 20, 40, .25);
+}
+
+/* ── Overlay ──────────────────────────────────────────────────────────── */
+#cp-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(10, 20, 40, 0.45);
+    z-index: 1040;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 220ms ease;
+}
+#cp-overlay.cp-visible {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+/* ── Panel Shell ──────────────────────────────────────────────────────── */
+#cp-panel {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(520px, 100vw);
+    z-index: 1050;
+    display: flex;
+    flex-direction: column;
+    background: var(--cp-surface);
+    box-shadow: var(--cp-shadow-panel);
+    transform: translateX(100%);
+    transition: transform 260ms cubic-bezier(.25, .46, .45, .94);
+    will-change: transform;
+    overflow: hidden;
+}
+#cp-panel.cp-open {
+    transform: translateX(0);
+}
+
+/* ── Panel Header ─────────────────────────────────────────────────────── */
+.cp-panel-header {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 20px 14px;
+    background: var(--cp-navy);
+    color: #fff;
+}
+.cp-header-left {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+.cp-header-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    opacity: .75;
+}
+.cp-header-patient {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.cp-header-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+}
+.cp-session-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 20px;
+    letter-spacing: .02em;
+}
+.cp-session-badge--active {
+    background: rgba(26, 107, 92, .35);
+    color: #a8f0e4;
+}
+.cp-session-badge--loading {
+    background: rgba(255, 255, 255, .12);
+    color: rgba(255, 255, 255, .7);
+}
+.cp-session-badge--expired {
+    background: rgba(122, 32, 32, .4);
+    color: #ffbaba;
+}
+.cp-close-btn {
+    width: 30px;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, .1);
+    border: none;
+    border-radius: 4px;
+    color: #fff;
+    cursor: pointer;
+    transition: background 150ms;
+    flex-shrink: 0;
+}
+.cp-close-btn:hover { background: rgba(255, 255, 255, .2); }
+.cp-close-btn:focus-visible {
+    outline: 2px solid rgba(255,255,255,.5);
+    outline-offset: 1px;
+}
+
+/* ── Panel Body ───────────────────────────────────────────────────────── */
+.cp-panel-body {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    background: linear-gradient(180deg, #f8fafc 0%, #f3f6fb 100%);
+}
+
+/* ── States ───────────────────────────────────────────────────────────── */
+[hidden] { display: none !important; }
+
+/* Pre-generate state */
+.cp-pregen {
+    padding: 48px 32px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 20px;
+}
+.cp-pregen-icon {
+    width: 48px;
+    height: 48px;
+    color: var(--cp-border);
+}
+.cp-pregen-heading {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--cp-text);
+    margin: 0;
+}
+.cp-pregen-description {
+    font-size: 13px;
+    color: var(--cp-text-secondary);
+    margin: 0;
+    max-width: 320px;
+    line-height: 1.55;
+}
+
+/* Loading state */
+.cp-loading {
+    padding: 64px 32px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 18px;
+}
+.cp-spinner {
+    width: 32px;
+    height: 32px;
+    border: 3px solid var(--cp-border);
+    border-top-color: var(--cp-navy);
+    border-radius: 50%;
+    animation: cp-spin 700ms linear infinite;
+}
+@keyframes cp-spin { to { transform: rotate(360deg); } }
+.cp-loading-msg {
+    font-size: 13px;
+    color: var(--cp-text-secondary);
+    margin: 0;
+    font-style: italic;
+}
+
+/* Error state */
+.cp-error {
+    margin: 24px 20px;
+    padding: 16px 18px;
+    background: var(--cp-rose-light);
+    border: 1px solid #e8c0c0;
+    border-radius: 6px;
+}
+.cp-error-msg {
+    font-size: 13px;
+    color: var(--cp-rose);
+    margin: 0 0 12px;
+    line-height: 1.5;
+}
+
+/* Expired state */
+.cp-expired {
+    margin: 24px 20px;
+    padding: 16px 18px;
+    background: var(--cp-amber-light);
+    border: 1px solid #e8d090;
+    border-radius: 6px;
+}
+.cp-expired-msg {
+    font-size: 13px;
+    color: var(--cp-amber);
+    margin: 0 0 12px;
+    line-height: 1.5;
+}
+
+/* ── Trust Rail ───────────────────────────────────────────────────────── */
+.cp-trust-rail {
+    background: rgba(255, 255, 255, 0.92);
+    border-bottom: 1px solid var(--cp-border);
+    padding: 12px 18px;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    backdrop-filter: blur(4px);
+}
+.cp-trust-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.cp-trust-rationale {
+    margin-top: 6px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: #475569;
+}
+.cp-status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    padding: 3px 9px;
+    border-radius: var(--cp-radius-sm);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+}
+.cp-status-badge--supported {
+    color: var(--cp-supported-fg);
+    background: var(--cp-supported-bg);
+}
+.cp-status-badge--supported_with_uncertainty {
+    color: var(--cp-uncertain-fg);
+    background: var(--cp-uncertain-bg);
+}
+.cp-status-badge--partial {
+    color: var(--cp-partial-fg);
+    background: var(--cp-partial-bg);
+}
+.cp-status-badge--cannot_answer {
+    color: var(--cp-blocked-fg);
+    background: var(--cp-blocked-bg);
+}
+.cp-fallback-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .03em;
+    padding: 3px 8px;
+    border-radius: var(--cp-radius-sm);
+    color: var(--cp-amber);
+    background: var(--cp-amber-light);
+    border: 1px solid #e8d090;
+}
+.cp-freshness-badge {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    background: #fff;
+    color: #334155;
+    font-size: 12px;
+    font-weight: 500;
+}
+.cp-confidence-badge {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid transparent;
+}
+.cp-confidence-badge--high {
+    color: #065f46;
+    background: #ecfdf5;
+    border-color: #a7f3d0;
+}
+.cp-confidence-badge--moderate {
+    color: #334155;
+    background: #f8fafc;
+    border-color: #cbd5e1;
+}
+.cp-confidence-badge--guarded {
+    color: #92400e;
+    background: #fffbeb;
+    border-color: #fde68a;
+}
+.cp-confidence-badge--low {
+    color: #991b1b;
+    background: #fef2f2;
+    border-color: #fecaca;
+}
+.cp-followup-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 0 10px;
+}
+.cp-followup-chip {
+    appearance: none;
+    border: 1px solid #c8d6ea;
+    background: #f7faff;
+    color: var(--cp-navy);
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 1;
+    padding: 7px 10px;
+    cursor: pointer;
+    transition: all 120ms ease;
+}
+.cp-followup-chip:hover,
+.cp-followup-chip:focus-visible {
+    background: #eaf2ff;
+    border-color: #aac0e4;
+    outline: none;
+}
+
+/* ── Briefing Content ─────────────────────────────────────────────────── */
+.cp-content {
+    padding: 22px 22px 0;
+}
+.cp-section-eyebrow {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--cp-muted);
+    margin: 0 0 8px;
+}
+.cp-briefing-text {
+    font-size: 14px;
+    color: var(--cp-text);
+    line-height: 1.65;
+    word-break: break-word;
+}
+.cp-briefing-text h3 {
+    margin: 0 0 8px;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--cp-text);
+}
+.cp-briefing-text p {
+    margin: 0 0 12px;
+}
+.cp-briefing-text p:last-child {
+    margin-bottom: 0;
+}
+.cp-briefing-text ul {
+    margin: 0 0 12px 18px;
+    padding: 0;
+}
+.cp-briefing-text li {
+    margin: 0 0 6px;
+}
+.cp-briefing-text li:last-child {
+    margin-bottom: 0;
+}
+.cp-briefing-card {
+    margin: 0 0 14px;
+    border: 1px solid var(--cp-border);
+    border-left: 4px solid var(--cp-navy);
+    border-radius: var(--cp-radius-md);
+    background: var(--cp-surface);
+    overflow: hidden;
+    box-shadow: var(--cp-shadow-soft);
+}
+.cp-briefing-card-header {
+    margin: 0;
+    padding: 10px 13px;
+    background: #f7f9fc;
+    border-bottom: 1px solid var(--cp-border);
+    color: var(--cp-text);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .02em;
+    text-transform: uppercase;
+}
+.cp-briefing-card-body {
+    padding: 12px 13px 4px;
+}
+.cp-briefing-card-body p:last-child,
+.cp-briefing-card-body ul:last-child {
+    margin-bottom: 8px;
+}
+.cp-divider {
+    border: none;
+    border-top: 1px solid var(--cp-border);
+    margin: 20px 0;
+}
+
+/* ── Action Cards (patient questions + clinician chart-update prompts) ── */
+.cp-action-card {
+    margin: 16px 0 12px;
+    border: 1px solid var(--cp-border);
+    border-left-width: 4px;
+    border-radius: var(--cp-radius-md);
+    background: var(--cp-surface);
+    overflow: hidden;
+    box-shadow: var(--cp-shadow-soft);
+}
+.cp-action-card[hidden] { display: none !important; }
+.cp-action-card--patient   { border-left-color: var(--cp-teal); }
+.cp-action-card--clinician { border-left-color: var(--cp-amber); }
+
+.cp-action-card-header {
+    margin: 0;
+    padding: 10px 13px;
+    background: #f7f9fc;
+    border-bottom: 1px solid var(--cp-border);
+    color: var(--cp-text);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .02em;
+    text-transform: uppercase;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+.cp-action-card--patient .cp-action-card-header   { color: var(--cp-teal); }
+.cp-action-card--clinician .cp-action-card-header { color: var(--cp-amber); }
+
+.cp-action-card-body { padding: 12px 13px 8px; }
+
+.cp-action-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.cp-action-list li {
+    font-size: 13px;
+    color: var(--cp-text);
+    line-height: 1.55;
+    padding: 6px 8px 6px 22px;
+    background: var(--cp-ground);
+    border-radius: var(--cp-radius-sm);
+    position: relative;
+}
+.cp-action-list li::before {
+    content: "";
+    position: absolute;
+    left: 9px;
+    top: 14px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--cp-muted);
+}
+.cp-action-card--patient .cp-action-list li::before   { background: var(--cp-teal); }
+.cp-action-card--clinician .cp-action-list li::before { background: var(--cp-amber); }
+.cp-action-list li.cp-action-item--collapsed { display: none; }
+
+.cp-action-show-more {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin: 8px 0 4px;
+    padding: 5px 10px;
+    background: transparent;
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-sm);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--cp-text-secondary);
+    cursor: pointer;
+    transition: background 120ms, border-color 120ms;
+    letter-spacing: .02em;
+}
+.cp-action-show-more:hover {
+    background: var(--cp-ground);
+    border-color: #b0bfcc;
+}
+.cp-action-show-more:focus-visible {
+    outline: 2px solid var(--cp-navy);
+    outline-offset: 1px;
+}
+.cp-action-show-more[hidden] { display: none !important; }
+
+/* ── Session Control Bar ──────────────────────────────────────────────── */
+.cp-session-ctrl {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--cp-border);
+    background: var(--cp-surface);
+}
+.cp-session-rec-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 18px;
+    border-radius: 50px;
+    border: 1.5px solid var(--cp-border);
+    background: var(--cp-surface);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--cp-text);
+    cursor: pointer;
+    transition: border-color 150ms, color 150ms, background 150ms;
+}
+.cp-session-rec-btn:hover {
+    border-color: var(--cp-teal);
+    color: var(--cp-teal);
+    background: var(--cp-teal-light);
+}
+.cp-session-rec-btn.cp-rec-active {
+    background: #fee2e2;
+    border-color: #f87171;
+    color: #b91c1c;
+}
+.cp-rec-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--cp-muted);
+    flex-shrink: 0;
+    transition: background 150ms;
+}
+.cp-session-rec-btn.cp-rec-active .cp-rec-dot {
+    background: #ef4444;
+    animation: cp-dot-pulse 1.2s ease-in-out infinite;
+}
+@keyframes cp-dot-pulse {
+    0%, 100% { opacity: 1; }
+    50%       { opacity: 0.25; }
+}
+.cp-session-timer {
+    font-size: 12px;
+    color: #b91c1c;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    letter-spacing: .02em;
+}
+
+/* ── Transcript ───────────────────────────────────────────────────────── */
+.cp-transcript-section {
+    margin-top: 4px;
+}
+.cp-transcript {
+    font-size: 13px;
+    line-height: 1.65;
+    color: var(--cp-text);
+    min-height: 64px;
+    max-height: 180px;
+    overflow-y: auto;
+    background: var(--cp-ground);
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-sm);
+    padding: 10px 12px;
+    margin-bottom: 8px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.cp-transcript-interim {
+    color: var(--cp-muted);
+    font-style: italic;
+}
+
+/* ── Clarify Section ──────────────────────────────────────────────────── */
+.cp-clarify-section {
+    padding: 0 22px 24px;
+}
+.cp-clarify-log {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-bottom: 14px;
+}
+.cp-clarify-entry {
+    border: 1px solid var(--cp-border);
+    border-left: 4px solid #cfd8e6;
+    border-radius: var(--cp-radius-sm);
+    padding: 10px 12px;
+    background: #ffffff;
+    box-shadow: 0 1px 8px rgba(10, 20, 40, 0.05);
+}
+.cp-clarify-q {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--cp-muted);
+    margin: 0 0 6px;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+}
+.cp-clarify-question-text {
+    font-size: 13px;
+    color: var(--cp-text-secondary);
+    margin: 0 0 8px;
+    font-style: italic;
+}
+.cp-clarify-answer {
+    font-size: 14px;
+    color: var(--cp-text);
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+}
+.cp-clarify-trust {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+}
+.cp-clarify-entry .cp-status-badge {
+    font-size: 10px;
+    padding: 2px 7px;
+}
+.cp-clarify-entry .cp-fallback-badge {
+    font-size: 10px;
+    padding: 2px 7px;
+}
+.cp-suggested-follow {
+    font-size: 12px;
+    color: var(--cp-muted);
+    margin: 6px 0 0;
+    font-style: italic;
+}
+.cp-clarify-loading {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 0;
+    font-size: 13px;
+    color: var(--cp-muted);
+    font-style: italic;
+}
+.cp-clarify-loading .cp-spinner {
+    width: 18px;
+    height: 18px;
+    border-width: 2px;
+}
+
+/* ── Clarify Form ─────────────────────────────────────────────────────── */
+.cp-clarify-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.cp-input-wrap {
+    display: flex;
+    gap: 8px;
+    align-items: flex-end;
+}
+.cp-textarea {
+    flex: 1;
+    resize: none;
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-sm);
+    padding: 8px 10px;
+    font-size: 13px;
+    color: var(--cp-text);
+    font-family: inherit;
+    line-height: 1.45;
+    transition: border-color 150ms;
+    min-height: 60px;
+    background: var(--cp-surface);
+}
+.cp-textarea:focus {
+    outline: none;
+    border-color: var(--cp-navy);
+    box-shadow: 0 0 0 3px rgba(28, 53, 87, .12);
+}
+.cp-textarea:disabled {
+    background: var(--cp-ground);
+    color: var(--cp-muted);
+}
+.cp-char-hint {
+    font-size: 11px;
+    color: var(--cp-muted);
+    text-align: right;
+}
+
+
+/* ── Buttons ──────────────────────────────────────────────────────────── */
+.cp-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 9px 20px;
+    background: var(--cp-teal);
+    color: #fff;
+    border: none;
+    border-radius: 5px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 150ms;
+    letter-spacing: .01em;
+}
+.cp-btn-primary:hover { background: var(--cp-teal-hover); }
+.cp-btn-primary:focus-visible {
+    outline: 2px solid var(--cp-teal);
+    outline-offset: 2px;
+}
+.cp-btn-primary:disabled {
+    background: var(--cp-border);
+    color: var(--cp-muted);
+    cursor: not-allowed;
+}
+.cp-btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 14px;
+    background: var(--cp-surface);
+    color: var(--cp-navy);
+    border: 1px solid var(--cp-border);
+    border-radius: 5px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 150ms, border-color 150ms;
+}
+.cp-btn-secondary:hover {
+    background: var(--cp-ground);
+    border-color: #b0bfcc;
+}
+.cp-btn-secondary:focus-visible {
+    outline: 2px solid var(--cp-navy);
+    outline-offset: 2px;
+}
+.cp-btn-submit {
+    padding: 8px 14px;
+    background: var(--cp-navy);
+    color: #fff;
+    border: none;
+    border-radius: 5px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 150ms;
+    white-space: nowrap;
+    flex-shrink: 0;
+    align-self: flex-end;
+}
+.cp-btn-submit:hover { background: var(--cp-navy-hover); }
+.cp-btn-submit:focus-visible {
+    outline: 2px solid var(--cp-navy);
+    outline-offset: 2px;
+}
+.cp-btn-submit:disabled {
+    background: var(--cp-border);
+    color: var(--cp-muted);
+    cursor: not-allowed;
+}
+/* ── Mobile ───────────────────────────────────────────────────────────── */
+@media (max-width: 575px) {
+    #cp-panel {
+        width: 100vw;
+    }
+    .cp-pregen { padding: 32px 20px; }
+    .cp-content { padding: 16px 16px 0; }
+    .cp-clarify-section { padding: 0 16px 20px; }
+    .cp-trust-rail { padding: 10px 16px; }
+}
+</style>
+
+{# ── Launch button (rendered into patient header by demographics.php) ──────── #}
+<button id="cp-launch-btn"
+        class="cp-root"
+        type="button"
+        aria-controls="cp-panel"
+        aria-expanded="false"
+        aria-haspopup="dialog">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M8 1.5A6.5 6.5 0 1 0 14.5 8 6.508 6.508 0 0 0 8 1.5zm.75 9.75h-1.5v-4h1.5v4zm0-5.5h-1.5V4.25h1.5V5.75z" fill="currentColor"/>
+    </svg>
+    Co-Pilot
+</button>
+
+{# ── Overlay ───────────────────────────────────────────────────────────────── #}
+<div id="cp-overlay" class="cp-root" aria-hidden="true"></div>
+
+{# ── Drawer Panel ──────────────────────────────────────────────────────────── #}
+<aside id="cp-panel"
+       class="cp-root"
+       role="dialog"
+       aria-modal="true"
+       aria-label="Clinical Co-Pilot"
+       aria-hidden="true"
+       tabindex="-1">
+
+    {# Header #}
+    <header class="cp-panel-header">
+        <div class="cp-header-left">
+            <span class="cp-header-title">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.5"/>
+                    <path d="M8 5v3.5l2 1.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                </svg>
+                Clinical Co-Pilot
+            </span>
+            <span class="cp-header-patient" id="cp-patient-name">{{ patientName }}</span>
+        </div>
+        <div class="cp-header-right">
+            <span id="cp-session-badge"
+                  class="cp-session-badge cp-session-badge--loading"
+                  aria-live="polite"
+                  aria-atomic="true">Initializing</span>
+            <button id="cp-close-btn"
+                    class="cp-close-btn"
+                    type="button"
+                    aria-label="Close Co-Pilot panel">
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                    <path d="M1 1l12 12M13 1 1 13" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+                </svg>
+            </button>
+        </div>
+    </header>
+
+    {# Body — state containers #}
+    <div class="cp-panel-body" id="cp-panel-body">
+
+        {# State: pre-generate (session loading or session ready) #}
+        <div id="cp-state-pregen">
+            <div class="cp-pregen">
+                <svg class="cp-pregen-icon" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                    <circle cx="24" cy="24" r="22" stroke="currentColor" stroke-width="2"/>
+                    <path d="M16 24h16M24 16v16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+                <p class="cp-pregen-heading">Pre-Visit Briefing</p>
+                <p class="cp-pregen-description">
+                    Generates a chart-grounded clinical summary grounded in this
+                    patient&#8217;s verified record. No diagnostic suggestions are made.
+                </p>
+                <button id="cp-generate-btn"
+                        class="cp-btn-primary"
+                        type="button"
+                        disabled>
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                    </svg>
+                    Generate Briefing
+                </button>
+            </div>
+        </div>
+
+        {# State: loading #}
+        <div id="cp-state-loading" hidden>
+            <div class="cp-loading">
+                <div class="cp-spinner" role="status" aria-label="Loading"></div>
+                <p class="cp-loading-msg" id="cp-loading-msg" aria-live="polite" aria-atomic="true">
+                    Assembling chart evidence&#8230;
+                </p>
+            </div>
+        </div>
+
+        {# State: error #}
+        <div id="cp-state-error" hidden>
+            <div class="cp-error" role="alert">
+                <p class="cp-error-msg" id="cp-error-msg"></p>
+                <button id="cp-retry-btn" class="cp-btn-secondary" type="button">Retry</button>
+            </div>
+        </div>
+
+        {# State: session expired #}
+        <div id="cp-state-expired" hidden>
+            <div class="cp-expired" role="alert">
+                <p class="cp-expired-msg">
+                    This session has expired. Close and re-open the panel to start a new one.
+                </p>
+                <button id="cp-renew-btn" class="cp-btn-secondary" type="button">Re-open session</button>
+            </div>
+        </div>
+
+        {# State: briefed — only visible when a briefing has been generated #}
+        <div id="cp-state-briefed" hidden>
+
+            {# Trust rail #}
+            <div class="cp-trust-rail">
+                <div class="cp-trust-row">
+                    <span id="cp-status-badge" class="cp-status-badge" aria-label="Verification status"></span>
+                    <span id="cp-fallback-badge" class="cp-fallback-badge" hidden aria-label="Fallback indicator">
+                        <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                            <path d="M6 2v5M6 9v1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                        </svg>
+                        Deterministic fallback
+                    </span>
+                    <span id="cp-freshness-badge" class="cp-freshness-badge" hidden aria-label="Briefing freshness"></span>
+                    <span id="cp-confidence-badge" class="cp-confidence-badge" hidden aria-label="Confidence signal"></span>
+                </div>
+                <p id="cp-confidence-rationale" class="cp-trust-rationale" hidden></p>
+            </div>
+
+            {# Session control bar — Start/Stop recording #}
+            <div class="cp-session-ctrl" id="cp-session-ctrl">
+                <button type="button"
+                        id="cp-session-btn"
+                        class="cp-session-rec-btn"
+                        aria-label="Start session recording"
+                        hidden>
+                    <span class="cp-rec-dot" aria-hidden="true"></span>
+                    <span id="cp-session-btn-label">Start Session</span>
+                </button>
+                <span id="cp-session-timer" class="cp-session-timer" hidden aria-live="polite"></span>
+            </div>
+
+            {# Briefing body #}
+            <div class="cp-content">
+                <p class="cp-section-eyebrow">Pre-Visit Briefing</p>
+                <div id="cp-briefing-text" class="cp-briefing-text" aria-live="polite"></div>
+
+                {# Patient questions to ask (verifier-driven) — hidden when empty #}
+                <section id="cp-patient-questions-card"
+                         class="cp-action-card cp-action-card--patient"
+                         aria-labelledby="cp-patient-questions-header"
+                         hidden>
+                    <h4 id="cp-patient-questions-header" class="cp-action-card-header">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                            <path d="M2 3h12v8H6.5L4 13.5V11H2V3z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                            <path d="M6 6h4M6 8h2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                        </svg>
+                        Patient questions to ask
+                    </h4>
+                    <div class="cp-action-card-body">
+                        <ul id="cp-patient-questions-list" class="cp-action-list"></ul>
+                        <button type="button"
+                                id="cp-patient-questions-more"
+                                class="cp-action-show-more"
+                                aria-expanded="false"
+                                aria-controls="cp-patient-questions-list"
+                                hidden></button>
+                    </div>
+                </section>
+
+                {# Confirm with patient & update chart (validator-driven) — hidden when empty #}
+                <section id="cp-clinician-actions-card"
+                         class="cp-action-card cp-action-card--clinician"
+                         aria-labelledby="cp-clinician-actions-header"
+                         hidden>
+                    <h4 id="cp-clinician-actions-header" class="cp-action-card-header">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                            <path d="M5 2h6v2H5V2zM4 4h8v10H4V4z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                            <path d="M6 8l1.5 1.5L10.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                        Confirm with patient &amp; update chart
+                    </h4>
+                    <div class="cp-action-card-body">
+                        <ul id="cp-clinician-actions-list" class="cp-action-list"></ul>
+                        <button type="button"
+                                id="cp-clinician-actions-more"
+                                class="cp-action-show-more"
+                                aria-expanded="false"
+                                aria-controls="cp-clinician-actions-list"
+                                hidden></button>
+                    </div>
+                </section>
+
+                <hr class="cp-divider">
+
+                {# Clarify section #}
+                <div class="cp-clarify-section" style="padding-left:0;padding-right:0;">
+                    <p class="cp-section-eyebrow">Ask a Follow-Up</p>
+                    <div class="cp-followup-presets" id="cp-followup-presets">
+                        <button type="button" class="cp-followup-chip" data-q="What medications are they currently taking and how adherent are they?">Meds + adherence</button>
+                        <button type="button" class="cp-followup-chip" data-q="What is the most important unresolved risk before today&#39;s visit?">Top unresolved risk</button>
+                        <button type="button" class="cp-followup-chip" data-q="Which reminders are due now and what should I prioritize first?">Prioritize reminders</button>
+                    </div>
+                    <div id="cp-clarify-log"
+                         class="cp-clarify-log"
+                         aria-live="polite"
+                         aria-atomic="false"></div>
+                    <div id="cp-clarify-loading-row"
+                         class="cp-clarify-loading"
+                         hidden
+                         aria-live="polite">
+                        <div class="cp-spinner" role="status" aria-label="Loading"></div>
+                        Looking up chart&#8230;
+                    </div>
+                    <form id="cp-clarify-form" class="cp-clarify-form" novalidate>
+                        <div class="cp-input-wrap">
+                            <textarea id="cp-clarify-input"
+                                      class="cp-textarea"
+                                      placeholder="Ask a chart-grounded question&#8230;"
+                                      rows="2"
+                                      maxlength="500"
+                                      aria-label="Clinical follow-up question"></textarea>
+                            <button type="submit"
+                                    id="cp-clarify-submit"
+                                    class="cp-btn-submit">Ask</button>
+                        </div>
+                        <div class="cp-char-hint" id="cp-char-hint" aria-live="polite" aria-atomic="true"></div>
+                    </form>
+                </div>
+
+                {# Live transcript area — shown when session recording is active or has content #}
+                <div id="cp-transcript-section" class="cp-transcript-section" hidden>
+                    <hr class="cp-divider">
+                    <p class="cp-section-eyebrow">Session Transcript</p>
+                    <div id="cp-transcript"
+                         class="cp-transcript"
+                         aria-live="polite"
+                         aria-atomic="false"></div>
+                </div>
+            </div>
+        </div>{# /cp-state-briefed #}
+
+    </div>{# /cp-panel-body #}
+
+</aside>{# /cp-panel #}
+
+<script>
+(function ($) {
+    'use strict';
+
+    /* ── Config ─────────────────────────────────────────────────────────── */
+    var CP = {
+        pid:     {{ pid|json_encode|raw }},
+        csrf:    {{ csrf|json_encode|raw }},
+        ajaxUrl: {{ ajaxUrl|json_encode|raw }},
+
+        /* runtime state */
+        phase:      'idle',   /* idle|session-loading|ready|briefing-loading|briefed|clarifying|expired|error */
+        token:      null,
+        expiresAt:  null,
+        errorMsg:   null,
+        retryPhase: 'session-loading',
+        autoGeneratePending: false,
+        briefingData: null,
+        clarifications: [],
+        _prevFocus: null,
+        _expireTimer: null,
+
+        /* ── DOM refs ──────────────────────────────────────────────────── */
+        $overlay:         null,
+        $panel:           null,
+        $launchBtn:       null,
+        $closeBtn:        null,
+        $sessionBadge:    null,
+        $generateBtn:     null,
+        $retryBtn:        null,
+        $renewBtn:        null,
+        $statePregen:     null,
+        $stateLoading:    null,
+        $stateError:      null,
+        $stateExpired:    null,
+        $stateBriefed:    null,
+        $loadingMsg:      null,
+        $errorMsg:        null,
+        $statusBadge:     null,
+        $fallbackBadge:   null,
+        $freshnessBadge:  null,
+        $confidenceBadge: null,
+        $confidenceRationale: null,
+        $briefingText:      null,
+        $clarifyLog:        null,
+        $clarifyLoadRow:    null,
+        $clarifyForm:       null,
+        $clarifyInput:      null,
+        $clarifySubmit:     null,
+        $charHint:          null,
+        $sessionCtrl:       null,
+        $sessionBtn:        null,
+        $sessionBtnLabel:   null,
+        $sessionTimer:      null,
+        $transcriptSection: null,
+        $transcript:        null,
+        $followupPresets:   null,
+
+        /* Action cards — patient questions (verifier) and clinician actions (validator) */
+        $patientQuestionsCard: null,
+        $patientQuestionsList: null,
+        $patientQuestionsMore: null,
+        $clinicianActionsCard: null,
+        $clinicianActionsList: null,
+        $clinicianActionsMore: null,
+    };
+
+    /* ── Initialise ─────────────────────────────────────────────────────── */
+    CP.init = function () {
+        CP.$overlay        = $('#cp-overlay');
+        CP.$panel          = $('#cp-panel');
+        CP.$launchBtn      = $('#cp-launch-btn');
+        CP.$closeBtn       = $('#cp-close-btn');
+        CP.$sessionBadge   = $('#cp-session-badge');
+        CP.$generateBtn    = $('#cp-generate-btn');
+        CP.$retryBtn       = $('#cp-retry-btn');
+        CP.$renewBtn       = $('#cp-renew-btn');
+        CP.$statePregen    = $('#cp-state-pregen');
+        CP.$stateLoading   = $('#cp-state-loading');
+        CP.$stateError     = $('#cp-state-error');
+        CP.$stateExpired   = $('#cp-state-expired');
+        CP.$stateBriefed   = $('#cp-state-briefed');
+        CP.$loadingMsg     = $('#cp-loading-msg');
+        CP.$errorMsg       = $('#cp-error-msg');
+        CP.$statusBadge    = $('#cp-status-badge');
+        CP.$fallbackBadge  = $('#cp-fallback-badge');
+        CP.$freshnessBadge = $('#cp-freshness-badge');
+        CP.$confidenceBadge = $('#cp-confidence-badge');
+        CP.$confidenceRationale = $('#cp-confidence-rationale');
+        CP.$briefingText      = $('#cp-briefing-text');
+        CP.$clarifyLog        = $('#cp-clarify-log');
+        CP.$clarifyLoadRow    = $('#cp-clarify-loading-row');
+        CP.$clarifyForm       = $('#cp-clarify-form');
+        CP.$clarifyInput      = $('#cp-clarify-input');
+        CP.$clarifySubmit     = $('#cp-clarify-submit');
+        CP.$charHint          = $('#cp-char-hint');
+        CP.$sessionCtrl       = $('#cp-session-ctrl');
+        CP.$sessionBtn        = $('#cp-session-btn');
+        CP.$sessionBtnLabel   = $('#cp-session-btn-label');
+        CP.$sessionTimer      = $('#cp-session-timer');
+        CP.$transcriptSection = $('#cp-transcript-section');
+        CP.$transcript        = $('#cp-transcript');
+        CP.$followupPresets   = $('#cp-followup-presets');
+
+        CP.$patientQuestionsCard = $('#cp-patient-questions-card');
+        CP.$patientQuestionsList = $('#cp-patient-questions-list');
+        CP.$patientQuestionsMore = $('#cp-patient-questions-more');
+        CP.$clinicianActionsCard = $('#cp-clinician-actions-card');
+        CP.$clinicianActionsList = $('#cp-clinician-actions-list');
+        CP.$clinicianActionsMore = $('#cp-clinician-actions-more');
+
+        CP._bindEvents();
+        CP._placeButton();
+        CP._initSpeech();
+    };
+
+    /* ── Button Placement ───────────────────────────────────────────────── */
+    CP._placeButton = function () {
+        /* Try to inject into the page heading nav (right side of the header bar) */
+        var $target = $('#pageHeadingNav');
+        if (!$target.length) {
+            /* Fallback to generic Bootstrap navbar right-side if available */
+            $target = $('.navbar-nav.ml-auto').first();
+        }
+
+        if ($target.length) {
+            $target.prepend(CP.$launchBtn);
+            CP.$launchBtn.addClass('cp-btn-visible');
+        } else {
+            /* If no nav container found, use floating fallback */
+            CP.$launchBtn.addClass('cp-btn-visible cp-btn-floating').appendTo('body');
+        }
+    };
+
+    /* ── Event Binding ──────────────────────────────────────────────────── */
+    CP._bindEvents = function () {
+        CP.$launchBtn.on('click', function () { CP.open(); });
+        CP.$overlay.on('click', function () { CP.close(); });
+        CP.$closeBtn.on('click', function () { CP.close(); });
+        CP.$generateBtn.on('click', function () { CP._startBriefing(); });
+        CP.$retryBtn.on('click', function () { CP._retry(); });
+        CP.$renewBtn.on('click', function () { CP._renewSession(); });
+        CP.$clarifyInput.on('input', function () {
+            var len = CP.$clarifyInput.val().length;
+            CP.$charHint.text(len + ' / 500');
+        });
+
+        CP.$clarifyForm.on('submit', function (e) {
+            e.preventDefault();
+            var q = $.trim(CP.$clarifyInput.val());
+            if (q.length > 0) { CP._sendClarify(q); }
+        });
+
+        /* Keyboard support */
+        $(document).on('keydown.copilot', function (e) {
+            if (e.key === 'Escape' && CP.phase !== 'idle') { CP.close(); }
+        });
+
+        /* Session recording button */
+        CP.$sessionBtn.on('click', function () { CP._toggleSession(); });
+
+        CP.$followupPresets.on('click', '.cp-followup-chip', function () {
+            var q = String($(this).attr('data-q') || '');
+            if (!q) {
+                return;
+            }
+            CP.$clarifyInput.val(q).trigger('input').focus();
+        });
+
+        /* Action cards — progressive disclosure toggles */
+        CP.$patientQuestionsMore.on('click', function () {
+            CP._toggleActionList('patient');
+        });
+        CP.$clinicianActionsMore.on('click', function () {
+            CP._toggleActionList('clinician');
+        });
+
+        /* Focus trap */
+        CP.$panel.on('keydown', function (e) {
+            if (e.key !== 'Tab') { return; }
+            var focusable = CP.$panel.find(
+                'button:not([disabled]), [href], input:not([disabled]), ' +
+                'select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+            ).filter(':visible');
+            if (focusable.length === 0) { return; }
+            var first = focusable.first()[0];
+            var last  = focusable.last()[0];
+            if (e.shiftKey) {
+                if (document.activeElement === first) {
+                    e.preventDefault();
+                    last.focus();
+                }
+            } else {
+                if (document.activeElement === last) {
+                    e.preventDefault();
+                    first.focus();
+                }
+            }
+        });
+    };
+
+    /* ── Session Recording (Web Speech API — Chrome/Edge only) ─────────── */
+    /* Uses continuous=true so it keeps listening until Stop is clicked.    */
+    /* Chrome fires onend after ~60 s; we auto-restart to work around it.   */
+    CP._initSpeech = function () {
+        var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognition) { return; }
+
+        CP._recognition = new SpeechRecognition();
+        CP._recognition.continuous      = true;
+        CP._recognition.interimResults  = true;
+        CP._recognition.lang            = 'en-US';
+        CP._sessionActive               = false;
+        CP._sessionText                 = '';
+        CP._sessionTimerHandle          = null;
+        CP._sessionSecs                 = 0;
+
+        CP._recognition.onresult = function (event) {
+            for (var i = event.resultIndex; i < event.results.length; i++) {
+                if (event.results[i].isFinal) {
+                    CP._sessionText += event.results[i][0].transcript + ' ';
+                }
+            }
+            /* Render confirmed text; latest interim chunk in muted style */
+            var interim = '';
+            for (var j = event.resultIndex; j < event.results.length; j++) {
+                if (!event.results[j].isFinal) { interim += event.results[j][0].transcript; }
+            }
+            CP.$transcript.empty();
+            CP.$transcript.append($('<span>').text(CP._sessionText));
+            if (interim) {
+                CP.$transcript.append($('<span class="cp-transcript-interim">').text(interim));
+            }
+            var el = CP.$transcript[0];
+            el.scrollTop = el.scrollHeight;
+        };
+
+        CP._recognition.onerror = function (event) {
+            if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+                CP._sessionStop();
+            }
+            /* no-speech, audio-capture etc — stay in session, Chrome will retry */
+        };
+
+        /* Chrome auto-fires onend after ~60 s even with continuous=true.   */
+        /* Restart silently to get unlimited recording duration.             */
+        CP._recognition.onend = function () {
+            if (CP._sessionActive) {
+                try { CP._recognition.start(); } catch (e) {}
+            }
+        };
+
+        CP.$sessionBtn.prop('hidden', false);
+    };
+
+    CP._toggleSession = function () {
+        if (CP._sessionActive) { CP._sessionStop(); } else { CP._sessionStart(); }
+    };
+
+    CP._confirmRecordingConsent = function () {
+        return window.confirm(
+            'Before recording: confirm the patient has been informed and has consented to recording this session. ' +
+            'Consent requirements vary by state and may require all-party consent. ' +
+            'If consent is not clear, do not start recording.'
+        );
+    };
+
+    CP._sessionStart = function () {
+        if (!CP._recognition) { return; }
+        if (!CP._confirmRecordingConsent()) { return; }
+        CP._sessionActive  = true;
+        CP._sessionText    = '';
+        CP._sessionSecs    = 0;
+
+        CP.$transcriptSection.prop('hidden', false);
+        CP.$transcript.empty();
+        CP.$sessionBtn.addClass('cp-rec-active').attr('aria-label', 'Stop session recording');
+        CP.$sessionBtnLabel.text('Stop Session');
+        CP.$sessionTimer.prop('hidden', false).text('0:00');
+
+        CP._sessionTimerHandle = setInterval(function () {
+            CP._sessionSecs++;
+            var m = Math.floor(CP._sessionSecs / 60);
+            var s = CP._sessionSecs % 60;
+            CP.$sessionTimer.text(m + ':' + (s < 10 ? '0' : '') + s);
+        }, 1000);
+
+        try { CP._recognition.start(); } catch (e) {}
+    };
+
+    CP._sessionStop = function () {
+        CP._sessionActive = false;
+        if (CP._recognition) { try { CP._recognition.stop(); } catch (e) {} }
+        if (CP._sessionTimerHandle) {
+            clearInterval(CP._sessionTimerHandle);
+            CP._sessionTimerHandle = null;
+        }
+        CP.$sessionBtn.removeClass('cp-rec-active').attr('aria-label', 'Start session recording');
+        CP.$sessionBtnLabel.text('Start Session');
+        CP.$sessionTimer.prop('hidden', true);
+        if (!CP._sessionText.trim()) { CP.$transcriptSection.prop('hidden', true); }
+    };
+
+    /* ── Open / Close ───────────────────────────────────────────────────── */
+    CP.open = function () {
+        if (CP.phase !== 'idle') { return; }
+        CP._prevFocus = document.activeElement;
+        CP.$overlay.addClass('cp-visible');
+        CP.$panel.addClass('cp-open');
+        CP.$panel.attr('aria-hidden', 'false');
+        CP.$launchBtn.attr('aria-expanded', 'true');
+        document.body.style.overflow = 'hidden';
+        /* Give the animation a frame, then focus the panel */
+        setTimeout(function () { CP.$panel.focus(); }, 20);
+        CP._transitionTo('session-loading');
+    };
+
+    CP.close = function () {
+        CP.$overlay.removeClass('cp-visible');
+        CP.$panel.removeClass('cp-open');
+        CP.$panel.attr('aria-hidden', 'true');
+        CP.$launchBtn.attr('aria-expanded', 'false');
+        document.body.style.overflow = '';
+        if (CP._sessionActive) {
+            CP._sessionStop();
+        }
+        if (CP._expireTimer) {
+            clearTimeout(CP._expireTimer);
+            CP._expireTimer = null;
+        }
+        if (CP._prevFocus) {
+            CP._prevFocus.focus();
+            CP._prevFocus = null;
+        }
+        CP._resetState();
+    };
+
+    /* ── State Machine ──────────────────────────────────────────────────── */
+    CP._transitionTo = function (phase) {
+        CP.phase = phase;
+
+        /* Show/hide states */
+        CP.$statePregen.prop('hidden', !(phase === 'ready' || phase === 'briefed-pregen'));
+        CP.$stateLoading.prop('hidden', !(phase === 'session-loading' || phase === 'briefing-loading'));
+        CP.$stateError.prop('hidden', phase !== 'error');
+        CP.$stateExpired.prop('hidden', phase !== 'expired');
+        CP.$stateBriefed.prop('hidden', phase !== 'briefed');
+
+        switch (phase) {
+            case 'session-loading':
+                CP._updateSessionBadge('loading', 'Initializing');
+                CP.$loadingMsg.text('Initializing session…');
+                CP.$generateBtn.prop('disabled', true);
+                CP._createSession();
+                break;
+
+            case 'ready':
+                CP._updateSessionBadge('active', 'Session active');
+                CP.$generateBtn.prop('disabled', false);
+                if (CP.autoGeneratePending) {
+                    CP.autoGeneratePending = false;
+                    window.setTimeout(function () {
+                        CP._startBriefing();
+                    }, 60);
+                } else {
+                    CP.$generateBtn.focus();
+                }
+                break;
+
+            case 'briefing-loading':
+                CP.$loadingMsg.text('Assembling chart evidence…');
+                CP.$statePregen.prop('hidden', true);
+                CP.$stateLoading.prop('hidden', false);
+                CP._generateBriefing();
+                break;
+
+            case 'briefed':
+                CP._renderBriefing(CP.briefingData);
+                break;
+
+            case 'clarifying':
+                CP.$clarifyInput.prop('disabled', true);
+                CP.$clarifySubmit.prop('disabled', true);
+                CP.$clarifyLoadRow.prop('hidden', false);
+                break;
+
+            case 'error':
+                CP._updateSessionBadge('loading', '—');
+                CP.$errorMsg.text(CP.errorMsg || 'An unexpected error occurred.');
+                break;
+
+            case 'expired':
+                CP._updateSessionBadge('expired', 'Expired');
+                break;
+        }
+    };
+
+    CP._resetState = function () {
+        CP.phase         = 'idle';
+        CP.token         = null;
+        CP.expiresAt     = null;
+        CP.briefingData  = null;
+        CP.clarifications = [];
+        CP.errorMsg      = null;
+        CP.autoGeneratePending = false;
+        /* Reset DOM to initial state for next open */
+        CP.$statePregen.prop('hidden', false);
+        CP.$stateLoading.prop('hidden', true);
+        CP.$stateError.prop('hidden', true);
+        CP.$stateExpired.prop('hidden', true);
+        CP.$stateBriefed.prop('hidden', true);
+        CP.$generateBtn.prop('disabled', true);
+        CP.$clarifyLog.empty();
+        CP.$briefingText.empty();
+        CP.$patientQuestionsCard.prop('hidden', true);
+        CP.$patientQuestionsList.empty();
+        CP.$patientQuestionsMore.prop('hidden', true);
+        CP.$clinicianActionsCard.prop('hidden', true);
+        CP.$clinicianActionsList.empty();
+        CP.$clinicianActionsMore.prop('hidden', true);
+        CP.$freshnessBadge.prop('hidden', true).text('');
+        CP.$confidenceBadge.prop('hidden', true).text('');
+        CP.$confidenceRationale.prop('hidden', true).text('');
+        CP.$clarifyInput.val('').prop('disabled', false);
+        CP.$clarifySubmit.prop('disabled', false);
+        CP.$clarifyLoadRow.prop('hidden', true);
+        CP.$charHint.text('');
+        CP._sessionStop();
+        CP._sessionText = '';
+        CP.$transcript.empty();
+        CP.$transcriptSection.prop('hidden', true);
+        CP._updateSessionBadge('loading', 'Initializing');
+    };
+
+    /* ── Session ────────────────────────────────────────────────────────── */
+    CP._createSession = function () {
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action: 'session',
+            pid:    CP.pid
+        })
+        .done(function (data) {
+            if (data && data.token) {
+                CP.token     = data.token;
+                CP.expiresAt = data.expires_at ? new Date(data.expires_at) : null;
+                CP._scheduleExpiry();
+                CP.autoGeneratePending = true;
+                CP._transitionTo('ready');
+            } else {
+                CP.errorMsg      = 'Failed to create a co-pilot session.';
+                CP.retryPhase    = 'session-loading';
+                CP._transitionTo('error');
+            }
+        })
+        .fail(function (xhr) {
+            if (xhr.status === 401 || (xhr.responseJSON && xhr.responseJSON.expired)) {
+                CP._transitionTo('expired');
+            } else {
+                CP.errorMsg   = CP._extractError(xhr, 'Failed to initialise session.');
+                CP.retryPhase = 'session-loading';
+                CP._transitionTo('error');
+            }
+        });
+    };
+
+    CP._scheduleExpiry = function () {
+        if (!CP.expiresAt) { return; }
+        var msUntilExpiry = CP.expiresAt.getTime() - Date.now() - 5000; /* 5 s grace */
+        if (msUntilExpiry > 0) {
+            CP._expireTimer = setTimeout(function () {
+                CP._transitionTo('expired');
+            }, msUntilExpiry);
+        }
+    };
+
+    CP._renewSession = function () {
+        CP._resetState();
+        CP.phase = 'idle';     /* allow open() guard to pass */
+        CP.open();
+    };
+
+    /* ── Briefing ───────────────────────────────────────────────────────── */
+    CP._startBriefing = function () {
+        if (!CP.token) {
+            CP.errorMsg   = 'No active session. Please re-open the panel.';
+            CP.retryPhase = 'session-loading';
+            CP._transitionTo('error');
+            return;
+        }
+        CP._transitionTo('briefing-loading');
+    };
+
+    CP._generateBriefing = function () {
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action:  'briefing',
+            pid:     CP.pid,
+            token:   CP.token
+        })
+        .done(function (data) {
+            if (data && typeof data.briefing === 'string') {
+                CP.briefingData = data;
+                CP._transitionTo('briefed');
+            } else {
+                CP.errorMsg   = 'Received an unexpected response.';
+                CP.retryPhase = 'briefing-loading';
+                CP._transitionTo('error');
+            }
+        })
+        .fail(function (xhr) {
+            if (xhr.status === 401 || (xhr.responseJSON && xhr.responseJSON.expired)) {
+                CP._transitionTo('expired');
+            } else if (xhr.status === 422) {
+                CP.errorMsg   = CP._extractError(xhr, 'Insufficient chart data for a safe briefing.');
+                CP.retryPhase = 'ready';
+                CP._transitionTo('error');
+            } else {
+                CP.errorMsg   = CP._extractError(xhr, 'Briefing generation failed. Please try again.');
+                CP.retryPhase = 'briefing-loading';
+                CP._transitionTo('error');
+            }
+        });
+    };
+
+    /* ── Clarify ────────────────────────────────────────────────────────── */
+    CP._sendClarify = function (question) {
+        if (CP.phase !== 'briefed') { return; }
+        CP._transitionTo('clarifying');
+
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action:   'clarify',
+            pid:      CP.pid,
+            token:    CP.token,
+            question: question
+        })
+        .done(function (data) {
+            CP._appendClarification(question, data);
+        })
+        .fail(function (xhr) {
+            var errMsg;
+            if (xhr.status === 401 || (xhr.responseJSON && xhr.responseJSON.expired)) {
+                CP._transitionTo('expired');
+                return;
+            }
+            errMsg = CP._extractError(xhr, 'Clarification failed. Please try again.');
+            CP._appendClarification(question, null, errMsg);
+        })
+        .always(function () {
+            if (CP.phase !== 'expired') {
+                CP.$clarifyInput.val('').prop('disabled', false);
+                CP.$clarifySubmit.prop('disabled', false);
+                CP.$clarifyLoadRow.prop('hidden', true);
+                CP.$charHint.text('');
+                CP.phase = 'briefed';
+            }
+        });
+    };
+
+    /* ── Rendering ──────────────────────────────────────────────────────── */
+    CP._renderBriefing = function (data) {
+        /* Trust rail */
+        var status = data.verification_status || 'supported';
+        CP.$statusBadge
+            .removeClass(function (i, cls) {
+                return (cls.match(/cp-status-badge--\S+/g) || []).join(' ');
+            })
+            .addClass('cp-status-badge--' + status)
+            .text(CP._statusLabel(status));
+
+        if (data.used_fallback) {
+            CP.$fallbackBadge.prop('hidden', false);
+        } else {
+            CP.$fallbackBadge.prop('hidden', true);
+        }
+
+        /* Briefing text */
+        CP._renderBriefingUi(CP._normalizeBriefingText(data.briefing || ''));
+        CP._renderActionLists(data);
+        CP._renderFreshness(data.generated_at_utc || '');
+        CP._renderConfidence(data.confidence_signal || null, CP.$confidenceBadge, status, !!data.used_fallback);
+    };
+
+    /* ── Action Lists (patient questions + clinician chart-update prompts) ─── */
+    /* Both lists use the same progressive-disclosure pattern: show first 3,    */
+    /* "Show N more" toggle reveals the rest. Lists hide entirely when empty —  */
+    /* nothing-to-show should not produce visual noise.                          */
+    CP._INITIAL_ACTION_VISIBLE = 3;
+
+    CP._renderActionLists = function (data) {
+        var patientQuestions = (data && Array.isArray(data.suggested_patient_questions))
+            ? data.suggested_patient_questions
+            : [];
+        var clinicianActions = (data && Array.isArray(data.clinician_actions))
+            ? data.clinician_actions
+            : [];
+
+        CP._renderActionList(
+            CP.$patientQuestionsCard,
+            CP.$patientQuestionsList,
+            CP.$patientQuestionsMore,
+            patientQuestions
+        );
+        CP._renderActionList(
+            CP.$clinicianActionsCard,
+            CP.$clinicianActionsList,
+            CP.$clinicianActionsMore,
+            clinicianActions
+        );
+    };
+
+    CP._renderActionList = function ($card, $list, $moreBtn, items) {
+        var normalizedItems;
+        $list.empty();
+
+        normalizedItems = CP._normalizeActionItems(items);
+        if (normalizedItems.length === 0) {
+            $card.prop('hidden', true);
+            $moreBtn.prop('hidden', true);
+            return;
+        }
+
+        $card.prop('hidden', false);
+
+        normalizedItems.forEach(function (text, index) {
+            var $item = $('<li>').text(String(text));
+            if (index >= CP._INITIAL_ACTION_VISIBLE) {
+                $item.addClass('cp-action-item--collapsed');
+            }
+            $list.append($item);
+        });
+
+        var hiddenCount = normalizedItems.length - CP._INITIAL_ACTION_VISIBLE;
+        if (hiddenCount > 0) {
+            $moreBtn
+                .text('Show ' + hiddenCount + ' more')
+                .data('expanded', false)
+                .data('hiddenCount', hiddenCount)
+                .attr('aria-expanded', 'false')
+                .prop('hidden', false);
+        } else {
+            $moreBtn.prop('hidden', true);
+        }
+    };
+
+    CP._toggleActionList = function (which) {
+        var $list, $moreBtn;
+        if (which === 'patient') {
+            $list    = CP.$patientQuestionsList;
+            $moreBtn = CP.$patientQuestionsMore;
+        } else {
+            $list    = CP.$clinicianActionsList;
+            $moreBtn = CP.$clinicianActionsMore;
+        }
+        var expanded    = $moreBtn.data('expanded') === true;
+        var hiddenCount = parseInt($moreBtn.data('hiddenCount'), 10) || 0;
+
+        if (expanded) {
+            $list.children().each(function (index) {
+                if (index >= CP._INITIAL_ACTION_VISIBLE) {
+                    $(this).addClass('cp-action-item--collapsed');
+                }
+            });
+            $moreBtn
+                .text('Show ' + hiddenCount + ' more')
+                .data('expanded', false)
+                .attr('aria-expanded', 'false');
+        } else {
+            $list.children().removeClass('cp-action-item--collapsed');
+            $moreBtn
+                .text('Show fewer')
+                .data('expanded', true)
+                .attr('aria-expanded', 'true');
+        }
+    };
+
+    CP._appendClarification = function (question, data, errorMsg) {
+        var $entry = $('<div class="cp-clarify-entry">');
+        $('<p class="cp-clarify-q">').text('Question').appendTo($entry);
+        $('<p class="cp-clarify-question-text">').text(question).appendTo($entry);
+
+        if (errorMsg) {
+            $('<p class="cp-clarify-answer" style="color:var(--cp-rose);">').text(errorMsg).appendTo($entry);
+        } else if (data) {
+            var $answer = $('<div class="cp-clarify-answer">').appendTo($entry);
+            CP._renderMarkdownInto($answer, data.answer || '');
+
+            /* Trust row */
+            var $trust = $('<div class="cp-clarify-trust">').appendTo($entry);
+            var status = data.verification_status || 'supported';
+            $('<span class="cp-status-badge cp-status-badge--' + status + '">')
+                .text(CP._statusLabel(status))
+                .appendTo($trust);
+            if (data.used_fallback) {
+                $('<span class="cp-fallback-badge">').text('Fallback').appendTo($trust);
+            }
+            CP._renderConfidence(data.confidence_signal || null, $trust, status, !!data.used_fallback);
+
+            /* Suggested follow-up */
+            if (data.suggested_patient_question) {
+                $('<p class="cp-suggested-follow">')
+                    .text('“Suggest asking: ' + data.suggested_patient_question + '”')
+                    .appendTo($entry);
+            }
+        }
+
+        CP.$clarifyLog.append($entry);
+        /* Scroll to the new entry */
+        CP.$clarifyLog[0].scrollIntoView({ behavior: 'smooth', block: 'end' });
+        CP.$clarifyInput.focus();
+    };
+
+    /* ── Helpers ────────────────────────────────────────────────────────── */
+    CP._updateSessionBadge = function (type, text) {
+        CP.$sessionBadge
+            .removeClass('cp-session-badge--active cp-session-badge--loading cp-session-badge--expired')
+            .addClass('cp-session-badge--' + type)
+            .text(text);
+    };
+
+    CP._statusLabel = function (status) {
+        var labels = {
+            'supported':                 '✔ Supported',
+            'supported_with_uncertainty': '⚠ Supported with uncertainty',
+            'partial':                   '○ Partial evidence',
+            'cannot_answer':             '✗ Cannot answer'
+        };
+        return labels[status] || status;
+    };
+
+    CP._confidenceClass = function (score) {
+        if (score >= 85) {
+            return 'cp-confidence-badge--high';
+        }
+        if (score >= 65) {
+            return 'cp-confidence-badge--moderate';
+        }
+        if (score >= 40) {
+            return 'cp-confidence-badge--guarded';
+        }
+        return 'cp-confidence-badge--low';
+    };
+
+    CP._fallbackConfidenceSignal = function (status, usedFallback) {
+        var base = {
+            'supported': 90,
+            'supported_with_uncertainty': 74,
+            'partial': 55,
+            'cannot_answer': 20
+        };
+        var score = base[status] || 70;
+        if (usedFallback) {
+            score = Math.max(5, score - 18);
+        }
+        return {
+            score: score,
+            label: (score >= 85 ? 'High confidence'
+                : score >= 65 ? 'Moderate confidence'
+                : score >= 40 ? 'Guarded confidence'
+                : 'Low confidence'),
+            rationale: 'Derived from verification status and validation outcomes.'
+        };
+    };
+
+    CP._renderConfidence = function (signal, $target, status, fallback) {
+        var score, label, rationale, cls, text;
+        if (!$target || !$target.length) {
+            return;
+        }
+
+        status = status || (CP.briefingData && CP.briefingData.verification_status) || 'supported';
+        fallback = (typeof fallback === 'boolean') ? fallback : !!(CP.briefingData && CP.briefingData.used_fallback);
+
+        if (!signal || typeof signal.score !== 'number') {
+            signal = CP._fallbackConfidenceSignal(status, fallback);
+        }
+
+        score = Math.max(0, Math.min(100, Math.round(signal.score)));
+        label = CP._cleanInlineText(signal.label || '');
+        rationale = CP._cleanInlineText(signal.rationale || '');
+        cls = CP._confidenceClass(score);
+        text = 'Confidence ' + score + '/100';
+        if (label) {
+            text += ' · ' + label;
+        }
+
+        if ($target.is(CP.$confidenceBadge)) {
+            CP.$confidenceBadge
+                .removeClass('cp-confidence-badge--high cp-confidence-badge--moderate cp-confidence-badge--guarded cp-confidence-badge--low')
+                .addClass(cls)
+                .attr('title', rationale)
+                .text(text)
+                .prop('hidden', false);
+            CP.$confidenceRationale
+                .text(rationale)
+                .prop('hidden', rationale.length === 0);
+            return;
+        }
+
+        $('<span>')
+            .addClass('cp-confidence-badge ' + cls)
+            .attr('title', rationale)
+            .text(text)
+            .appendTo($target);
+    };
+
+    CP._renderMarkdownInto = function ($target, text) {
+        $target.html(CP._renderMarkdown(text));
+    };
+
+    CP._normalizeActionItems = function (items) {
+        var seen = {};
+        if (!Array.isArray(items)) {
+            return [];
+        }
+
+        return items
+            .map(function (item) {
+                return CP._cleanInlineText(item);
+            })
+            .filter(function (text) {
+                var key = text.toLowerCase();
+                if (!text || seen[key]) {
+                    return false;
+                }
+                seen[key] = true;
+                return true;
+            });
+    };
+
+    CP._cleanInlineText = function (value) {
+        return String(value == null ? '' : value)
+            .replace(/\s+/g, ' ')
+            .trim();
+    };
+
+    CP._normalizeBriefingText = function (text) {
+        var normalized;
+
+        if (typeof text !== 'string') {
+            return '';
+        }
+
+        normalized = text
+            .replace(/\r\n?/g, '\n')
+            // Normalize common bullet glyphs to markdown list bullets.
+            .replace(/^\s*[•·▪◦●]\s+/gm, '- ')
+            .replace(/^\s*[–—]\s+/gm, '- ')
+            .replace(/^\s*\d+[\.\)]\s+/gm, '- ')
+            // Trim each line, keep blank-line section breaks.
+            .split('\n')
+            .map(function (line) { return $.trim(line); })
+            .join('\n')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+
+        return normalized;
+    };
+
+    CP._renderFreshness = function (generatedAtUtc) {
+        var text = CP._formatFreshness(generatedAtUtc);
+        if (!text) {
+            CP.$freshnessBadge.prop('hidden', true).text('');
+            return;
+        }
+
+        CP.$freshnessBadge.text('Last updated: ' + text).prop('hidden', false);
+    };
+
+    CP._formatFreshness = function (generatedAtUtc) {
+        var date;
+        var formatted;
+
+        if (typeof generatedAtUtc !== 'string' || $.trim(generatedAtUtc) === '') {
+            return '';
+        }
+
+        date = new Date(generatedAtUtc);
+        if (Number.isNaN(date.getTime())) {
+            return '';
+        }
+
+        try {
+            formatted = new Intl.DateTimeFormat(undefined, {
+                year: 'numeric',
+                month: 'short',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: true
+            }).format(date);
+            return formatted;
+        } catch (e) {
+            return date.toISOString();
+        }
+    };
+
+    CP._renderMarkdown = function (text) {
+        var lines;
+        var html = [];
+        var paragraph = [];
+        var inList = false;
+
+        function escapeHtml(value) {
+            return $('<div>').text(value).html();
+        }
+
+        function flushParagraph() {
+            if (paragraph.length === 0) {
+                return;
+            }
+
+            html.push('<p>' + paragraph.join('<br>') + '</p>');
+            paragraph = [];
+        }
+
+        function closeList() {
+            if (!inList) {
+                return;
+            }
+
+            html.push('</ul>');
+            inList = false;
+        }
+
+        if (typeof text !== 'string' || $.trim(text) === '') {
+            return '';
+        }
+
+        lines = text.replace(/\r\n?/g, '\n').split('\n');
+        lines.forEach(function (line) {
+            var trimmed = $.trim(line);
+            var headingMatch;
+            var bulletMatch;
+
+            if (trimmed === '') {
+                flushParagraph();
+                closeList();
+                return;
+            }
+
+            headingMatch = trimmed.match(/^###\s+(.+)$/);
+            if (headingMatch) {
+                flushParagraph();
+                closeList();
+                html.push('<h3>' + escapeHtml(headingMatch[1]) + '</h3>');
+                return;
+            }
+
+            bulletMatch = trimmed.match(/^-\s+(.+)$/);
+            if (bulletMatch) {
+                flushParagraph();
+                if (!inList) {
+                    html.push('<ul>');
+                    inList = true;
+                }
+                html.push('<li>' + escapeHtml(bulletMatch[1]) + '</li>');
+                return;
+            }
+
+            closeList();
+            paragraph.push(escapeHtml(trimmed));
+        });
+
+        flushParagraph();
+        closeList();
+
+        return html.join('');
+    };
+
+    CP._renderBriefingUi = function (text) {
+        var sections = CP._deriveBriefingSections(text);
+
+        CP.$briefingText.empty();
+        sections.forEach(function (section) {
+            var $card = $('<section class="cp-briefing-card">').appendTo(CP.$briefingText);
+            $('<h4 class="cp-briefing-card-header">').text(section.title).appendTo($card);
+            var $body = $('<div class="cp-briefing-card-body">').appendTo($card);
+
+            if (section.bullets.length > 0) {
+                var $list = $('<ul>').appendTo($body);
+                section.bullets.forEach(function (item) {
+                    $('<li>').text(item).appendTo($list);
+                });
+            }
+            if (section.paragraphs.length > 0) {
+                section.paragraphs.forEach(function (p) {
+                    $('<p>').text(p).appendTo($body);
+                });
+            }
+        });
+    };
+
+    CP._deriveBriefingSections = function (text) {
+        var normalized = String(text || '').replace(/\r\n?/g, '\n').trim();
+        var blocks;
+        var sections = [];
+        var current = null;
+
+        function pushCurrent() {
+            if (!current) {
+                return;
+            }
+            if (current.bullets.length === 0 && current.paragraphs.length === 0) {
+                return;
+            }
+            sections.push(current);
+        }
+
+        function start(title) {
+            pushCurrent();
+            current = {
+                title: title,
+                bullets: [],
+                paragraphs: []
+            };
+        }
+
+        if (!normalized) {
+            return [{
+                title: 'Clinical Summary',
+                bullets: [],
+                paragraphs: ['No briefing content was generated.']
+            }];
+        }
+
+        blocks = normalized.split(/\n{2,}/);
+        start('Clinical Summary');
+        blocks.forEach(function (block) {
+            var lines = block.split('\n').map(function (line) { return $.trim(line); }).filter(Boolean);
+            var titleMatch;
+            if (lines.length === 0) {
+                return;
+            }
+
+            titleMatch = lines[0].match(/^(?:###\s+)?([A-Za-z][A-Za-z0-9 &\/()\-]{2,}):?$/);
+            if (titleMatch && (lines.length > 1 || lines[0].indexOf(':') === lines[0].length - 1 || lines[0].indexOf('###') === 0)) {
+                start(titleMatch[1]);
+                lines = lines.slice(1);
+            }
+
+            lines.forEach(function (line) {
+                var bullet = line.match(/^[-*•·▪◦●]+\s+(.+)$/);
+                if (bullet) {
+                    current.bullets.push(bullet[1]);
+                } else {
+                    current.paragraphs.push(line);
+                }
+            });
+        });
+        pushCurrent();
+
+        return sections.length > 0 ? sections : [{
+            title: 'Clinical Summary',
+            bullets: [],
+            paragraphs: [normalized]
+        }];
+    };
+
+    CP._extractError = function (xhr, fallback) {
+        try {
+            var json = typeof xhr.responseJSON === 'object' ? xhr.responseJSON : JSON.parse(xhr.responseText);
+            return json && json.error ? json.error : fallback;
+        } catch (e) {
+            return fallback;
+        }
+    };
+
+    CP._retry = function () {
+        CP._transitionTo(CP.retryPhase || 'session-loading');
+    };
+
+    /* ── Boot ───────────────────────────────────────────────────────────── */
+    $(function () { CP.init(); });
+
+}(jQuery));
+</script>

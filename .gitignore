@@ -1,0 +1,52 @@
+# logs
+/logs
+
+# environment vars
+.env
+.env.langfuse
+.env.local
+.env.*.local
+
+# vendor and assets
+node_modules
+/vendor/*
+/public/assets/*
+/public/themes/*
+!/public/assets/modified
+/.docs/.out/*
+
+# ccda service build
+ccdaservice/node_modules
+
+# dev editor configs
+/.idea/*
+/.vscode/*
+/.vscode-oss/*
+/nbproject/*
+
+# Claude Code agent workspaces (development tooling, not product code)
+src/ClinicalCoPilot/.claude/
+.DS_Store
+.buildpath
+.project
+.settings
+
+# testing
+.phpunit.result.cache
+
+# dev tool local overrides
+phpcs.xml
+phpstan.neon
+coverage/js-unit
+
+# phpstan
+tmp-phpstan/*
+
+# easy dev worktree support
+.worktrees.json
+docker/development-easy/docker-compose.override.yml
+docker/development-easy-light/docker-compose.override.yml
+docker/development-easy-redis/docker-compose.override.yml
+.gemini/
+.claude/
+*.skill
