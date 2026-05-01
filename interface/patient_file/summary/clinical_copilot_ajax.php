@@ -336,6 +336,60 @@ try {
             }
             break;
 
+        case 'summarize_visit':
+            $sessionId = trim(is_string($_POST['session_id'] ?? null) ? $_POST['session_id'] : '');
+            $workflowSessionId = trim(is_string($_POST['workflow_session_id'] ?? null) ? $_POST['workflow_session_id'] : '');
+            $traceId = substr(hash('sha256', microtime(true) . '|' . $pid . '|' . $userId), 0, 32);
+            $fallbackProposalSet = [
+                'schema_version' => '1.0.0',
+                'trace_id' => $traceId,
+                'workflow_session_id' => preg_match('/^[a-f0-9]{32}$/', strtolower($workflowSessionId)) === 1
+                    ? strtolower($workflowSessionId)
+                    : substr(hash('sha256', $sessionId . '|' . $pid . '|' . $userId), 0, 32),
+                'patient_pid' => $pid,
+                'encounter_id' => null,
+                'user_id' => $userId,
+                'generated_at_utc' => gmdate('Y-m-d\TH:i:s\Z'),
+                'summary_text' => 'Post-visit summary unavailable; returning deterministic empty proposals.',
+                'proposals' => [],
+            ];
+            if ($sessionId === '' || $workflowSessionId === '') {
+                echo json_encode(array_merge($fallbackProposalSet, [
+                    'error' => [
+                        'code' => 'ERR_MISSING_INPUT',
+                        'message' => 'session_id and workflow_session_id are required',
+                    ],
+                ]));
+                break;
+            }
+            try {
+                $postVisitAgent = new \OpenEMR\ClinicalCoPilot\PostVisit\PostVisitSummaryAgent(
+                    evidenceAssembler: new EvidenceAssembler($clock, $logger),
+                    llmClient: new OpenRouterClient($apiKey, $logger, $llmModel, $llmBaseUrl),
+                    observability: LangfuseObservabilityFactory::createFromEnvironment($logger),
+                    logger: $logger
+                );
+                $proposalSet = $postVisitAgent->summarizeVisit(
+                    pid: $pid,
+                    userId: $userId,
+                    sessionId: $sessionId,
+                    workflowSessionId: $workflowSessionId,
+                );
+                echo json_encode($proposalSet);
+            } catch (\Throwable $e) {
+                $logger->error('ClinicalCoPilot summarize_visit failed', [
+                    'exception' => $e,
+                    'action' => $action,
+                ]);
+                echo json_encode(array_merge($fallbackProposalSet, [
+                    'error' => [
+                        'code' => 'ERR_SUMMARIZE_VISIT_FAILED',
+                        'message' => 'summarize_visit failed; fallback response returned',
+                    ],
+                ]));
+            }
+            break;
+
         default:
             copilot_error(400, 'ERR_UNKNOWN_ACTION', 'Unknown action');
     }
