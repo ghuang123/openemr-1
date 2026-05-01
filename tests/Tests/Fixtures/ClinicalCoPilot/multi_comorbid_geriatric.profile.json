@@ -1,0 +1,62 @@
+{
+  "$schema": "openemr.copilot.fixture.profile/v1",
+  "name": "multi_comorbid_geriatric",
+  "pid": 9003,
+  "purpose": "Multi-comorbid 75-year-old female used to size the token-budget allocator. Reproduces the 80th-percentile chart density seen in geriatric primary care.",
+  "demographic": {
+    "fname": "Multi",
+    "lname": "Comorbid",
+    "dob": "1951-03-15",
+    "sex": "Female",
+    "pubpid": "COPILOT-FIXTURE-9003",
+    "uuid": "00000000-0000-4000-8000-000000009003"
+  },
+  "clinical": {
+    "active_problems": [
+      {"title": "Type 2 diabetes mellitus with diabetic neuropathy", "diagnosis": "ICD10:E11.40", "begdate": "2008-04-12"},
+      {"title": "Essential hypertension",                            "diagnosis": "ICD10:I10",    "begdate": "2005-09-03"},
+      {"title": "Heart failure with preserved ejection fraction",    "diagnosis": "ICD10:I50.32", "begdate": "2018-11-20"},
+      {"title": "Atrial fibrillation, paroxysmal",                   "diagnosis": "ICD10:I48.0",  "begdate": "2019-02-14"},
+      {"title": "Chronic kidney disease, stage 3b",                  "diagnosis": "ICD10:N18.32", "begdate": "2020-08-05"},
+      {"title": "Hyperlipidemia",                                    "diagnosis": "ICD10:E78.5",  "begdate": "2010-03-22"},
+      {"title": "Bilateral knee osteoarthritis",                     "diagnosis": "ICD10:M17.0",  "begdate": "2015-06-09"},
+      {"title": "GERD",                                              "diagnosis": "ICD10:K21.9",  "begdate": "2012-01-30"},
+      {"title": "Hypothyroidism",                                    "diagnosis": "ICD10:E03.9",  "begdate": "2007-05-18"},
+      {"title": "Major depressive disorder, recurrent",              "diagnosis": "ICD10:F33.1",  "begdate": "2014-10-04"},
+      {"title": "Open-angle glaucoma, bilateral",                    "diagnosis": "ICD10:H40.11", "begdate": "2017-09-12"},
+      {"title": "Urge urinary incontinence",                         "diagnosis": "ICD10:N39.41", "begdate": "2021-04-19"}
+    ],
+    "active_medications": [
+      {"title": "Warfarin sodium 5mg tablet",                "begdate": "2019-02-20", "high_risk": true},
+      {"title": "Insulin glargine 100 units/mL",             "begdate": "2010-06-12", "high_risk": true},
+      {"title": "Oxycodone 5mg PRN",                         "begdate": "2018-08-14", "high_risk": true},
+      {"title": "Metformin 1000mg twice daily",              "begdate": "2008-04-15"},
+      {"title": "Lisinopril 20mg once daily",                "begdate": "2005-09-10"},
+      {"title": "Atorvastatin 40mg once daily",              "begdate": "2010-04-01"},
+      {"title": "Levothyroxine 75 mcg once daily",           "begdate": "2007-06-05"},
+      {"title": "Furosemide 40mg once daily",                "begdate": "2018-12-01"}
+    ],
+    "inactive_medications": [
+      {"title": "Sertraline 50mg once daily",                "begdate": "2014-10-10", "enddate": "2017-08-22"},
+      {"title": "Hydrochlorothiazide 25mg once daily",       "begdate": "2005-09-03", "enddate": "2018-11-15"}
+    ],
+    "allergies": [
+      {"title": "Penicillin",  "severity": "severe",   "reaction": "Anaphylaxis",         "begdate": "1995-04-12"},
+      {"title": "Sulfa drugs", "severity": "severe",   "reaction": "Stevens-Johnson",     "begdate": "1998-08-22"},
+      {"title": "Codeine",     "severity": "moderate", "reaction": "Severe nausea",       "begdate": "2010-03-15"},
+      {"title": "Latex",       "severity": "mild",     "reaction": "Contact dermatitis",  "begdate": "2015-06-02"}
+    ],
+    "vitals_runs_per_year": 26,
+    "labs_runs_per_year": 35,
+    "lab_panels": [
+      {"name": "Hemoglobin A1c",       "frequency": "quarterly",  "abnormal_rate": 0.6},
+      {"name": "Basic Metabolic Panel","frequency": "monthly",    "abnormal_rate": 0.2},
+      {"name": "INR",                  "frequency": "monthly",    "abnormal_rate": 0.1},
+      {"name": "Lipid Panel",          "frequency": "annual",     "abnormal_rate": 0.5},
+      {"name": "TSH",                  "frequency": "annual",     "abnormal_rate": 0.0}
+    ],
+    "immunizations_recent": 5,
+    "immunizations_historical": 8,
+    "active_reminders": 5
+  }
+}
