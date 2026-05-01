@@ -48,4 +48,15 @@ final class NullObservabilityService implements ObservabilityServiceInterface
     {
         return null;
     }
+
+    #[\Override]
+    public function emitTraceScore(
+        string $name,
+        float|int|string $value,
+        string $dataType,
+        ?string $comment = null,
+        ?string $traceId = null,
+        ?string $discriminator = null,
+    ): void {
+    }
 }

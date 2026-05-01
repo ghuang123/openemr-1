@@ -2317,8 +2317,20 @@
             proposal_id: proposalId,
             review_status: reviewStatus
         };
+        // Carry the trace_id so the backend can attach Langfuse scores to the
+        // originating post-visit summary trace (W5 edit-delta scoring).
+        if (CP.proposalSet && CP.proposalSet.trace_id) {
+            payload.trace_id = CP.proposalSet.trace_id;
+        }
         if (reviewStatus === 'edited') {
             payload.doctor_edited_fields = JSON.stringify(editedFields || {});
+            // Send the AI's original fields so backend can compute edit distance.
+            var originalProposal = (CP.proposalSet && Array.isArray(CP.proposalSet.proposals))
+                ? CP.proposalSet.proposals.find(function (p) { return p.proposal_id === proposalId; })
+                : null;
+            if (originalProposal && originalProposal.fields) {
+                payload.original_fields = JSON.stringify(originalProposal.fields);
+            }
         }
 
         var $card = CP.$reviewList.find('.cp-review-card[data-proposal-id="' + proposalId + '"]');

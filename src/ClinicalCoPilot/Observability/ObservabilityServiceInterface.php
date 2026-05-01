@@ -57,4 +57,24 @@ interface ObservabilityServiceInterface
      * Returns the current active trace ID if one exists.
      */
     public function currentTraceId(): ?string;
+
+    /**
+     * Emits a native Langfuse score linked to a trace when available.
+     *
+     * @param float|int|string $value
+     * @param ?string $discriminator When multiple scores share the same
+     *                               (traceId, name) pair (e.g. one outcome
+     *                               score per proposal in a visit), passing
+     *                               a unique discriminator (e.g. proposal_id)
+     *                               keeps each score row independent in
+     *                               Langfuse via the W1 idempotency hash.
+     */
+    public function emitTraceScore(
+        string $name,
+        float|int|string $value,
+        string $dataType,
+        ?string $comment = null,
+        ?string $traceId = null,
+        ?string $discriminator = null,
+    ): void;
 }

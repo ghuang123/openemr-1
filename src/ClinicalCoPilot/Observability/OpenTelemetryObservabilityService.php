@@ -27,6 +27,7 @@ final class OpenTelemetryObservabilityService implements ObservabilityServiceInt
     public function __construct(
         private readonly TracerInterface $tracer,
         private readonly ?TracerProviderInterface $tracerProvider = null,
+        private readonly ?LangfuseScoreEmitterInterface $scoreEmitter = null,
     ) {}
 
     public function __destruct()
@@ -118,6 +119,30 @@ final class OpenTelemetryObservabilityService implements ObservabilityServiceInt
         $context = Span::getCurrent()->getContext();
 
         return $context->isValid() ? $context->getTraceId() : null;
+    }
+
+    #[\Override]
+    public function emitTraceScore(
+        string $name,
+        float|int|string $value,
+        string $dataType,
+        ?string $comment = null,
+        ?string $traceId = null,
+        ?string $discriminator = null,
+    ): void {
+        $resolvedTraceId = $traceId ?? $this->currentTraceId();
+        if ($resolvedTraceId === null || $resolvedTraceId === '') {
+            return;
+        }
+
+        $this->scoreEmitter?->emitTraceScore(
+            $resolvedTraceId,
+            $name,
+            $value,
+            $dataType,
+            $comment,
+            $discriminator,
+        );
     }
 
     /**

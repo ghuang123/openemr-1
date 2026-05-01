@@ -454,6 +454,64 @@ try {
                 ]
             );
 
+            // W5: emit Langfuse scores capturing the doctor's review decision.
+            // This is the closed-loop signal — converts pre-visit AI proposals
+            // from "what the AI thought" into "what the doctor judged." Each
+            // proposal gets its own score row via the proposal_id discriminator
+            // so a visit with N proposals produces N independent score records.
+            try {
+                $traceId = trim(is_string($_POST['trace_id'] ?? null) ? $_POST['trace_id'] : '');
+                if ($traceId !== '' && preg_match('/^[a-f0-9]{32}$/', $traceId)) {
+                    $observability = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                    $outcomeValue = match ($reviewStatus) {
+                        'accepted' => 1.0,
+                        'edited'   => 0.5,
+                        'rejected' => 0.0,
+                        default    => 0.0,
+                    };
+                    $observability->emitTraceScore(
+                        name: 'copilot_proposal_outcome',
+                        value: $outcomeValue,
+                        dataType: 'NUMERIC',
+                        comment: sprintf('proposal=%s | %s | user=%d', $proposalId, $reviewStatus, $userId),
+                        traceId: $traceId,
+                        discriminator: $proposalId,
+                    );
+
+                    // Edit-delta: count of changed fields (cheap proxy for impact).
+                    // A future refinement could compute Levenshtein per string field
+                    // and emit copilot_proposal_edit_distance as NUMERIC.
+                    if ($reviewStatus === 'edited' && $doctorEditedFieldsJson !== null) {
+                        $originalRaw = $_POST['original_fields'] ?? null;
+                        $original = is_string($originalRaw) ? json_decode($originalRaw, true) : null;
+                        $edited = json_decode($doctorEditedFieldsJson, true);
+                        if (is_array($original) && is_array($edited)) {
+                            $changed = 0;
+                            foreach ($edited as $key => $val) {
+                                if (!array_key_exists($key, $original) || $original[$key] !== $val) {
+                                    $changed++;
+                                }
+                            }
+                            $observability->emitTraceScore(
+                                name: 'copilot_proposal_edit_distance',
+                                value: $changed,
+                                dataType: 'NUMERIC',
+                                comment: sprintf('proposal=%s | %d fields edited', $proposalId, $changed),
+                                traceId: $traceId,
+                                discriminator: $proposalId,
+                            );
+                        }
+                    }
+                }
+            } catch (\Throwable $e) {
+                // Score emission failure must not break the review write —
+                // the review is already persisted to copilot_proposal_review.
+                $logger->warning('ClinicalCoPilot proposal_review score emission failed', [
+                    'error' => $e->getMessage(),
+                    'proposal_id' => $proposalId,
+                ]);
+            }
+
             echo json_encode([
                 'ok' => true,
                 'proposal_id' => $proposalId,
