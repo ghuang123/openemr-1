@@ -55,6 +55,13 @@ final class TelemetryAllowlistTest extends TestCase
             'openemr.copilot.workflow_session_id' => ['openemr.copilot.workflow_session_id'],
             'openemr.copilot.cache_hit'         => ['openemr.copilot.cache_hit'],
             'openemr.copilot.evidence_source'   => ['openemr.copilot.evidence_source'],
+            // Track 3 (SMART-on-FHIR outbound client) span attributes flow
+            // through the same openemr.copilot.* prefix allowlist.
+            'openemr.copilot.smart.token_state'   => ['openemr.copilot.smart.token_state'],
+            'openemr.copilot.smart.refresh_event' => ['openemr.copilot.smart.refresh_event'],
+            'openemr.copilot.smart.fhir_iss'      => ['openemr.copilot.smart.fhir_iss'],
+            'openemr.copilot.smart.resource_type' => ['openemr.copilot.smart.resource_type'],
+            'openemr.copilot.smart.error_class'   => ['openemr.copilot.smart.error_class'],
             'gen_ai.system'                     => ['gen_ai.system'],
             'gen_ai.usage.input_tokens'         => ['gen_ai.usage.input_tokens'],
             'gen_ai.request.model'              => ['gen_ai.request.model'],

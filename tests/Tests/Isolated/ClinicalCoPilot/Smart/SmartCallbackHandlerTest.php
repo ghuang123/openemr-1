@@ -1,0 +1,240 @@
+<?php
+
+/**
+ * Isolated tests for SmartCallbackHandler — state validation, code exchange,
+ * token persistence. HTTP is mocked via GuzzleHttp\Handler\MockHandler.
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    Grace Huang <gracexiyuan@gmail.com>
+ * @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+declare(strict_types=1);
+
+namespace OpenEMR\Tests\Isolated\ClinicalCoPilot\Smart;
+
+use GuzzleHttp\Client;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Psr7\Response;
+use OpenEMR\ClinicalCoPilot\Smart\Exception\SmartLaunchFailedException;
+use OpenEMR\ClinicalCoPilot\Smart\SmartCallbackHandler;
+use OpenEMR\ClinicalCoPilot\Smart\SmartClientConfig;
+use PHPUnit\Framework\TestCase;
+use Psr\Clock\ClockInterface;
+
+final class SmartCallbackHandlerTest extends TestCase
+{
+    private const ISS = 'https://launch.smarthealthit.org/v/r4/fhir';
+
+    private function buildConfig(): SmartClientConfig
+    {
+        $slug = SmartClientConfig::issToSlug(self::ISS);
+        return SmartClientConfig::fromEnv(static function (string $name) use ($slug): string|false {
+            return match ($name) {
+                SmartClientConfig::ENV_ENABLED => '1',
+                SmartClientConfig::ENV_REDIRECT_URI => 'https://oe.example.com/cb',
+                SmartClientConfig::ENV_ALLOWED_ISS => self::ISS,
+                SmartClientConfig::ENV_PREFIX_CLIENT_ID . $slug => 'client-abc',
+                SmartClientConfig::ENV_PREFIX_CLIENT_SECRET . $slug => 'secret-xyz',
+                default => false,
+            };
+        });
+    }
+
+    private function buildDiscovery(): InMemorySmartDiscoveryCache
+    {
+        return new InMemorySmartDiscoveryCache(static fn(string $iss): array => [
+            'authorization_endpoint' => 'https://launch.smarthealthit.org/oauth2/authorize',
+            'token_endpoint'         => 'https://launch.smarthealthit.org/oauth2/token',
+        ]);
+    }
+
+    private function fixedClock(): ClockInterface
+    {
+        return new class implements ClockInterface {
+            public function now(): \DateTimeImmutable
+            {
+                return new \DateTimeImmutable('2026-05-01 12:00:00', new \DateTimeZone('UTC'));
+            }
+        };
+    }
+
+    /**
+     * @return array{handler: MockHandler, client: Client}
+     */
+    private function mockHttp(Response ...$responses): array
+    {
+        $handler = new MockHandler($responses);
+        $stack = HandlerStack::create($handler);
+        $client = new Client(['handler' => $stack]);
+        return ['handler' => $handler, 'client' => $client];
+    }
+
+    private function primeSession(): InMemorySmartLaunchSession
+    {
+        $session = new InMemorySmartLaunchSession(userId: 7);
+        $session->setLaunchContext([
+            'iss'           => self::ISS,
+            'launch'        => 'launch-tok',
+            'state'         => 'state-xyz',
+            'code_verifier' => 'verifier-abc',
+            'created_at'    => time(),
+        ]);
+        return $session;
+    }
+
+    public function testSuccessfulCodeExchangePersistsToken(): void
+    {
+        $http = $this->mockHttp(new Response(200, [], json_encode([
+            'access_token'  => 'access-1',
+            'refresh_token' => 'refresh-1',
+            'id_token'      => 'id-1',
+            'expires_in'    => 3600,
+            'scope'         => 'launch openid patient/Patient.read',
+            'patient'       => 'pat-123',
+        ], JSON_THROW_ON_ERROR)));
+
+        $session = $this->primeSession();
+        $store = new InMemorySmartTokenStore(new InMemoryCrypto());
+
+        $handler = new SmartCallbackHandler(
+            config: $this->buildConfig(),
+            discovery: $this->buildDiscovery(),
+            session: $session,
+            tokenStore: $store,
+            httpClient: $http['client'],
+            clock: $this->fixedClock(),
+        );
+
+        $token = $handler->handle('the-code', 'state-xyz');
+
+        $this->assertSame('access-1', $token->accessToken);
+        $this->assertSame('refresh-1', $token->refreshToken);
+        $this->assertSame('pat-123', $token->patientFhirId);
+        $this->assertSame(7, $token->userId);
+        $this->assertSame(self::ISS, $token->fhirIss);
+        $this->assertContains('patient/Patient.read', $token->scopes);
+
+        $persisted = $store->load(7, self::ISS);
+        $this->assertNotNull($persisted);
+        $this->assertSame('access-1', $persisted->accessToken);
+
+        // Launch context cleared after successful handoff.
+        $this->assertNull($session->getLaunchContext());
+    }
+
+    public function testStateMismatchThrowsAndClearsSession(): void
+    {
+        $http = $this->mockHttp(); // No request expected.
+        $session = $this->primeSession();
+        $store = new InMemorySmartTokenStore(new InMemoryCrypto());
+
+        $handler = new SmartCallbackHandler(
+            config: $this->buildConfig(),
+            discovery: $this->buildDiscovery(),
+            session: $session,
+            tokenStore: $store,
+            httpClient: $http['client'],
+            clock: $this->fixedClock(),
+        );
+
+        try {
+            $handler->handle('the-code', 'WRONG-state');
+            $this->fail('Expected SmartLaunchFailedException');
+        } catch (SmartLaunchFailedException) {
+            // Expected.
+        }
+
+        $this->assertNull($session->getLaunchContext(), 'session must be cleared on state mismatch');
+    }
+
+    public function testMissingLaunchContextThrows(): void
+    {
+        $http = $this->mockHttp();
+        $session = new InMemorySmartLaunchSession(); // No launch context primed.
+        $store = new InMemorySmartTokenStore(new InMemoryCrypto());
+
+        $handler = new SmartCallbackHandler(
+            config: $this->buildConfig(),
+            discovery: $this->buildDiscovery(),
+            session: $session,
+            tokenStore: $store,
+            httpClient: $http['client'],
+            clock: $this->fixedClock(),
+        );
+
+        $this->expectException(SmartLaunchFailedException::class);
+        $handler->handle('the-code', 'state-xyz');
+    }
+
+    public function testTokenEndpointNonJsonThrows(): void
+    {
+        $http = $this->mockHttp(new Response(200, [], '<html>oops</html>'));
+        $session = $this->primeSession();
+        $store = new InMemorySmartTokenStore(new InMemoryCrypto());
+
+        $handler = new SmartCallbackHandler(
+            config: $this->buildConfig(),
+            discovery: $this->buildDiscovery(),
+            session: $session,
+            tokenStore: $store,
+            httpClient: $http['client'],
+            clock: $this->fixedClock(),
+        );
+
+        $this->expectException(SmartLaunchFailedException::class);
+        $handler->handle('the-code', 'state-xyz');
+    }
+
+    public function testMissingAccessTokenThrows(): void
+    {
+        $http = $this->mockHttp(new Response(200, [], json_encode([
+            'expires_in' => 3600,
+            // 'access_token' missing
+        ], JSON_THROW_ON_ERROR)));
+
+        $session = $this->primeSession();
+        $store = new InMemorySmartTokenStore(new InMemoryCrypto());
+
+        $handler = new SmartCallbackHandler(
+            config: $this->buildConfig(),
+            discovery: $this->buildDiscovery(),
+            session: $session,
+            tokenStore: $store,
+            httpClient: $http['client'],
+            clock: $this->fixedClock(),
+        );
+
+        $this->expectException(SmartLaunchFailedException::class);
+        $handler->handle('the-code', 'state-xyz');
+    }
+
+    public function testNoUserLoggedInThrows(): void
+    {
+        $http = $this->mockHttp();
+        $session = new InMemorySmartLaunchSession(userId: null);
+        $session->setLaunchContext([
+            'iss' => self::ISS,
+            'launch' => null,
+            'state' => 'state-xyz',
+            'code_verifier' => 'verifier',
+            'created_at' => time(),
+        ]);
+        $store = new InMemorySmartTokenStore(new InMemoryCrypto());
+
+        $handler = new SmartCallbackHandler(
+            config: $this->buildConfig(),
+            discovery: $this->buildDiscovery(),
+            session: $session,
+            tokenStore: $store,
+            httpClient: $http['client'],
+            clock: $this->fixedClock(),
+        );
+
+        $this->expectException(SmartLaunchFailedException::class);
+        $handler->handle('the-code', 'state-xyz');
+    }
+}
