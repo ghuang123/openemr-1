@@ -1,0 +1,156 @@
+<?php
+
+/**
+ * BriefingCache — database-backed cache for LLM-generated briefings.
+ *
+ * Keyed by (pid, evidence_hash, prompt_version). A cache hit returns the
+ * stored BriefingResponse payload without calling the LLM again. Stale
+ * entries are pruned lazily on each write.
+ *
+ * The evidence hash is computed from clinically stable fields; it changes
+ * whenever medications, allergies, problems, vitals, reminders, or encounters
+ * change, ensuring cache invalidation without polling.
+ *
+ * TTL defaults:
+ *  - Normal briefing: 60 minutes
+ *  - Thin-evidence / CannotAnswer result: 15 minutes (short because chart
+ *    can be updated quickly before the appointment)
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    Grace Huang <gracexiyuan@gmail.com>
+ * @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+declare(strict_types=1);
+
+namespace OpenEMR\ClinicalCoPilot\Cache;
+
+use OpenEMR\Common\Database\QueryUtils;
+use Psr\Log\LoggerInterface;
+
+final class BriefingCache
+{
+    private const TABLE = 'copilot_briefing_cache';
+    private const DEFAULT_TTL_SECONDS = 3600;
+    private const THIN_EVIDENCE_TTL_SECONDS = 900;
+
+    private static bool $tableReady = false;
+
+    public function __construct(
+        private readonly LoggerInterface $logger,
+    ) {}
+
+    /**
+     * Returns the cached briefing payload, or null on cache miss / error.
+     *
+     * @return array<string, mixed>|null Deserialized BriefingResponse::toArray() payload.
+     */
+    public function get(int $pid, string $evidenceHash, string $promptVersion): ?array
+    {
+        if (!$this->ensureTable()) {
+            return null;
+        }
+
+        try {
+            $rows = QueryUtils::fetchRecords(
+                'SELECT briefing_json FROM ' . self::TABLE
+                . ' WHERE pid = ? AND evidence_hash = ? AND prompt_version = ?'
+                . ' AND expires_at > UTC_TIMESTAMP()',
+                [$pid, $evidenceHash, $promptVersion],
+                noLog: true,
+            );
+        } catch (\Throwable $e) {
+            $this->logger->warning('ClinicalCoPilot: cache read failed', ['exception' => $e]);
+            return null;
+        }
+
+        if (count($rows) === 0) {
+            return null;
+        }
+
+        $json = $rows[0]['briefing_json'] ?? '';
+        if (!is_string($json) || $json === '') {
+            return null;
+        }
+
+        /** @var array<string, mixed>|null $payload */
+        $payload = json_decode($json, true);
+        return is_array($payload) ? $payload : null;
+    }
+
+    /**
+     * Stores a briefing payload for the given key.
+     *
+     * @param array<string, mixed> $payload BriefingResponse::toArray() result.
+     */
+    public function put(
+        int $pid,
+        string $evidenceHash,
+        string $promptVersion,
+        array $payload,
+        bool $isThinEvidence = false,
+    ): void {
+        if (!$this->ensureTable()) {
+            return;
+        }
+
+        $json = json_encode($payload);
+        if ($json === false) {
+            return;
+        }
+
+        $ttl = $isThinEvidence ? self::THIN_EVIDENCE_TTL_SECONDS : self::DEFAULT_TTL_SECONDS;
+
+        try {
+            QueryUtils::sqlStatementThrowException(
+                'INSERT INTO ' . self::TABLE
+                . ' (pid, evidence_hash, prompt_version, briefing_json, expires_at)'
+                . ' VALUES (?, ?, ?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? SECOND))'
+                . ' ON DUPLICATE KEY UPDATE'
+                . '   briefing_json = VALUES(briefing_json),'
+                . '   expires_at    = VALUES(expires_at)',
+                [$pid, $evidenceHash, $promptVersion, $json, $ttl],
+            );
+            // Prune expired rows lazily (low-cost: one delete on write).
+            QueryUtils::sqlStatementThrowException(
+                'DELETE FROM ' . self::TABLE . ' WHERE expires_at <= UTC_TIMESTAMP()',
+                [],
+            );
+        } catch (\Throwable $e) {
+            $this->logger->warning('ClinicalCoPilot: cache write failed', ['exception' => $e]);
+        }
+    }
+
+    /**
+     * Creates the cache table if it does not yet exist.
+     * Returns false (and disables cache) if table creation fails.
+     */
+    private function ensureTable(): bool
+    {
+        if (self::$tableReady) {
+            return true;
+        }
+
+        try {
+            QueryUtils::sqlStatementThrowException(
+                'CREATE TABLE IF NOT EXISTS ' . self::TABLE . ' ('
+                . '  pid            BIGINT       NOT NULL,'
+                . '  evidence_hash  VARCHAR(64)  NOT NULL,'
+                . '  prompt_version VARCHAR(20)  NOT NULL,'
+                . '  briefing_json  MEDIUMTEXT   NOT NULL,'
+                . '  expires_at     DATETIME     NOT NULL,'
+                . '  PRIMARY KEY (pid, evidence_hash, prompt_version),'
+                . '  INDEX idx_expires (expires_at)'
+                . ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4',
+                [],
+            );
+            self::$tableReady = true;
+            return true;
+        } catch (\Throwable $e) {
+            $this->logger->warning('ClinicalCoPilot: cache table init failed', ['exception' => $e]);
+            return false;
+        }
+    }
+}

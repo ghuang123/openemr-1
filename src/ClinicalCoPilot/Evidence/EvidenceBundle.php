@@ -1,0 +1,153 @@
+<?php
+
+/**
+ * EvidenceBundle — minimal structured evidence keyed to one pid.
+ *
+ * This is a read-only value object. The evidence assembler populates it;
+ * the verification layer annotates it; the LLM synthesis layer consumes it.
+ * It must never leave the OpenEMR trust boundary with direct patient identifiers.
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    AgentForge Clinical Co-Pilot
+ * @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+declare(strict_types=1);
+
+namespace OpenEMR\ClinicalCoPilot\Evidence;
+
+/**
+ * @phpstan-type MedicationRecord array{
+ *     id: int,
+ *     title: string,
+ *     begdate: string|null,
+ *     enddate: string|null,
+ *     dosage: string|null,
+ *     route: string|null,
+ *     size: string|null,
+ *     interval: string|null,
+ *     drug_id: int|null,
+ *     active: int|null
+ * }
+ *
+ * @phpstan-type AllergyRecord array{
+ *     id: int,
+ *     title: string,
+ *     begdate: string|null,
+ *     enddate: string|null,
+ *     reaction: string|null,
+ *     reaction_title: string|null,
+ *     severity: string|null,
+ *     verification_status: string|null
+ * }
+ *
+ * @phpstan-type EncounterRecord array{
+ *     id: int,
+ *     date: string|null,
+ *     reason: string|null,
+ *     facility: string|null,
+ *     provider_id: int|null
+ * }
+ *
+ * @phpstan-type NoteRecord array{
+ *     id: int,
+ *     date: string|null,
+ *     body: string,
+ *     encounter_id: int|null
+ * }
+ *
+ * @phpstan-type ProblemRecord array{
+ *     id: int,
+ *     title: string,
+ *     begdate: string|null,
+ *     enddate: string|null,
+ *     diagnosis: string|null,
+ *     activity: int|null
+ * }
+ *
+ * @phpstan-type VitalsRecord array{
+ *     date: string|null,
+ *     bps: int|null,
+ *     bpd: int|null,
+ *     weight: float|null,
+ *     BMI: float|null,
+ *     pulse: int|null,
+ *     temperature: float|null
+ * }
+ *
+ * @phpstan-type ReminderRecord array{
+ *     category: string,
+ *     item: string,
+ *     due_status: string
+ * }
+ *
+ * @phpstan-type LabRecord array{
+ *     name: string,
+ *     value: string,
+ *     units: string,
+ *     range: string|null,
+ *     abnormal: string|null,
+ *     date: string|null
+ * }
+ */
+final readonly class EvidenceBundle
+{
+    /**
+     * @param int                    $pid        Patient ID (stays inside the trust boundary).
+     * @param list<MedicationRecord> $medications
+     * @param list<AllergyRecord>    $allergies
+     * @param list<EncounterRecord>  $encounters  Most recent visible encounters (newest first).
+     * @param list<NoteRecord>       $notes       Notes associated with the encounters above.
+     * @param list<ProblemRecord>    $problems    Active medical problem list (diagnoses).
+     * @param VitalsRecord|null      $vitals      Most recent vitals record, or null if none recorded.
+     * @param list<ReminderRecord>   $reminders   Active/past-due clinical reminders from the rules engine.
+     * @param list<LabRecord>        $labs        Recent lab results (newest first, max 10).
+     * @param \DateTimeImmutable     $assembledAt UTC timestamp of assembly.
+     */
+    public function __construct(
+        public int $pid,
+        public array $medications,
+        public array $allergies,
+        public array $encounters,
+        public array $notes,
+        public array $problems,
+        public ?array $vitals,
+        public array $reminders,
+        public array $labs,
+        public \DateTimeImmutable $assembledAt,
+    ) {}
+
+    /**
+     * SHA-256 of clinically relevant fields. Changes when any medication,
+     * allergy, problem, vitals, reminder, encounter, or note changes —
+     * triggering cache invalidation automatically.
+     *
+     * Notes are included as (id, date) keys so that a nurse adding a note
+     * mid-visit invalidates the cache, preventing the doctor from reading a
+     * stale briefing that pre-dates the update.
+     */
+    public function evidenceHash(): string
+    {
+        $encounterKeys = array_map(
+            static fn(array $enc): array => ['id' => $enc['id'], 'date' => $enc['date']],
+            $this->encounters,
+        );
+        $noteKeys = array_map(
+            static fn(array $note): array => ['id' => $note['id'], 'date' => $note['date']],
+            $this->notes,
+        );
+        return hash('sha256', (string) json_encode([
+            'pid'         => $this->pid,
+            'medications' => $this->medications,
+            'allergies'   => $this->allergies,
+            'encounters'  => $encounterKeys,
+            'notes'       => $noteKeys,
+            'problems'    => $this->problems,
+            'vitals'      => $this->vitals,
+            'reminders'   => $this->reminders,
+            'labs'        => $this->labs,
+        ]));
+    }
+}
