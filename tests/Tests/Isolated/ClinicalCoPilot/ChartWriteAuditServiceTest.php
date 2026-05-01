@@ -30,7 +30,8 @@ use OpenEMR\ClinicalCoPilot\Audit\ApprovedChartWrite;
 use OpenEMR\ClinicalCoPilot\Audit\ChartWriteAuditService;
 use OpenEMR\ClinicalCoPilot\Audit\ChartWriteResult;
 use OpenEMR\ClinicalCoPilot\Audit\NullChartWriteAuditService;
-use OpenEMR\Common\Crypto\CryptoGen;
+use OpenEMR\Common\Crypto\CryptoInterface;
+use OpenEMR\Common\Crypto\KeySource;
 use PHPUnit\Framework\TestCase;
 
 final class ChartWriteAuditServiceTest extends TestCase
@@ -60,7 +61,7 @@ final class ChartWriteAuditServiceTest extends TestCase
 
     private function makeFakeService(): FakeChartWriteAuditService
     {
-        return new FakeChartWriteAuditService(new CryptoGen('test-passphrase'));
+        return new FakeChartWriteAuditService(new FakeCryptoGen());
     }
 
     // -----------------------------------------------------------------------
@@ -264,5 +265,58 @@ final class FakeChartWriteAuditService extends ChartWriteAuditService
         }
         $this->encryptCallCount++;
         return parent::encryptValue($value);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Test double: FakeCryptoGen
+// Implements CryptoInterface using simple AES-256-CBC with a fixed test key
+// so that no database or filesystem access is required during isolated tests.
+// ---------------------------------------------------------------------------
+
+final class FakeCryptoGen implements CryptoInterface
+{
+    private const CIPHER = 'aes-256-cbc';
+    private const KEY    = '0123456789abcdef0123456789abcdef'; // 32-byte fixed test key
+
+    public function encryptStandard(?string $value, KeySource $keySource = KeySource::Drive): string
+    {
+        if ($value === null || $value === '') {
+            return '';
+        }
+        $iv         = random_bytes(16);
+        $ciphertext = openssl_encrypt($value, self::CIPHER, self::KEY, OPENSSL_RAW_DATA, $iv);
+        return base64_encode($iv . $ciphertext);
+    }
+
+    public function decryptStandard(?string $value, KeySource $keySource = KeySource::Drive, ?int $minimumVersion = null): false|string
+    {
+        if ($value === null || $value === '') {
+            return false;
+        }
+        $raw = base64_decode($value, strict: true);
+        if ($raw === false || strlen($raw) <= 16) {
+            return false;
+        }
+        $iv         = substr($raw, 0, 16);
+        $ciphertext = substr($raw, 16);
+        $plaintext  = openssl_decrypt($ciphertext, self::CIPHER, self::KEY, OPENSSL_RAW_DATA, $iv);
+        return $plaintext === false ? false : $plaintext;
+    }
+
+    public function cryptCheckStandard(?string $value): bool
+    {
+        return $this->decryptStandard($value) !== false;
+    }
+
+    public function encryptForDatabase(?string $value): string
+    {
+        return $this->encryptStandard($value);
+    }
+
+    public function decryptFromDatabase(?string $value, ?int $minimumVersion = null): string
+    {
+        $result = $this->decryptStandard($value);
+        return $result === false ? (string) $value : $result;
     }
 }
