@@ -35,7 +35,6 @@ use OpenEMR\Common\Csrf\CsrfInvalidException;
 use OpenEMR\Common\Csrf\CsrfUtils;
 use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\ClinicalCoPilot\Cache\BriefingCache;
-use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException;
@@ -388,8 +387,11 @@ try {
                 break;
             }
             try {
+                // Track 1 Phase 2.4: post-visit path now uses the same
+                // factory the briefing/clarify path uses. Both share the
+                // single COPILOT_EVIDENCE_SOURCE flag.
                 $postVisitAgent = new \OpenEMR\ClinicalCoPilot\PostVisit\PostVisitSummaryAgent(
-                    evidenceAssembler: new EvidenceAssembler($clock, $logger),
+                    evidenceAssembler: $evidenceSourceFactory->forPatient($pid),
                     llmClient: new OpenRouterClient($apiKey, $logger, $llmModel, $llmBaseUrl),
                     observability: LangfuseObservabilityFactory::createFromEnvironment($logger),
                     logger: $logger

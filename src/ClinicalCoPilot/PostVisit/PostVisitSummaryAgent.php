@@ -14,7 +14,7 @@ declare(strict_types=1);
 
 namespace OpenEMR\ClinicalCoPilot\PostVisit;
 
-use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceInterface;
 use OpenEMR\ClinicalCoPilot\Llm\FakeLlmClient;
 use OpenEMR\ClinicalCoPilot\Llm\LlmResponse;
 use OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient;
@@ -27,8 +27,30 @@ use Psr\Log\LoggerInterface;
 // protected hooks (callLlm, fetchTranscript, fetchChartContext) for testing.
 class PostVisitSummaryAgent
 {
+    /**
+     * Resolves the closed-set evidence-source tag value for span attribution.
+     * Mirrors EvidenceSourceFactory's logic so the post-visit span emits the
+     * same `{sql, fhir}` enum the briefing/clarify spans use, even though this
+     * agent does not hold a factory instance.
+     *
+     * @return 'sql'|'fhir'
+     */
+    private static function resolveEvidenceSourceFlag(): string
+    {
+        $env = getenv('COPILOT_EVIDENCE_SOURCE');
+        if ($env === 'fhir') {
+            return 'fhir';
+        }
+        return 'sql';
+    }
+
     public function __construct(
-        private readonly EvidenceAssembler $evidenceAssembler,
+        // Parameter name retained as $evidenceAssembler for named-arg
+        // compatibility — every existing caller uses `evidenceAssembler:`.
+        // Type widened from EvidenceAssembler to EvidenceSourceInterface in
+        // Track 1 Phase 2.4. Renaming would break call sites; type widening
+        // is non-breaking.
+        private readonly EvidenceSourceInterface $evidenceAssembler,
         private readonly OpenRouterClient|FakeLlmClient $llmClient,
         private readonly ObservabilityServiceInterface $observability,
         private readonly LoggerInterface $logger,
@@ -138,6 +160,11 @@ class PostVisitSummaryAgent
                         'openemr.copilot.request_type' => 'post_visit_summary',
                         'openemr.copilot.proposal_count' => $proposalCount,
                         'openemr.copilot.proposal_categories' => implode(',', $categories),
+                        // PHI-clean closed-set tag from the Track 1 read flag.
+                        // Mirrors EvidenceSourceFactory's resolution so the
+                        // post-visit span ties back to the same {sql, fhir}
+                        // enum the briefing/clarify spans use.
+                        'openemr.copilot.evidence_source' => self::resolveEvidenceSourceFlag(),
                         'gen_ai.request.model' => $llmResponse->modelId,
                         'gen_ai.response.model' => $llmResponse->modelId,
                         'gen_ai.usage.input_tokens' => $llmResponse->inputTokens,

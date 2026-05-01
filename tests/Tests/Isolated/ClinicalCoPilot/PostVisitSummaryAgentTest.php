@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace OpenEMR\Tests\Isolated\ClinicalCoPilot;
 
-use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceInterface;
 use OpenEMR\ClinicalCoPilot\Llm\FakeLlmClient;
@@ -164,11 +163,6 @@ final class TestablePostVisitSummaryAgent extends PostVisitSummaryAgent
         private readonly string $chartContext,
         private readonly ?int $encounterId,
     ) {
-        // Until Phase 2.4 widens PostVisitSummaryAgent's own ctor to accept
-        // EvidenceSourceInterface, narrow back to the concrete legacy type.
-        // The factory under default flag returns EvidenceAssembler, so the
-        // narrow is total at runtime in this test.
-        \assert($evidenceAssembler instanceof EvidenceAssembler);
         parent::__construct($evidenceAssembler, $llmClient, $observability, $logger);
     }
 
