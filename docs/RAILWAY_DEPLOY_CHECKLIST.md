@@ -20,6 +20,28 @@ Run from `docker/development-easy/` against the local Docker stack:
 
 ---
 
+## Database migrations
+
+Run these SQL files **in order** before deploying. The feature branch introduces 3 new tables (plus the existing `copilot_briefing_cache`).
+
+| Order | File | Creates |
+|---|---|---|
+| 1 | `sql/copilot_session.sql` | `copilot_session` + `copilot_transcript_event` |
+| 2 | `sql/copilot_proposal_review.sql` | `copilot_proposal_review` |
+| 3 | `sql/copilot_chart_audit.sql` | `copilot_chart_audit` |
+
+**Order matters:** `copilot_proposal_review` and `copilot_chart_audit` have foreign-key-style references that assume `copilot_session` exists first.
+
+Verification command — should show **4 rows** (3 new + existing `copilot_briefing_cache`):
+
+```bash
+mariadb -uroot -proot openemr -e "SHOW TABLES LIKE 'copilot_%';"
+```
+
+For the full step-by-step deploy recipe (including pre-migration backup and rollback SQL), see `docs/RAILWAY_DEPLOY_TONIGHT.md`.
+
+---
+
 ## Required env vars (Railway dashboard)
 
 These must already be set; the deploy assumes them.
@@ -33,12 +55,8 @@ These must already be set; the deploy assumes them.
 | `COPILOT_LANGFUSE_ENABLED` | `1` if tracing enabled | Tracing toggle | Demo posture: `1` with Langfuse Cloud (synthetic data only). Production-PHI posture: `1` with Cloud HIPAA tier under BAA |
 | `LANGFUSE_HOST` | When `COPILOT_LANGFUSE_ENABLED=1` | Langfuse endpoint | Three options: `https://cloud.langfuse.com` (EU regular), `https://us.cloud.langfuse.com` (US regular), `https://hipaa.cloud.langfuse.com` (HIPAA tier — requires BAA), or `http://langfuse-web:3000` (self-host on same Docker network) |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_OTEL_ENDPOINT` | When `COPILOT_LANGFUSE_ENABLED=1` | Langfuse credentials + OTel ingestion endpoint | Generate keys per project in the Langfuse UI. `LANGFUSE_OTEL_ENDPOINT` is `${LANGFUSE_HOST}/api/public/otel/v1/traces` |
-
-**This change does NOT introduce new env var requirements.** Verified via:
-```
-grep -rn "getenv\|\\\$_ENV" src/ClinicalCoPilot/{Service,Verification,Validation,Dto}/
-```
-returns no new vars.
+| `COPILOT_SESSION_TTL_SECONDS` | Optional | Session token lifetime in seconds | Default `900` (15 min), valid range 60–7200. Bumped from 300 in commit `dc0a2ee4a` to cover typical primary-care visit duration. |
+| `COPILOT_AUDIT_PASSPHRASE` | Optional for staging/synthetic data; **required for any real-data deployment** | Seeds AES-256 encryption key for `copilot_chart_audit` | Falls back to a dev key when absent — **never use the dev fallback with real patient data**. |
 
 ---
 
@@ -87,7 +105,7 @@ Run **immediately** after deploy completes; do not move on until all green.
 | 9 | **Clinician actions card** | After briefing | Card visible if validator flagged anything; hidden if not |
 | 10 | **Show more toggle** | If either card has > 3 items | "Show N more" button reveals; "Show fewer" collapses |
 | 11 | Clarify | Type a question, submit | Answer appears in clarify log |
-| 12 | Token expiry | Wait > 5 min, attempt clarify | "Session expired" — re-open Co-Pilot |
+| 12 | Token expiry | Wait > 15 min (default TTL), attempt clarify | "Session expired" — re-open Co-Pilot |
 
 If any step fails, **roll back immediately**: Railway deployment history → restore previous successful deploy.
 
@@ -111,7 +129,7 @@ traffic back.
 |---|---|---|
 | Cached briefings from before this deploy may not have `clinician_actions` field | UI defaults to empty list; cards stay hidden — no error | The JS guards with `Array.isArray(...)` |
 | OpenRouter rate limits primary model | Auto-fallback to Haiku triggers; trace records actual model used | None needed; this is by design |
-| Langfuse not connected (current Railway state) | No traces emitted; `NullObservabilityService` no-ops | Expected — research-only posture |
+| Langfuse exporter temporarily unavailable | Traces/scores may be delayed or missing for affected requests | Check Railway logs for `ClinicalCoPilot` observability warnings, then re-run a briefing/clarify smoke |
 | First request after cold deploy is slow | Initial briefing latency higher than steady-state | Acceptable; subsequent requests are within latency targets |
 | Database state drift between Railway and local | Persona data may differ | Re-run seed if needed (see `docker/copilot-start.sh`) |
 
