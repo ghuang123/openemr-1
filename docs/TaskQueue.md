@@ -12,6 +12,18 @@
 - `docs/LANGFUSE_GUIDE.md` — what we currently track, why, sessions integration
 - `docs/COPILOT_OBSERVABILITY_EXECUTION_PLAN.md` — original phased plan
 - `docs/COPILOT_HELPFULNESS_EVAL_RESULTS.md` — golden cohort baseline
+- `docs/COPILOT_PROPOSAL_SCHEMA.md` — canonical schema for the post-visit agent flow
+- `docs/superpowers/specs/2026-05-01-tomorrow-planning-input.md` — **research stash for next planning session** (LLM-judge eval, schema drift, latency, audit-log hardening, alerting design)
+
+## Deferred to next planning session (acknowledged, not lost)
+
+These are intentionally **not done tonight**. Each has a research-backed plan in the planning-input doc above.
+
+- [ ] **Production audit-log hardening** — replace simple `EventAuditLogger::newEvent()` calls in `PostVisitChartWriter` with a proper `ChartWriteAuditService` writing to a dedicated `copilot_chart_audit` table. AES-256 encryption on before/after value fields. Audit-first-then-write transaction. ~8.5 days. **Required before real PHI ever touches the chart-write path.** Tonight's mock-data demo is unaffected.
+- [ ] **DB schema drift fix** — apply 12 sequential upgrade scripts (5.0.0 → 8.1.1) via standalone PHP runner to bring local Docker DB to schema parity with code. Preserves all 40 patients. ~2–3 hours.
+- [ ] **LLM-as-judge eval layer** — add 5-criterion clinical-quality rubric scored by `claude-opus-4`. ~3.5 hours. Closes the gap between "system passes regression tests" and "output is clinically useful."
+- [ ] **Latency optimizations** — top 3: streaming LLM response (~3,000ms perceived), pre-warm cache on nurse check-in, decouple reminders from cache hash. ~3.5 days for all three.
+- [ ] **Production alerting + monitors** — 5 critical Langfuse-backed alerts + 4 SLOs + daily health report. ~20 hours.
 
 ---
 
