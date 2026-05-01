@@ -651,6 +651,11 @@ final class CoPilotService
                     );
                 }
 
+                // Track 7 #1 Phase 2.2: enforce the chart-context token budget
+                // on the clarify path. Same allocator + telemetry shape as
+                // briefing; reuses the constructor-injected dependency.
+                $bundle = $this->applyTokenBudget($bundle, 'clarify');
+
                 $chartBlock = PromptRegistry::buildChartDataBlock($bundle);
                 $messages   = [
                     ['role' => 'system', 'content' => PromptRegistry::buildClarifySystemPrompt()],
