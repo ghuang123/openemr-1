@@ -90,7 +90,7 @@ PHP code.
 |---|---|
 | `Observability/LangfuseObservabilityFactory` | Wires OpenTelemetry OTLP exporter to `cloud.langfuse.com`. Returns `NullObservabilityService` when `COPILOT_LANGFUSE_ENABLED` is off or credentials are missing. |
 | `Observability/OpenTelemetryObservabilityService` | OTel-backed implementation; all span attributes are allowlisted to `openemr.copilot.*`, `gen_ai.*`, and exact Langfuse session/user keys. |
-| `Observability/LangfuseScoreEmitter` | Posts Langfuse scores directly to `/api/public/scores`; emits `copilot_confidence`, `copilot_verification_status`, `copilot_used_fallback`, `copilot_doctor_actionability`, and `copilot_helpfulness_band` per trace. |
+| `Observability/LangfuseScoreEmitter` | Posts Langfuse scores directly to `/api/public/scores`; emits 6 scores per trace: `copilot_confidence` (0–100), `copilot_confidence_normalized` (0–1), `copilot_verification_status`, `copilot_used_fallback`, `copilot_doctor_actionability`, and `copilot_helpfulness_band`. |
 
 ### Feedback
 
@@ -119,9 +119,9 @@ PHP code.
 
 ### Pre-Visit Briefing
 
-1. Browser calls `clinical_copilot_ajax.php?action=session` — returns HMAC token.
-2. Browser calls `action=briefing` with token + pid.
-3. AJAX handler wires `CoPilotService::getBriefingWithProgress()`, which registers an SSE progress callback before the blocking LLM call so "Analyzing patient chart…" streams to the browser.
+1. Browser calls `clinical_copilot_ajax.php` with `action=session` — returns HMAC token.
+2. Browser calls `action=briefing_stream` with token + pid. (Legacy `action=briefing` also handled for backwards compatibility but the live UI uses `briefing_stream` exclusively.)
+3. AJAX handler wires `CoPilotService::getBriefingWithProgress()`, which registers an SSE progress callback so SSE `event: progress` messages ("Assembling chart evidence…") stream to the browser before the LLM call completes.
 4. `CoPilotSessionManager::validate()` checks HMAC, expiry, and pid binding.
 5. `EvidenceSourceFactory` picks the SQL adapter (default); `EvidenceAssembler` fetches 12 slices in one SQL pass per slice.
 6. `TokenBudgetAllocator` compresses oversized slices against `COPILOT_CHART_TOKEN_BUDGET` (default 8000 tokens); throws `VerificationBlockedException(CannotAnswer)` if Critical slices alone exceed the budget.
@@ -133,6 +133,7 @@ PHP code.
 12. `BriefingCache::put()` stores the result keyed by evidence hash + prompt version.
 13. `LangfuseObservabilityFactory` emits the OTel trace + Langfuse scores; the span carries token counts, model ID, confidence score, and `langfuse.session.id` (never raw chart content).
 14. Response JSON includes `briefing` (rendered text), `structured` (JSON payload), `verificationStatus`, `suggestedPatientQuestions`, `clinicianActions`, `confidenceSignal`, and `traceMetadata`.
+15. The browser starts a 4-minute heartbeat (`setInterval`, 240,000 ms) that re-POSTs `action=session` to refresh the token silently. The panel's expire timer fires 5 s before the token's stated expiry as a safety grace period.
 
 ### In-Visit Voice Scribe
 
@@ -255,7 +256,7 @@ All tables use `CREATE TABLE IF NOT EXISTS` and are safe to re-run.
 
 ### Isolated Unit Tests (no Docker, no database)
 
-63 test files under `tests/Tests/Isolated/ClinicalCoPilot/` cover:
+62 test files under `tests/Tests/Isolated/ClinicalCoPilot/` cover:
 
 - `VerificationLayer` — all 11 rule blocks with fixture EvidenceBundles.
 - `PostGenerationValidator` — all 13 rules; structured and free-prose paths.
@@ -281,8 +282,8 @@ composer phpunit-isolated
 
 - Happy path: co-pilot button visible, session issued, briefing rendered.
 - Sad path: error state UI and expiry state UI exist and contain expected elements.
-- Golden dataset: Jane Doe briefing surfaces Penicillin allergy, diabetes, and current medications; John Doe briefing handles minimal data without fabricating allergies.
-- Doctor-value contract: every patient yields a non-empty briefing, at least one action signal, and a useful answer to a follow-up question.
+- Golden dataset (10 patients seeded by `docker/copilot-start.sh`): Jane Doe (penicillin allergy, diabetes, HTN), John Doe (minimal data, no-fabrication guard), Maria Garcia (NSAID/aspirin allergy, asthma/GERD/HTN), Robert Chen (lisinopril angioedema, post-MI/afib/CKD), Sarah Williams (gestational DM, TMP-SMX allergy), David Johnson (T1DM/celiac, penicillin allergy), Patricia Lee (RA/osteoporosis, methotrexate monitoring), Michael Brown (COPD/CHF/depression, cephalosporin anaphylaxis), Jennifer White (migraine/fibromyalgia, codeine/tramadol allergy), James Davis (prostate cancer surveillance).
+- Doctor-value contract: every patient yields a non-empty briefing and at least one action signal.
 - CSRF token flow (restored `$session` parameter in `collectCsrfToken` — previously broken as `$sessionOrSubject`, affected 474 callers).
 
 Run with (from `docker/development-easy/`):
