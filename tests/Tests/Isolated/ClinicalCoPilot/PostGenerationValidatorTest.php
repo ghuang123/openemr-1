@@ -178,15 +178,19 @@ final class PostGenerationValidatorTest extends TestCase
         $this->assertStringContainsString('not documented', strtolower($fallback));
     }
 
-    public function testSafeFallbackIncludesSuggestedPatientQuestions(): void
+    public function testSafeFallbackOmitsSuggestedQuestionsBlock(): void
     {
+        // The fallback prose previously inlined "Suggested patient questions:"
+        // which produced a duplicate UI section alongside the dedicated card.
+        // Removed 2026-05-02 — questions now flow only through
+        // VerifiedBundle::suggestedPatientQuestions() → cp-patient-questions-card.
         $bundle   = $this->makeVerifiedBundle(
             medications: [$this->med('Lisinopril', null, null)],
             allergies: [$this->allergy('Penicillin', null, null)],
         );
         $fallback = $this->validator->buildSafeFallback($bundle);
 
-        $this->assertStringContainsString('Suggested patient questions', $fallback);
+        $this->assertStringNotContainsString('Suggested patient questions', $fallback);
     }
 
     public function testSafeFallbackDeduplicatesMedicationLines(): void

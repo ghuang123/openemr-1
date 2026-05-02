@@ -592,7 +592,11 @@ final class PostGenerationValidator
 
         if ($bundle->evidence->vitals !== null) {
             $vitals = $bundle->evidence->vitals;
-            $lines[] = 'Most recent vitals: ' . $this->normalizeText((string) ($vitals['date'] ?? 'date unknown'));
+            // Emit a true section header (line ending in `:`) so the JS section-deriver
+            // doesn't lump vitals into the previous section ("Active Problems"). The
+            // recorded date moves into a bullet under the heading.
+            $lines[] = 'Recent vitals:';
+            $lines[] = '• Recorded: ' . $this->normalizeText((string) ($vitals['date'] ?? 'date unknown'));
             $bps = isset($vitals['bps']) && is_numeric($vitals['bps']) ? (float) $vitals['bps'] : null;
             $bpd = isset($vitals['bpd']) && is_numeric($vitals['bpd']) ? (float) $vitals['bpd'] : null;
             if ($bps !== null && $bpd !== null && $this->isPlausibleBloodPressure($bps, $bpd)) {
@@ -678,6 +682,10 @@ final class PostGenerationValidator
         }
         $lines[] = '';
 
+        // Encounter gets its own section header so it doesn't fall under
+        // "Medications and allergies" via the section-deriver regex.
+        $lines[] = '';
+        $lines[] = 'Recent encounter:';
         if (count($bundle->evidence->encounters) === 0) {
             $lines[] = '• No prior encounters visible in this environment; comparison not possible.';
         } else {
@@ -685,14 +693,13 @@ final class PostGenerationValidator
             $lines[] = '• Most recent encounter: ' . ($enc['date'] ?? 'date unknown');
         }
 
-        $questions = $bundle->suggestedPatientQuestions();
-        if (count($questions) > 0) {
-            $lines[] = '';
-            $lines[] = 'Suggested patient questions:';
-            foreach ($questions as $q) {
-                $lines[] = '• ' . $q;
-            }
-        }
+        // The "Suggested patient questions:" block was previously inlined here.
+        // Removed (2026-05-02): the verifier emits the same questions as JSON
+        // for the dedicated `cp-patient-questions-card`. Inlining them in the
+        // briefing prose produced a duplicate section in the UI ("Suggested
+        // Patient Questions" alongside "Patient Questions to Ask"). Single source
+        // of truth is now `VerifiedBundle::suggestedPatientQuestions()` →
+        // `data.suggested_patient_questions` → the dedicated card.
 
         return implode("\n", $lines);
     }

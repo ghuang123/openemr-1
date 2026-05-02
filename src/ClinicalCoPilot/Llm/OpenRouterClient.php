@@ -24,10 +24,10 @@ use Psr\Log\LoggerInterface;
 final class OpenRouterClient
 {
     private const OPENROUTER_URL    = 'https://openrouter.ai/api/v1/chat/completions';
-    /** Primary: Kimi K2 — specified in project requirements. */
-    private const DEFAULT_MODEL     = 'moonshotai/kimi-k2:5';
-    /** Fallback: Haiku — reliable, used when primary returns 429/5xx or network error. */
-    private const FALLBACK_MODEL    = 'anthropic/claude-haiku-4-5';
+    /** Primary: Sonnet 4.6 — strong clinical reasoning, follows validator constraints well. */
+    private const DEFAULT_MODEL     = 'anthropic/claude-sonnet-4.6';
+    /** Fallback: Gemini 3.1 Pro — second-tier when primary returns 429/5xx or network error. */
+    private const FALLBACK_MODEL    = 'google/gemini-3.1-pro';
     private const TIMEOUT_SECONDS   = 45;
 
     /** Maximum tokens the model may generate. */

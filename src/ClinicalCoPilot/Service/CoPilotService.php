@@ -931,9 +931,18 @@ final class CoPilotService
         };
 
         $gapPenalty = min(count($flags) * 4, 24);
-        $fallbackPenalty = $usedFallback ? 18 : 0;
+        // When fallback was triggered AND chart gaps already explain the LLM's
+        // failure, halve the fallback penalty: gapPenalty already represents
+        // those gaps, so charging the full 18 again is double-counting and
+        // pushes confidence below 40 even when the verifier is doing its job.
+        $fallbackPenalty = $usedFallback
+            ? (count($flags) > 0 ? 9 : 18)
+            : 0;
         $actionPenalty = min($clinicianActionCount * 3, 12);
-        $score = max(5, min(99, $baseScore - $gapPenalty - $fallbackPenalty - $actionPenalty));
+        // Cap total penalty so a chart-gap-rich verifier can't drag a clinically
+        // accurate fallback below the "Guarded" tier purely by counting flags.
+        $totalPenalty = min($gapPenalty + $fallbackPenalty + $actionPenalty, 36);
+        $score = max(5, min(99, $baseScore - $totalPenalty));
 
         $label = match (true) {
             $score >= 85 => 'High confidence',

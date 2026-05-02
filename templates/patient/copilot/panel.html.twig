@@ -592,6 +592,7 @@
 .cp-session-ctrl {
     display: flex;
     align-items: center;
+    justify-content: center;
     gap: 12px;
     padding: 12px 20px;
     border-bottom: 1px solid var(--cp-border);
@@ -1257,7 +1258,7 @@
                         <div class="cp-input-wrap">
                             <textarea id="cp-clarify-input"
                                       class="cp-textarea"
-                                      placeholder="Ask a chart-grounded question&#8230;"
+                                      placeholder="Ask a follow-up question&#8230;"
                                       rows="2"
                                       maxlength="500"
                                       aria-label="Clinical follow-up question"></textarea>
@@ -1781,7 +1782,10 @@
                 break;
 
             case 'ready':
-                CP._updateSessionBadge('active', 'Session active');
+                // Session badge intentionally suppressed (2026-05-02): "Session active"
+                // pill was visual noise; the panel being open is itself the affordance
+                // that a session exists.
+                CP._updateSessionBadge('active', '');
                 CP.$generateBtn.prop('disabled', false);
                 if (CP.autoGeneratePending) {
                     CP.autoGeneratePending = false;
@@ -2536,54 +2540,17 @@
     };
 
     CP._renderConfidence = function (signal, $target, status, fallback) {
-        var score, label, rationale, cls, text, definitionVersion, source;
-        if (!$target || !$target.length) {
-            return;
+        // Confidence display intentionally hidden from the doctor UI per product
+        // decision (2026-05-02): the 0-100 score was precision theater, and the
+        // verification-status badge already conveys "trust this output or not"
+        // without numeric noise. Signal is still computed server-side and emitted
+        // to Langfuse for ops; just not surfaced to the doctor.
+        if (CP.$confidenceBadge && CP.$confidenceBadge.length) {
+            CP.$confidenceBadge.prop('hidden', true).text('');
         }
-
-        status = status || (CP.briefingData && CP.briefingData.verification_status) || 'supported';
-        fallback = (typeof fallback === 'boolean') ? fallback : !!(CP.briefingData && CP.briefingData.used_fallback);
-
-        if (!signal || typeof signal.score !== 'number') {
-            signal = CP._fallbackConfidenceSignal(status, fallback);
+        if (CP.$confidenceRationale && CP.$confidenceRationale.length) {
+            CP.$confidenceRationale.prop('hidden', true).text('');
         }
-
-        score = Math.max(0, Math.min(100, Math.round(signal.score)));
-        label = CP._cleanInlineText(signal.label || '');
-        rationale = CP._cleanInlineText(signal.rationale || '');
-        definitionVersion = CP._cleanInlineText(signal.definition_version || '');
-        source = CP._cleanInlineText(signal.source || '');
-        if (definitionVersion || source) {
-            rationale += (rationale ? ' ' : '') + '['
-                + (definitionVersion ? 'score v' + definitionVersion : '')
-                + (definitionVersion && source ? ' · ' : '')
-                + (source || '')
-                + ']';
-        }
-        cls = CP._confidenceClass(score);
-        text = 'Confidence ' + score + '/100';
-        if (label) {
-            text += ' · ' + label;
-        }
-
-        if ($target.is(CP.$confidenceBadge)) {
-            CP.$confidenceBadge
-                .removeClass('cp-confidence-badge--high cp-confidence-badge--moderate cp-confidence-badge--guarded cp-confidence-badge--low')
-                .addClass(cls)
-                .attr('title', rationale)
-                .text(text)
-                .prop('hidden', false);
-            CP.$confidenceRationale
-                .text(rationale)
-                .prop('hidden', rationale.length === 0);
-            return;
-        }
-
-        $('<span>')
-            .addClass('cp-confidence-badge ' + cls)
-            .attr('title', rationale)
-            .text(text)
-            .appendTo($target);
     };
 
     CP._formatUsd = function (value) {
@@ -2594,39 +2561,13 @@
     };
 
     CP._renderTraceMeta = function (traceMetadata) {
-        var model, input, output, total, cost, traceId, cacheText;
-        var parts = [];
-
-        if (!CP.$traceMeta || !CP.$traceMeta.length || !traceMetadata || typeof traceMetadata !== 'object') {
-            if (CP.$traceMeta && CP.$traceMeta.length) {
-                CP.$traceMeta.text('').prop('hidden', true);
-            }
-            return;
+        // Engineering metadata (Model / Tokens / Cost / Path / Trace) intentionally
+        // suppressed from the doctor UI per product decision (2026-05-02): this is
+        // ops/debug noise for clinicians. Still emitted to Langfuse via server-side
+        // span attributes — operators can find it there. The element stays hidden.
+        if (CP.$traceMeta && CP.$traceMeta.length) {
+            CP.$traceMeta.text('').prop('hidden', true);
         }
-
-        model = CP._cleanInlineText(traceMetadata.model_id || '');
-        input = parseInt(traceMetadata.input_tokens, 10);
-        output = parseInt(traceMetadata.output_tokens, 10);
-        total = parseInt(traceMetadata.total_tokens, 10);
-        cost = CP._formatUsd(traceMetadata.estimated_cost_usd);
-        traceId = CP._cleanInlineText(traceMetadata.trace_id || '');
-        cacheText = traceMetadata.cached === true ? 'cache hit' : 'fresh generation';
-
-        if (!Number.isFinite(input)) { input = 0; }
-        if (!Number.isFinite(output)) { output = 0; }
-        if (!Number.isFinite(total)) { total = input + output; }
-
-        if (model) {
-            parts.push('Model: ' + model);
-        }
-        parts.push('Tokens: ' + input + '/' + output + '/' + total);
-        parts.push('Cost: ' + cost);
-        parts.push('Path: ' + cacheText);
-        if (traceId) {
-            parts.push('Trace: ' + traceId.slice(0, 12));
-        }
-
-        CP.$traceMeta.text(parts.join(' · ')).prop('hidden', parts.length === 0);
     };
 
     CP._renderMarkdownInto = function ($target, text) {
@@ -2881,14 +2822,20 @@
 
         if (!normalized) {
             return [{
-                title: 'Clinical Summary',
+                title: '',
                 bullets: [],
                 paragraphs: ['No briefing content was generated.']
             }];
         }
 
         blocks = normalized.split(/\n{2,}/);
-        start('Clinical Summary');
+        // Default first section had a title 'Clinical Summary' which produced
+        // an always-empty (or near-empty) leading card with just the
+        // deterministic-fallback disclaimer. Suppress: any content emitted
+        // before the first explicit `Header:` line goes into a title-less
+        // section that the renderer skips when its bullets+paragraphs are
+        // either empty or only the disclaimer.
+        start('');
         blocks.forEach(function (block) {
             var lines = block.split('\n')
                 .map(function (line) { return $.trim(CP._cleanBriefingLine(line)); })

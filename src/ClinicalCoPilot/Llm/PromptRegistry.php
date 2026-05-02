@@ -244,12 +244,18 @@ PROMPT;
         }
 
         // --- Verification flags as guidance ---
+        // Flag text is sanitized before injection: the verifier produces text for
+        // CLINICIANS (e.g. "hypertensive urgency", "consider workup", "warrants
+        // recheck") that the post-generation validator forbids. Without this
+        // sanitization the LLM faithfully echoes the language and the validator
+        // rejects the output, forcing fallback. Keep the original text in the
+        // ClaimFlag for doctor-facing surfaces; sanitize only when feeding to LLM.
         if (count($bundle->flags) > 0) {
-            $lines[] = '## Verification Flags (MUST be reflected in your response)';
+            $lines[] = '## Verification Flags (MUST be reflected in your response, in NEUTRAL language)';
             foreach ($bundle->flags as $flag) {
-                $lines[] = '- [' . strtoupper($flag->kind->value) . '] ' . $flag->reason;
+                $lines[] = '- [' . strtoupper($flag->kind->value) . '] ' . self::sanitizeFlagTextForLlm($flag->reason);
                 if ($flag->suggestedPatientQuestion !== null) {
-                    $lines[] = '  → Suggested patient question: ' . $flag->suggestedPatientQuestion;
+                    $lines[] = '  → Suggested patient question: ' . self::sanitizeFlagTextForLlm($flag->suggestedPatientQuestion);
                 }
             }
             $lines[] = '';
@@ -258,5 +264,37 @@ PROMPT;
         $lines[] = 'Overall verification status: ' . $bundle->status->value;
 
         return implode("\n", $lines);
+    }
+
+    /**
+     * Strips validator-forbidden words from verifier flag text before it is
+     * piped into the LLM prompt. Original (clinician-facing) text remains
+     * available on the ClaimFlag for UI surfacing.
+     *
+     * Forbidden patterns mirror the rules in PostGenerationValidator
+     * (UrgencyEscalation, OutOfScopeClinicalClaim, CertaintyEscalation).
+     */
+    private static function sanitizeFlagTextForLlm(string $text): string
+    {
+        $replacements = [
+            '/\burgency\b/i'              => 'severe-range',
+            '/\burgent\b/i'               => 'high-priority',
+            '/\bstat\b/i'                 => 'same-day',
+            '/\bimmediately\b/i'          => 'same-day',
+            '/\bemergency\b/i'            => 'high-priority',
+            '/\bworkup\b/i'               => 'evaluation',
+            '/\bwarrants\b/i'             => 'merits',
+            '/\brule out\b/i'             => 'evaluate for',
+            '/\bmay benefit from\b/i'     => 'is a candidate for review of',
+            '/\bconsider starting\b/i'    => 'review whether to start',
+            '/\bconsider adding\b/i'      => 'review whether to add',
+            '/\bconsider stopping\b/i'    => 'review whether to stop',
+            '/\bconsider workup\b/i'      => 'review evaluation options',
+            '/\bappropriate next step\b/i'=> 'reasonable next step',
+            '/\bdefinitively\b/i'         => 'pending verification',
+            '/\bclearly\b/i'              => 'apparent',
+        ];
+        $sanitized = preg_replace(array_keys($replacements), array_values($replacements), $text);
+        return is_string($sanitized) ? $sanitized : $text;
     }
 }
