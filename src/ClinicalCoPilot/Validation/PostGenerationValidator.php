@@ -34,8 +34,8 @@ declare(strict_types=1);
 namespace OpenEMR\ClinicalCoPilot\Validation;
 
 use OpenEMR\ClinicalCoPilot\Llm\PromptRegistry;
-use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
 use OpenEMR\ClinicalCoPilot\Verification\ClaimFlagKind;
+use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
 use Psr\Log\LoggerInterface;
 
 final class PostGenerationValidator

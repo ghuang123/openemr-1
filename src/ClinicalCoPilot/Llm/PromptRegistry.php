@@ -25,9 +25,6 @@ declare(strict_types=1);
 namespace OpenEMR\ClinicalCoPilot\Llm;
 
 use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
-use OpenEMR\ClinicalCoPilot\Verification\VerificationStatus;
-use OpenEMR\ClinicalCoPilot\Verification\ClaimFlagKind;
-use OpenEMR\ClinicalCoPilot\Verification\ClaimFlagDomain;
 
 final class PromptRegistry
 {
