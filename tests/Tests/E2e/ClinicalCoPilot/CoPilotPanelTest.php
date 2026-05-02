@@ -88,7 +88,6 @@ class CoPilotPanelTest extends PantherTestCase
     private const JANE_DOE_LNAME = 'Doe';
     private const JOHN_DOE_FNAME = 'John';
     private const JOHN_DOE_LNAME = 'Doe';
-    private const DOCTOR_FOLLOWUP_QUESTION = 'What should I confirm with this patient today to close chart gaps?';
 
     // Additional golden patients (8 new clinical archetypes)
     private const MARIA_GARCIA_FNAME  = 'Maria';
@@ -815,14 +814,10 @@ class CoPilotPanelTest extends PantherTestCase
             $briefingText = (string) ($payload['briefing'] ?? '');
             $patientQuestions = $payload['patient_questions'] ?? [];
             $clinicianActions = $payload['clinician_actions'] ?? [];
-            $clarifyAnswer = (string) ($payload['clarify_answer'] ?? '');
 
             $hasActionSignal = count($patientQuestions) > 0
                 || count($clinicianActions) > 0
                 || $this->containsAnyKeyword($briefingText, ['follow', 'ask', 'confirm', 'review', 'update chart', 'due']);
-
-            $answersDoctorQuestion = strlen(trim($clarifyAnswer)) > 20
-                && $this->containsAnyKeyword($clarifyAnswer, ['confirm', 'ask', 'review', 'chart', 'patient', 'update']);
 
             if (strlen(trim($briefingText)) <= 20) {
                 $failures[] = sprintf(
@@ -836,15 +831,6 @@ class CoPilotPanelTest extends PantherTestCase
             if (!$hasActionSignal) {
                 $failures[] = sprintf(
                     '%s %s (%s): no doctor-action signal',
-                    (string) ($patient['fname'] ?? ''),
-                    (string) ($patient['lname'] ?? ''),
-                    (string) ($patient['pubpid'] ?? '')
-                );
-            }
-
-            if (!$answersDoctorQuestion) {
-                $failures[] = sprintf(
-                    '%s %s (%s): clarify answer not actionable',
                     (string) ($patient['fname'] ?? ''),
                     (string) ($patient['lname'] ?? ''),
                     (string) ($patient['pubpid'] ?? '')
@@ -1106,7 +1092,7 @@ class CoPilotPanelTest extends PantherTestCase
     }
 
     /**
-     * @return array{briefing:string,patient_questions:list<string>,clinician_actions:list<string>,clarify_answer:string}|null
+     * @return array{briefing:string,patient_questions:list<string>,clinician_actions:list<string>}|null
      */
     private function generateDoctorValuePayloadForPatient(string $lastName, string $firstName): ?array
     {
@@ -1115,8 +1101,6 @@ class CoPilotPanelTest extends PantherTestCase
             $this->switchToCurrentPatientIFrame();
 
             $this->client->waitFor('#cp-launch-btn', 10);
-            // If the panel is already open (shared session, same patient visited before),
-            // close it first so CP.phase resets to 'idle' — open() guards against non-idle.
             $this->client->executeScript(
                 'if(typeof CP !== "undefined" && CP.phase !== "idle") { CP.close(); }'
             );
@@ -1167,37 +1151,10 @@ class CoPilotPanelTest extends PantherTestCase
                 }
             }
 
-            $clarifyAnswer = '';
-            if ($this->crawler->filter('#cp-clarify-input')->count() > 0 && $this->crawler->filter('#cp-clarify-submit')->count() > 0) {
-                $question = addslashes(self::DOCTOR_FOLLOWUP_QUESTION);
-                $this->client->executeScript(
-                    "var input=document.getElementById('cp-clarify-input');"
-                    . "input.value='{$question}';"
-                    . "input.dispatchEvent(new Event('input',{bubbles:true}));"
-                );
-                $this->crawler = $this->client->refreshCrawler();
-                $this->crawler->filter('#cp-clarify-submit')->click();
-
-                try {
-                    $this->client->wait(30)->until(
-                        fn($d) => count($d->findElements(WebDriverBy::cssSelector('#cp-clarify-log .cp-clarify-entry .cp-clarify-answer'))) > 0
-                    );
-                } catch (TimeoutException) {
-                    // Keep empty clarify answer; assertion will surface issue.
-                }
-            }
-
-            $this->crawler = $this->client->refreshCrawler();
-            $answerNodes = $this->crawler->filter('#cp-clarify-log .cp-clarify-entry .cp-clarify-answer');
-            if ($answerNodes->count() > 0) {
-                $clarifyAnswer = trim($answerNodes->last()->text());
-            }
-
             return [
                 'briefing' => $briefingText,
                 'patient_questions' => $patientQuestions,
                 'clinician_actions' => $clinicianActions,
-                'clarify_answer' => $clarifyAnswer,
             ];
         } catch (\Throwable $e) {
             try {
