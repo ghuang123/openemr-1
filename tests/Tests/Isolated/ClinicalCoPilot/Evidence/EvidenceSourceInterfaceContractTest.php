@@ -76,6 +76,26 @@ final class StubbedEvidenceAssembler extends EvidenceAssembler
     {
         return [];
     }
+
+    protected function fetchImmunizations(int $pid): array
+    {
+        return [];
+    }
+
+    protected function fetchFamilyHistory(int $pid): array
+    {
+        return [];
+    }
+
+    protected function fetchSocialHistory(int $pid): ?array
+    {
+        return null;
+    }
+
+    protected function fetchProcedures(int $pid): array
+    {
+        return [];
+    }
 }
 
 final class EvidenceSourceInterfaceContractTest extends TestCase

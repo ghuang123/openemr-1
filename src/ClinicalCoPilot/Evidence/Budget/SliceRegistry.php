@@ -3,16 +3,24 @@
 /**
  * SliceRegistry — single source of truth for budget shares + per-slice compressors.
  *
- * The default shares sum to 1.0 (asserted by `SliceRegistryTest`). The 10-slice
- * shape covers the EvidenceBundle as it exists in Track 7 #1 plus the two
- * forward-looking slices Phase 1 evidence types will add (immunizations,
- * family_history). Slices not present on the bundle at runtime simply
- * contribute zero consumption.
+ * The default shares sum to 1.0 (asserted by `SliceRegistryTest`). The 12-slice
+ * shape covers the EvidenceBundle as it exists in Track 7 #1 (8 original slices)
+ * plus the four Phase 1 evidence types (immunizations, family_history,
+ * social_history, procedures). Slices not present on the bundle at runtime
+ * simply contribute zero consumption.
  *
  * Shares are assigned by clinical signal density:
  *  - Critical (allergies, medications, problems): never dropped, max share 1.5x default.
- *  - High (vitals, labs, reminders): may compress, retained until budget pressure forces drop.
- *  - Normal (encounters, notes, immunizations, family_history): first to drop.
+ *  - High (vitals, labs, reminders, social_history): may compress, retained
+ *    until budget pressure forces drop. social_history is High because
+ *    tobacco/alcohol/exercise are direct drivers of preventive-care decisions.
+ *  - Normal (encounters, notes, immunizations, family_history, procedures):
+ *    first to drop.
+ *
+ * Phase 1 rebalance (2026-05-02): added social_history (0.04) and procedures
+ * (0.04) at +0.08 total. Reclaimed by trimming notes (0.10→0.07), encounters
+ * (0.08→0.06), labs (0.14→0.12), problems (0.18→0.17). All max-shares ≤
+ * 1.5×default-share per spec.
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
@@ -48,14 +56,16 @@ final class SliceRegistry
         return self::$slices ??= [
             new SliceAllocation('allergies',      SliceTier::Critical, 0.12, 0.18, AllergyCompressor::class),
             new SliceAllocation('medications',    SliceTier::Critical, 0.18, 0.27, MedicationCompressor::class),
-            new SliceAllocation('problems',       SliceTier::Critical, 0.18, 0.27, ProblemCompressor::class),
+            new SliceAllocation('problems',       SliceTier::Critical, 0.17, 0.25, ProblemCompressor::class),
             new SliceAllocation('vitals',         SliceTier::High,     0.08, 0.12, VitalsCompressor::class),
-            new SliceAllocation('labs',           SliceTier::High,     0.14, 0.21, LabsCompressor::class),
+            new SliceAllocation('labs',           SliceTier::High,     0.12, 0.18, LabsCompressor::class),
             new SliceAllocation('reminders',      SliceTier::High,     0.06, 0.06, NullCompressor::class),
-            new SliceAllocation('encounters',     SliceTier::Normal,   0.08, 0.10, NullCompressor::class),
-            new SliceAllocation('notes',          SliceTier::Normal,   0.10, 0.15, NotesCompressor::class),
+            new SliceAllocation('social_history', SliceTier::High,     0.04, 0.06, NullCompressor::class),
+            new SliceAllocation('encounters',     SliceTier::Normal,   0.06, 0.08, NullCompressor::class),
+            new SliceAllocation('notes',          SliceTier::Normal,   0.07, 0.10, NotesCompressor::class),
             new SliceAllocation('immunizations',  SliceTier::Normal,   0.04, 0.06, ImmunizationCompressor::class),
             new SliceAllocation('family_history', SliceTier::Normal,   0.02, 0.03, FamilyHistoryCompressor::class),
+            new SliceAllocation('procedures',     SliceTier::Normal,   0.04, 0.06, NullCompressor::class),
         ];
     }
 

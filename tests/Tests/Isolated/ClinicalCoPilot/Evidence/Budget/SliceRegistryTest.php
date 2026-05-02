@@ -58,8 +58,8 @@ final class SliceRegistryTest extends TestCase
         $this->assertSame(
             [
                 'allergies', 'medications', 'problems',
-                'vitals', 'labs', 'reminders',
-                'encounters', 'notes', 'immunizations', 'family_history',
+                'vitals', 'labs', 'reminders', 'social_history',
+                'encounters', 'notes', 'immunizations', 'family_history', 'procedures',
             ],
             $names,
         );

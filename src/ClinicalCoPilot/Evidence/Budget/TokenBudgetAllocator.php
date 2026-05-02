@@ -227,14 +227,18 @@ final class TokenBudgetAllocator
     private function extractSlicePayloads(EvidenceBundle $bundle): array
     {
         return [
-            'medications' => $bundle->medications,
-            'allergies'   => $bundle->allergies,
-            'encounters'  => $bundle->encounters,
-            'notes'       => $bundle->notes,
-            'problems'    => $bundle->problems,
-            'vitals'      => $bundle->vitals === null ? [] : [$bundle->vitals],
-            'reminders'   => $bundle->reminders,
-            'labs'        => $bundle->labs,
+            'medications'    => $bundle->medications,
+            'allergies'      => $bundle->allergies,
+            'encounters'     => $bundle->encounters,
+            'notes'          => $bundle->notes,
+            'problems'       => $bundle->problems,
+            'vitals'         => $bundle->vitals === null ? [] : [$bundle->vitals],
+            'reminders'      => $bundle->reminders,
+            'labs'           => $bundle->labs,
+            'immunizations'  => $bundle->immunizations,
+            'family_history' => $bundle->familyHistory,
+            'social_history' => $bundle->socialHistory === null ? [] : [$bundle->socialHistory],
+            'procedures'     => $bundle->procedures,
         ];
     }
 
@@ -253,6 +257,9 @@ final class TokenBudgetAllocator
         $vitalsList = $payloads['vitals'] ?? [];
         $vitals = $vitalsList === [] ? null : $vitalsList[0];
 
+        $socialList = $payloads['social_history'] ?? [];
+        $social = $socialList === [] ? null : $socialList[0];
+
         // PHPStan cannot connect the SliceCompressor interface boundary
         // back to EvidenceBundle's per-slice array shapes. The runtime
         // shapes are preserved (compressors only reorder/drop rows; they
@@ -268,6 +275,10 @@ final class TokenBudgetAllocator
             reminders: $payloads['reminders'] ?? [], // @phpstan-ignore argument.type
             labs: $payloads['labs'] ?? [], // @phpstan-ignore argument.type
             assembledAt: $original->assembledAt,
+            immunizations: $payloads['immunizations'] ?? [], // @phpstan-ignore argument.type
+            familyHistory: $payloads['family_history'] ?? [], // @phpstan-ignore argument.type
+            socialHistory: $social, // @phpstan-ignore argument.type
+            procedures: $payloads['procedures'] ?? [], // @phpstan-ignore argument.type
         );
     }
 }

@@ -31,7 +31,7 @@ use OpenEMR\ClinicalCoPilot\Verification\ClaimFlagDomain;
 
 final class PromptRegistry
 {
-    public const VERSION = '1.3.0';
+    public const VERSION = '1.4.0';
 
     private const SYSTEM_BASE = <<<'PROMPT'
 You are a clinical chart assistant helping a physician prepare for an outpatient visit.
@@ -227,6 +227,70 @@ PROMPT;
             }
         }
         $lines[] = '';
+
+        // --- Social History (Phase 1) ---
+        // High-tier: tobacco / alcohol / exercise / occupation drive
+        // preventive-care decisions. Render only when populated.
+        if ($bundle->evidence->socialHistory !== null) {
+            $lines[] = '## Social History';
+            $sh = $bundle->evidence->socialHistory;
+            if ($sh['tobacco_status'] !== null) {
+                $lines[] = '- Tobacco: ' . $sh['tobacco_status'];
+            }
+            if ($sh['alcohol_status'] !== null) {
+                $lines[] = '- Alcohol: ' . $sh['alcohol_status'];
+            }
+            if ($sh['drugs_status'] !== null) {
+                $lines[] = '- Recreational drugs: ' . $sh['drugs_status'];
+            }
+            if ($sh['exercise'] !== null) {
+                $lines[] = '- Exercise: ' . $sh['exercise'];
+            }
+            if ($sh['occupation'] !== null) {
+                $lines[] = '- Occupation: ' . $sh['occupation'];
+            }
+            if ($sh['last_updated'] !== null) {
+                $lines[] = '- Last updated: ' . substr($sh['last_updated'], 0, 10);
+            }
+            $lines[] = '';
+        }
+
+        // --- Immunizations (Phase 1) ---
+        if (count($bundle->evidence->immunizations) > 0) {
+            $lines[] = '## Immunizations';
+            foreach ($bundle->evidence->immunizations as $imm) {
+                $cvx  = $imm['cvx'] !== null ? 'CVX ' . $imm['cvx'] : 'unspecified';
+                $name = $imm['name'] !== '' ? ' (' . $imm['name'] . ')' : '';
+                $date = $imm['date'] !== null ? ' on ' . substr($imm['date'], 0, 10) : '';
+                $note = $imm['note'] !== null ? ' — ' . $imm['note'] : '';
+                $lines[] = '- ' . $cvx . $name . $date . $note;
+            }
+            $lines[] = '';
+        }
+
+        // --- Family History (Phase 1) ---
+        if (count($bundle->evidence->familyHistory) > 0) {
+            $lines[] = '## Family History';
+            foreach ($bundle->evidence->familyHistory as $fh) {
+                $onset    = $fh['age_of_onset'] !== null ? ' (onset age ' . $fh['age_of_onset'] . ')' : '';
+                $deceased = $fh['deceased_age'] !== null ? ' (deceased age ' . $fh['deceased_age'] . ')' : '';
+                $lines[] = '- ' . $fh['relation'] . ': ' . $fh['condition'] . $onset . $deceased;
+            }
+            $lines[] = '';
+        }
+
+        // --- Procedures / orders (Phase 1) ---
+        if (count($bundle->evidence->procedures) > 0) {
+            $lines[] = '## Procedure Orders';
+            foreach ($bundle->evidence->procedures as $proc) {
+                $name   = $proc['procedure_name'] !== '' ? $proc['procedure_name'] : '(unnamed procedure)';
+                $ordered = $proc['ordered_date'] !== null ? ' ordered ' . substr($proc['ordered_date'], 0, 10) : '';
+                $status  = $proc['result_status'] !== null ? ' [' . $proc['result_status'] . ']' : ' [no report]';
+                $report  = $proc['report_date'] !== null ? ', reported ' . substr($proc['report_date'], 0, 10) : '';
+                $lines[] = '- ' . $name . $ordered . $status . $report;
+            }
+            $lines[] = '';
+        }
 
         // --- Notes (labelled as data with date) ---
         if (count($bundle->evidence->notes) > 0) {

@@ -504,6 +504,31 @@ final class PostGenerationValidator
             $parts[] = $lab['value'];
             $parts[] = $lab['date'] ?? '';
         }
+        foreach ($bundle->evidence->immunizations as $imm) {
+            $parts[] = $imm['cvx'] ?? '';
+            $parts[] = $imm['name'];
+            $parts[] = $imm['date'] ?? '';
+            $parts[] = $imm['note'] ?? '';
+        }
+        foreach ($bundle->evidence->familyHistory as $fh) {
+            $parts[] = $fh['relation'];
+            $parts[] = $fh['condition'];
+        }
+        if ($bundle->evidence->socialHistory !== null) {
+            $sh = $bundle->evidence->socialHistory;
+            $parts[] = $sh['tobacco_status'] ?? '';
+            $parts[] = $sh['alcohol_status'] ?? '';
+            $parts[] = $sh['drugs_status'] ?? '';
+            $parts[] = $sh['occupation'] ?? '';
+            $parts[] = $sh['exercise'] ?? '';
+            $parts[] = $sh['last_updated'] ?? '';
+        }
+        foreach ($bundle->evidence->procedures as $proc) {
+            $parts[] = $proc['procedure_name'];
+            $parts[] = $proc['ordered_date'] ?? '';
+            $parts[] = $proc['result_status'] ?? '';
+            $parts[] = $proc['report_date'] ?? '';
+        }
 
         return implode(' ', array_filter($parts, static fn (string $s): bool => $s !== ''));
     }
@@ -681,6 +706,75 @@ final class PostGenerationValidator
             }
         }
         $lines[] = '';
+
+        // --- Phase 1 sections (rendered only when populated) ---
+        // Each block ends with a section-header line ending in `:` so the JS
+        // section-deriver renders them as standalone UI cards.
+
+        if ($bundle->evidence->socialHistory !== null) {
+            $sh = $bundle->evidence->socialHistory;
+            $lines[] = 'Social history:';
+            if ($sh['tobacco_status'] !== null) {
+                $lines[] = '• Tobacco: ' . $this->normalizeText($sh['tobacco_status']);
+            }
+            if ($sh['alcohol_status'] !== null) {
+                $lines[] = '• Alcohol: ' . $this->normalizeText($sh['alcohol_status']);
+            }
+            if ($sh['drugs_status'] !== null) {
+                $lines[] = '• Recreational drugs: ' . $this->normalizeText($sh['drugs_status']);
+            }
+            if ($sh['exercise'] !== null) {
+                $lines[] = '• Exercise: ' . $this->normalizeText($sh['exercise']);
+            }
+            if ($sh['occupation'] !== null) {
+                $lines[] = '• Occupation: ' . $this->normalizeText($sh['occupation']);
+            }
+            $lines[] = '';
+        }
+
+        if (count($bundle->evidence->immunizations) > 0) {
+            $lines[] = 'Immunizations:';
+            $seenCvx = [];
+            foreach ($bundle->evidence->immunizations as $imm) {
+                $cvx = $imm['cvx'] !== null ? 'CVX ' . $imm['cvx'] : 'unspecified';
+                $name = $imm['name'] !== '' ? ' (' . $this->normalizeText($imm['name']) . ')' : '';
+                $date = $imm['date'] !== null ? ' on ' . substr($imm['date'], 0, 10) : '';
+                $key = strtolower($cvx . '|' . $name . '|' . $date);
+                if (isset($seenCvx[$key])) {
+                    continue;
+                }
+                $seenCvx[$key] = true;
+                $lines[] = '• Immunization: ' . $cvx . $name . $date;
+            }
+            $lines[] = '';
+        }
+
+        if (count($bundle->evidence->familyHistory) > 0) {
+            $lines[] = 'Family history:';
+            foreach ($bundle->evidence->familyHistory as $fh) {
+                $relation = $this->normalizeText($fh['relation']);
+                $condition = $this->normalizeText($fh['condition']);
+                if ($relation === '' || $condition === '') {
+                    continue;
+                }
+                $lines[] = '• ' . ucfirst($relation) . ': ' . $condition;
+            }
+            $lines[] = '';
+        }
+
+        if (count($bundle->evidence->procedures) > 0) {
+            $lines[] = 'Procedure orders:';
+            foreach ($bundle->evidence->procedures as $proc) {
+                $name = $this->normalizeText($proc['procedure_name']);
+                if ($name === '') {
+                    continue;
+                }
+                $ordered = $proc['ordered_date'] !== null ? ' ordered ' . substr($proc['ordered_date'], 0, 10) : '';
+                $status  = $proc['result_status'] !== null ? ' [' . $proc['result_status'] . ']' : ' [no report]';
+                $lines[] = '• Procedure: ' . $name . $ordered . $status;
+            }
+            $lines[] = '';
+        }
 
         // Encounter gets its own section header so it doesn't fall under
         // "Medications and allergies" via the section-deriver regex.

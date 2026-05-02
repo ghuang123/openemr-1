@@ -91,20 +91,55 @@ namespace OpenEMR\ClinicalCoPilot\Evidence;
  *     abnormal: string|null,
  *     date: string|null
  * }
+ *
+ * @phpstan-type ImmunizationRecord array{
+ *     id: int,
+ *     cvx: string|null,
+ *     name: string,
+ *     date: string|null,
+ *     note: string|null
+ * }
+ *
+ * @phpstan-type FamilyHistoryRecord array{
+ *     relation: string,
+ *     condition: string,
+ *     age_of_onset: string|null,
+ *     deceased_age: string|null
+ * }
+ *
+ * @phpstan-type SocialHistoryRecord array{
+ *     tobacco_status: string|null,
+ *     alcohol_status: string|null,
+ *     drugs_status: string|null,
+ *     occupation: string|null,
+ *     exercise: string|null,
+ *     last_updated: string|null
+ * }
+ *
+ * @phpstan-type ProcedureRecord array{
+ *     procedure_name: string,
+ *     ordered_date: string|null,
+ *     result_status: string|null,
+ *     report_date: string|null
+ * }
  */
 final readonly class EvidenceBundle
 {
     /**
-     * @param int                    $pid        Patient ID (stays inside the trust boundary).
-     * @param list<MedicationRecord> $medications
-     * @param list<AllergyRecord>    $allergies
-     * @param list<EncounterRecord>  $encounters  Most recent visible encounters (newest first).
-     * @param list<NoteRecord>       $notes       Notes associated with the encounters above.
-     * @param list<ProblemRecord>    $problems    Active medical problem list (diagnoses).
-     * @param VitalsRecord|null      $vitals      Most recent vitals record, or null if none recorded.
-     * @param list<ReminderRecord>   $reminders   Active/past-due clinical reminders from the rules engine.
-     * @param list<LabRecord>        $labs        Recent lab results (newest first, max 10).
-     * @param \DateTimeImmutable     $assembledAt UTC timestamp of assembly.
+     * @param int                          $pid             Patient ID (stays inside the trust boundary).
+     * @param list<MedicationRecord>       $medications
+     * @param list<AllergyRecord>          $allergies
+     * @param list<EncounterRecord>        $encounters      Most recent visible encounters (newest first).
+     * @param list<NoteRecord>             $notes           Notes associated with the encounters above.
+     * @param list<ProblemRecord>          $problems        Active medical problem list (diagnoses).
+     * @param VitalsRecord|null            $vitals          Most recent vitals record, or null if none recorded.
+     * @param list<ReminderRecord>         $reminders       Active/past-due clinical reminders from the rules engine.
+     * @param list<LabRecord>              $labs            Recent lab results (newest first, max 10).
+     * @param \DateTimeImmutable           $assembledAt     UTC timestamp of assembly.
+     * @param list<ImmunizationRecord>     $immunizations   Phase 1: most-recent immunization per CVX (older summarized).
+     * @param list<FamilyHistoryRecord>    $familyHistory   Phase 1: structured family-history rows (empty when sparse).
+     * @param SocialHistoryRecord|null     $socialHistory   Phase 1: latest social-history snapshot, or null if none.
+     * @param list<ProcedureRecord>        $procedures      Phase 1: last 10 procedure orders + result status.
      */
     public function __construct(
         public int $pid,
@@ -117,6 +152,10 @@ final readonly class EvidenceBundle
         public array $reminders,
         public array $labs,
         public \DateTimeImmutable $assembledAt,
+        public array $immunizations = [],
+        public array $familyHistory = [],
+        public ?array $socialHistory = null,
+        public array $procedures = [],
     ) {}
 
     /**
@@ -139,15 +178,19 @@ final readonly class EvidenceBundle
             $this->notes,
         );
         return hash('sha256', (string) json_encode([
-            'pid'         => $this->pid,
-            'medications' => $this->medications,
-            'allergies'   => $this->allergies,
-            'encounters'  => $encounterKeys,
-            'notes'       => $noteKeys,
-            'problems'    => $this->problems,
-            'vitals'      => $this->vitals,
-            'reminders'   => $this->reminders,
-            'labs'        => $this->labs,
+            'pid'            => $this->pid,
+            'medications'    => $this->medications,
+            'allergies'      => $this->allergies,
+            'encounters'     => $encounterKeys,
+            'notes'          => $noteKeys,
+            'problems'       => $this->problems,
+            'vitals'         => $this->vitals,
+            'reminders'      => $this->reminders,
+            'labs'           => $this->labs,
+            'immunizations'  => $this->immunizations,
+            'family_history' => $this->familyHistory,
+            'social_history' => $this->socialHistory,
+            'procedures'     => $this->procedures,
         ]));
     }
 }

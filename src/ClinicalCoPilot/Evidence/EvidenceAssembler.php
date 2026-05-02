@@ -42,6 +42,32 @@ class EvidenceAssembler implements EvidenceSourceInterface
     /** Maximum number of recent lab results to surface in the briefing. */
     private const MAX_LABS = 10;
 
+    /** Maximum number of recent procedure orders to surface in the briefing. */
+    private const MAX_PROCEDURES = 10;
+
+    /**
+     * Phase 1 evidence types feature flag. Default-on (1): the four new slices
+     * (immunizations, family history, social history, procedures) are real-world
+     * useful and there is no reason to gate them by default. Set to '0' to skip
+     * all four fetchers (they return empty list / null and no DB queries fire).
+     */
+    private const FEATURE_FLAG_PHASE1 = 'COPILOT_PHASE1_EVIDENCE_ENABLED';
+
+    /**
+     * First-degree relations recognized by the family-history slice. Maps each
+     * `history_data.history_*` longtext column suffix to a human-readable
+     * relation label. Only first- and second-degree are captured at v1.
+     *
+     * @var array<string, string>
+     */
+    private const FAMILY_HISTORY_RELATIONS = [
+        'mother'    => 'mother',
+        'father'    => 'father',
+        'siblings'  => 'sibling',
+        'offspring' => 'child',
+        'spouse'    => 'spouse',
+    ];
+
     /**
      * Hardcoded fallback labels for standard rule_action_category and rule_action keys.
      * Used when the list_options DB rows are missing (e.g. schema drift or fresh install
@@ -137,6 +163,18 @@ class EvidenceAssembler implements EvidenceSourceInterface
     }
 
     /**
+     * Returns true when Phase 1 evidence types are enabled. Default-on (1).
+     */
+    protected function isPhase1Enabled(): bool
+    {
+        $raw = getenv(self::FEATURE_FLAG_PHASE1);
+        if ($raw === false || $raw === '') {
+            return true;
+        }
+        return $raw !== '0' && strtolower($raw) !== 'false' && strtolower($raw) !== 'off';
+    }
+
+    /**
      * Assembles a minimal evidence bundle for the given patient ID.
      *
      * All reads are server-side within the OpenEMR trust boundary.
@@ -146,6 +184,8 @@ class EvidenceAssembler implements EvidenceSourceInterface
     public function assembleForPatient(int $pid): EvidenceBundle
     {
         $this->logger->info('ClinicalCoPilot: assembling evidence bundle', ['pid' => $pid]);
+
+        $phase1 = $this->isPhase1Enabled();
 
         return new EvidenceBundle(
             pid: $pid,
@@ -158,6 +198,10 @@ class EvidenceAssembler implements EvidenceSourceInterface
             reminders: $this->fetchClinicalReminders($pid),
             labs: $this->fetchRecentLabs($pid),
             assembledAt: $this->clock->now(),
+            immunizations: $phase1 ? $this->fetchImmunizations($pid) : [],
+            familyHistory: $phase1 ? $this->fetchFamilyHistory($pid) : [],
+            socialHistory: $phase1 ? $this->fetchSocialHistory($pid) : null,
+            procedures:    $phase1 ? $this->fetchProcedures($pid) : [],
         );
     }
 
@@ -583,6 +627,321 @@ class EvidenceAssembler implements EvidenceSourceInterface
                     'range'    => isset($row['range']) && $row['range'] !== '' ? (string) $row['range'] : null,
                     'abnormal' => isset($row['abnormal']) && $row['abnormal'] !== '' ? (string) $row['abnormal'] : null,
                     'date'     => isset($row['date']) && $row['date'] !== '' ? (string) $row['date'] : null,
+                ];
+            },
+            $rows
+        );
+    }
+
+    /**
+     * Fetches the most recent administration of each CVX vaccine for the patient.
+     *
+     * Strategy: SELECT all immunizations for the pid; deduplicate by cvx_code
+     * keeping only the most-recent administration per CVX. Rows without a
+     * cvx_code are kept verbatim (orphan branding/freeform entries). Order is
+     * newest-first by `administered_date`.
+     *
+     * Note: `vaccine_name_at_admin` is not a column in OpenEMR's `immunizations`
+     * table; the descriptive name is reached by joining `codes` on cvx_code, but
+     * the verifier does not require that — we surface CVX + free-text note here
+     * and rely on the prompt section's CVX label to disambiguate. The compressor
+     * collapses older same-CVX rows into a summary row.
+     *
+     * @return list<array{
+     *     id: int,
+     *     cvx: string|null,
+     *     name: string,
+     *     date: string|null,
+     *     note: string|null
+     * }>
+     */
+    protected function fetchImmunizations(int $pid): array
+    {
+        $sql = "SELECT
+                    i.id,
+                    i.cvx_code  AS cvx,
+                    i.administered_date,
+                    i.note
+                FROM immunizations i
+                WHERE i.patient_id = ?
+                  AND (i.added_erroneously IS NULL OR i.added_erroneously = 0)
+                ORDER BY i.administered_date DESC, i.id DESC";
+
+        /** @var list<array<string, mixed>> $rows */
+        $rows = QueryUtils::fetchRecords($sql, [$pid]);
+
+        return $this->dedupeImmunizationsByCvx($rows);
+    }
+
+    /**
+     * Reduces raw immunization rows to the most-recent administration per CVX.
+     * Rows without a cvx_code are passed through (orphan branding/freeform
+     * entries). Input must already be ordered newest-first by
+     * `administered_date`. Extracted as a protected method so tests can drive
+     * it with synthetic input without a live DB.
+     *
+     * @param list<array<string, mixed>> $rows
+     * @return list<array{
+     *     id: int,
+     *     cvx: string|null,
+     *     name: string,
+     *     date: string|null,
+     *     note: string|null
+     * }>
+     */
+    protected function dedupeImmunizationsByCvx(array $rows): array
+    {
+        $seenCvx = [];
+        $kept = [];
+        foreach ($rows as $row) {
+            $cvxRaw = $row['cvx'] ?? null;
+            $cvx = (is_string($cvxRaw) && $cvxRaw !== '') ? $cvxRaw : null;
+            if ($cvx !== null) {
+                if (isset($seenCvx[$cvx])) {
+                    continue;
+                }
+                $seenCvx[$cvx] = true;
+            }
+            $kept[] = [
+                'id'   => (int) ($row['id'] ?? 0),
+                'cvx'  => $cvx,
+                // Descriptive name not surfaced by this fetcher (requires codes JOIN);
+                // we leave 'name' empty so the renderer falls back to the CVX label.
+                'name' => '',
+                'date' => isset($row['administered_date']) && $row['administered_date'] !== '' ? (string) $row['administered_date'] : null,
+                'note' => isset($row['note']) && $row['note'] !== '' ? (string) $row['note'] : null,
+            ];
+        }
+        return $kept;
+    }
+
+    /**
+     * Fetches the structured family-history rows for the patient.
+     *
+     * OpenEMR stores family history denormalized in `history_data` as a set of
+     * longtext columns: `history_mother`, `history_father`, `history_siblings`,
+     * `history_offspring`, `history_spouse`. There is no per-condition
+     * structured row in the legacy schema. We expose what exists: one row per
+     * non-empty relation column, with the free-text body as `condition`.
+     *
+     * Empty/null free-text columns are skipped — most charts have sparse family
+     * history, so a typical patient yields zero rows here. Age-of-onset and
+     * deceased-age are not separately structured in `history_data`; we expose
+     * them as null so the prompt renders only the relation + condition body.
+     *
+     * @return list<array{
+     *     relation: string,
+     *     condition: string,
+     *     age_of_onset: string|null,
+     *     deceased_age: string|null
+     * }>
+     */
+    protected function fetchFamilyHistory(int $pid): array
+    {
+        $columnList = [];
+        foreach (array_keys(self::FAMILY_HISTORY_RELATIONS) as $col) {
+            $columnList[] = '`history_' . $col . '`';
+        }
+        $sql = 'SELECT ' . implode(', ', $columnList) . '
+                FROM history_data
+                WHERE pid = ?
+                ORDER BY `date` DESC, id DESC
+                LIMIT 1';
+
+        /** @var list<array<string, mixed>> $rows */
+        $rows = QueryUtils::fetchRecords($sql, [$pid]);
+
+        return $this->reshapeFamilyHistoryRow($rows === [] ? null : $rows[0]);
+    }
+
+    /**
+     * Reshapes a single `history_data` row into structured family-history
+     * records, one per non-empty relation column. Extracted as a protected
+     * method so tests can drive it with synthetic input without a live DB.
+     *
+     * @param array<string, mixed>|null $row
+     * @return list<array{
+     *     relation: string,
+     *     condition: string,
+     *     age_of_onset: string|null,
+     *     deceased_age: string|null
+     * }>
+     */
+    protected function reshapeFamilyHistoryRow(?array $row): array
+    {
+        if ($row === null) {
+            return [];
+        }
+        $records = [];
+        foreach (self::FAMILY_HISTORY_RELATIONS as $colSuffix => $relationLabel) {
+            $key = 'history_' . $colSuffix;
+            $value = $row[$key] ?? null;
+            if (!is_string($value) || trim($value) === '') {
+                continue;
+            }
+            $records[] = [
+                'relation'     => $relationLabel,
+                'condition'    => trim($value),
+                'age_of_onset' => null,
+                'deceased_age' => null,
+            ];
+        }
+        return $records;
+    }
+
+    /**
+     * Fetches the most recent social-history snapshot for the patient.
+     *
+     * OpenEMR's `history_data` table holds at most one row per pid in practice
+     * (it is a 1:1 demographic-style record); however the schema does not
+     * enforce that, so we ORDER BY date/id DESC and LIMIT 1 to be safe.
+     *
+     * Returns null when the patient has no history_data row at all.
+     *
+     * @return array{
+     *     tobacco_status: string|null,
+     *     alcohol_status: string|null,
+     *     drugs_status: string|null,
+     *     occupation: string|null,
+     *     exercise: string|null,
+     *     last_updated: string|null
+     * }|null
+     */
+    protected function fetchSocialHistory(int $pid): ?array
+    {
+        // Note: `occupation` is not a column on `history_data`; OpenEMR stores
+        // occupation on `patient_data.occupation`. We pull it via a left join
+        // on patient_data.pid so a patient with no history_data row but with
+        // occupation on file still surfaces a partial social-history record.
+        $sql = 'SELECT
+                    h.tobacco,
+                    h.alcohol,
+                    h.recreational_drugs,
+                    h.exercise_patterns,
+                    h.`date` AS last_updated,
+                    pd.occupation
+                FROM patient_data pd
+                LEFT JOIN history_data h ON h.pid = pd.pid
+                WHERE pd.pid = ?
+                ORDER BY h.`date` DESC, h.id DESC
+                LIMIT 1';
+
+        /** @var list<array<string, mixed>> $rows */
+        $rows = QueryUtils::fetchRecords($sql, [$pid]);
+
+        return $this->reshapeSocialHistoryRow($rows === [] ? null : $rows[0]);
+    }
+
+    /**
+     * Reshapes a single joined patient_data + history_data row into the
+     * structured social-history snapshot. Returns null when the patient has no
+     * row at all OR when every relevant field is empty (renderers should
+     * suppress the section). Extracted as a protected method so tests can
+     * drive it with synthetic input without a live DB.
+     *
+     * @param array<string, mixed>|null $row
+     * @return array{
+     *     tobacco_status: string|null,
+     *     alcohol_status: string|null,
+     *     drugs_status: string|null,
+     *     occupation: string|null,
+     *     exercise: string|null,
+     *     last_updated: string|null
+     * }|null
+     */
+    protected function reshapeSocialHistoryRow(?array $row): ?array
+    {
+        if ($row === null) {
+            return null;
+        }
+
+        $tobacco    = isset($row['tobacco']) && is_string($row['tobacco']) && $row['tobacco'] !== '' ? $row['tobacco'] : null;
+        $alcohol    = isset($row['alcohol']) && is_string($row['alcohol']) && $row['alcohol'] !== '' ? $row['alcohol'] : null;
+        $drugs      = isset($row['recreational_drugs']) && is_string($row['recreational_drugs']) && $row['recreational_drugs'] !== '' ? $row['recreational_drugs'] : null;
+        $exercise   = isset($row['exercise_patterns']) && is_string($row['exercise_patterns']) && $row['exercise_patterns'] !== '' ? $row['exercise_patterns'] : null;
+        $occupation = isset($row['occupation']) && is_string($row['occupation']) && $row['occupation'] !== '' ? $row['occupation'] : null;
+        $updated    = isset($row['last_updated']) && $row['last_updated'] !== '' ? (string) $row['last_updated'] : null;
+
+        // If every field is null, the row is effectively empty — return null
+        // to signal "nothing on file" so renderers can suppress the section.
+        if (
+            $tobacco === null && $alcohol === null && $drugs === null
+            && $exercise === null && $occupation === null
+        ) {
+            return null;
+        }
+
+        return [
+            'tobacco_status' => $tobacco,
+            'alcohol_status' => $alcohol,
+            'drugs_status'   => $drugs,
+            'occupation'     => $occupation,
+            'exercise'       => $exercise,
+            'last_updated'   => $updated,
+        ];
+    }
+
+    /**
+     * Fetches the last 10 procedure orders + their report status for the patient.
+     *
+     * Joins `procedure_order` → `procedure_order_code` (1:1 for the primary
+     * code) → `procedure_report` (LEFT — order may have no report yet) so a
+     * pending order is still visible.
+     *
+     * @return list<array{
+     *     procedure_name: string,
+     *     ordered_date: string|null,
+     *     result_status: string|null,
+     *     report_date: string|null
+     * }>
+     */
+    protected function fetchProcedures(int $pid): array
+    {
+        $sql = "SELECT
+                    poc.procedure_name,
+                    po.date_ordered,
+                    pr.report_status,
+                    pr.date_report
+                FROM procedure_order po
+                LEFT JOIN procedure_order_code poc
+                    ON poc.procedure_order_id = po.procedure_order_id
+                LEFT JOIN procedure_report pr
+                    ON pr.procedure_order_id = po.procedure_order_id
+                WHERE po.patient_id = ?
+                  AND po.activity = 1
+                ORDER BY po.date_ordered DESC, po.procedure_order_id DESC
+                LIMIT " . self::MAX_PROCEDURES;
+
+        /** @var list<array<string, mixed>> $rows */
+        $rows = QueryUtils::fetchRecords($sql, [$pid]);
+
+        return $this->reshapeProcedureRows($rows);
+    }
+
+    /**
+     * Reshapes raw procedure-order joined rows into the structured procedures
+     * slice. Caller is responsible for ordering and limiting (the SQL fetcher
+     * already orders newest-first and caps at MAX_PROCEDURES). Extracted as a
+     * protected method so tests can drive it with synthetic input.
+     *
+     * @param list<array<string, mixed>> $rows
+     * @return list<array{
+     *     procedure_name: string,
+     *     ordered_date: string|null,
+     *     result_status: string|null,
+     *     report_date: string|null
+     * }>
+     */
+    protected function reshapeProcedureRows(array $rows): array
+    {
+        return array_map(
+            /** @param array<string, mixed> $row */
+            static function (array $row): array {
+                return [
+                    'procedure_name' => (string) ($row['procedure_name'] ?? ''),
+                    'ordered_date'   => isset($row['date_ordered']) && $row['date_ordered'] !== '' ? (string) $row['date_ordered'] : null,
+                    'result_status'  => isset($row['report_status']) && $row['report_status'] !== '' ? (string) $row['report_status'] : null,
+                    'report_date'    => isset($row['date_report']) && $row['date_report'] !== '' ? (string) $row['date_report'] : null,
                 ];
             },
             $rows
