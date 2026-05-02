@@ -363,17 +363,16 @@ class CoPilotPanelTest extends PantherTestCase
                 // are checking UI mechanics, not session success.
             }
 
-            // Inject error state via JS state machine
-            $this->client->executeScript(
+            // Inject error state and capture hidden flag in ONE atomic executeScript
+            // call so no browser timer (e.g., the 60ms auto-briefing start) can fire
+            // between the transition and the check.
+            $errorHidden = $this->client->executeScript(
                 'if(typeof CP !== "undefined") {'
                 . '  CP.errorMsg = "Test: simulated error for E2E verification";'
                 . '  CP._transitionTo("error");'
                 . '}'
-            );
-
-            // _transitionTo is synchronous — check immediately (no polling needed)
-            $errorHidden = $this->client->executeScript(
-                'return document.getElementById("cp-state-error").hidden;'
+                . 'var el = document.getElementById("cp-state-error");'
+                . 'return el ? el.hidden : true;'
             );
 
             $this->assertFalse((bool) $errorHidden, '#cp-state-error should be visible after error transition');
@@ -433,14 +432,11 @@ class CoPilotPanelTest extends PantherTestCase
                 // Session may have failed — proceed anyway.
             }
 
-            // Inject expired state via JS state machine
-            $this->client->executeScript(
-                'if(typeof CP !== "undefined") { CP._transitionTo("expired"); }'
-            );
-
-            // _transitionTo is synchronous — check immediately
+            // Inject expired state and capture hidden flag atomically.
             $expiredHidden = $this->client->executeScript(
-                'return document.getElementById("cp-state-expired").hidden;'
+                'if(typeof CP !== "undefined") { CP._transitionTo("expired"); }'
+                . 'var el = document.getElementById("cp-state-expired");'
+                . 'return el ? el.hidden : true;'
             );
             $this->assertFalse((bool) $expiredHidden, '#cp-state-expired should be visible after expiry transition');
 
