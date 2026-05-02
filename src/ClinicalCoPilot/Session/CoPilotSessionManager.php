@@ -27,18 +27,22 @@ final class CoPilotSessionManager
     /**
      * Default token lifetime in seconds.
      *
-     * Bumped 2026-05-01 from 300s (5min) → 900s (15min). Rationale:
-     * primary-care visit duration is typically 15-20 min and the prior 5-min
-     * TTL forced mid-visit token expiry, which destroyed briefing data on
-     * renewal (UX rec from agent D's audit). 15 min covers most visits;
-     * specialist/complex visits use the renewal flow. Override per env via
+     * Bumped 2026-05-02 from 900s (15min) → 3600s (60min). Rationale:
+     * doctor reported "session ID goes missing after I go into the first
+     * patient" — they need to read briefing, run a 15-min voice-scribe
+     * session, edit insights, and possibly chart-write — all on one token.
+     * 60 min covers the full in-visit workflow. Specialist/complex visits
+     * still have the renewal flow. Override per env via
      * `COPILOT_SESSION_TTL_SECONDS` for staging/production tuning.
+     *
+     * Earlier history: 300s (5min, 2026-04-28 initial) → 900s (15min,
+     * 2026-05-01 from agent D's audit) → 3600s (60min, this change).
      *
      * Security note: the token is bound to userId+pid, so a leaked token
      * only authorizes Co-Pilot AJAX for that specific user+patient pair —
      * not full chart access. The blast radius of the longer TTL is bounded.
      */
-    private const DEFAULT_TTL_SECONDS = 900;
+    private const DEFAULT_TTL_SECONDS = 3600;
 
     public function __construct(
         private readonly ClockInterface $clock,

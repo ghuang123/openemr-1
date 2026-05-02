@@ -171,11 +171,12 @@ if ($signingKey === '') {
     );
 }
 
-// Token TTL: defaults to 900s (15 min) to cover typical primary-care visits.
-// Tunable per environment via COPILOT_SESSION_TTL_SECONDS (clamped to a sane range).
-$copilotTtl = (int) (getenv('COPILOT_SESSION_TTL_SECONDS') ?: 900);
+// Token TTL: defaults to 3600s (60 min) to cover the full in-visit workflow
+// (briefing read → 15-min voice scribe → insight review → chart write).
+// Tunable per environment via COPILOT_SESSION_TTL_SECONDS (clamped 60s..7200s).
+$copilotTtl = (int) (getenv('COPILOT_SESSION_TTL_SECONDS') ?: 3600);
 if ($copilotTtl < 60 || $copilotTtl > 7200) {
-    $copilotTtl = 900;
+    $copilotTtl = 3600;
 }
 
 // Track 1 Phase 2.3: resolve the read-side evidence source via the factory.
@@ -564,22 +565,10 @@ try {
                     $editedText = mb_substr($editedText, 0, COPILOT_VOICE_MAX_EDITED_TEXT_CHARS);
                 }
 
-                $persistence = new TranscriptPersistenceService($logger);
-
-                // Edit-delta capture (closed-loop signal): compute distance
-                // BEFORE the update so we can emit it to Langfuse.
-                $editDistance = null;
-                if ($reviewStatus === 'edited' && is_string($editedText)) {
-                    $original = $persistence->getInsightById($insightIdIn);
-                    $originalText = $original !== null ? $original['text'] : '';
-                    // levenshtein() is byte-based and capped at 255 chars per
-                    // arg. Truncate to keep the call valid.
-                    $a = mb_substr($originalText, 0, 255);
-                    $b = mb_substr($editedText, 0, 255);
-                    $editDistance = levenshtein($a, $b);
-                }
-
-                $ok = $persistence->reviewInsight($insightIdIn, $reviewStatus, $editedText, $userId);
+                $voiceScribe = new VoiceScribeService($logger, new CryptoGen());
+                $result      = $voiceScribe->reviewInsight($insightIdIn, $reviewStatus, $editedText, $userId);
+                $ok          = $result->success;
+                $editDistance = $result->editDistance;
 
                 // Edit-delta telemetry — Langfuse scores. PHI-clean: only the
                 // distance and outcome leave; raw text stays in MySQL.
