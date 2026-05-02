@@ -127,7 +127,11 @@ final class VerificationLayer
                         reason: 'Most recent vitals are ' . $ageDays
                             . ' days old (threshold ' . self::VITALS_FRESHNESS_DAYS
                             . '); not safe to use in present-tense framing.',
-                        suggestedPatientQuestion: 'We don\'t have recent vitals on file — can we take a fresh set today?',
+                        suggestedPatientQuestion: sprintf(
+                            'Latest vitals are %d days old (from %s) — can we take a fresh set today?',
+                            $ageDays,
+                            $vitalsDate->format('Y-m-d'),
+                        ),
                     );
                 }
             } catch (\DateMalformedStringException) {
