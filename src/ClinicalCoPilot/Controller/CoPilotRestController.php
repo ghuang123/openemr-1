@@ -29,6 +29,7 @@ use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetAllocator;
 use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetConfig;
 use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenCounter;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
+use OpenEMR\ClinicalCoPilot\Evidence\Fhir\FhirSourceFactoryBuilder;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException;
 use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
@@ -50,29 +51,34 @@ final class CoPilotRestController
 {
     private const MAX_CLARIFY_QUESTION_CHARS = 500;
 
-    private ?CoPilotService $service = null;
     private ?string $bootError = null;
+    private ClockInterface $clock;
+    private Logger $logger;
+    private string $llmBaseUrl = '';
+    private string $llmModel = '';
+    private string $apiKey = '';
+    private string $signingKey = '';
 
     public function __construct()
     {
-        $clock      = new class implements ClockInterface {
+        $this->clock = new class implements ClockInterface {
             public function now(): \DateTimeImmutable
             {
                 return new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
             }
         };
 
-        $logger = new Logger('clinical_copilot');
-        $logger->pushHandler(new StreamHandler('php://stderr', Logger::WARNING));
+        $this->logger = new Logger('clinical_copilot');
+        $this->logger->pushHandler(new StreamHandler('php://stderr', Logger::WARNING));
 
-        $llmBaseUrl = (string) getenv('COPILOT_LLM_BASE_URL');
-        $llmModel   = (string) (getenv('COPILOT_MODEL') ?: '');
-        $apiKey     = (string) (getenv('OPENROUTER_API_KEY') ?: '');
-        $signingKey = (string) (getenv('COPILOT_SESSION_KEY') ?: '');
+        $this->llmBaseUrl = (string) getenv('COPILOT_LLM_BASE_URL');
+        $this->llmModel   = (string) (getenv('COPILOT_MODEL') ?: '');
+        $this->apiKey     = (string) (getenv('OPENROUTER_API_KEY') ?: '');
+        $this->signingKey = (string) (getenv('COPILOT_SESSION_KEY') ?: '');
 
         // Fail closed: COPILOT_SESSION_KEY must be explicitly configured.
         // Do not derive a fallback key from API credentials.
-        if ($signingKey === '') {
+        if ($this->signingKey === '') {
             $this->bootError = 'COPILOT_SESSION_KEY environment variable is required.';
             return;
         }
@@ -82,32 +88,43 @@ final class CoPilotRestController
             $this->bootError = $loggingError;
             return;
         }
+    }
 
-        // Resolve the evidence source via the Track 1 factory. The pid is not
-        // known at controller boot; pass 0 as a placeholder — the factory's
-        // resolution is flag-driven and pid-independent in v1. The factory is
-        // held by the service for span-attribute tagging on each request.
-        $evidenceSourceFactory = new EvidenceSourceFactory($clock, $logger);
+    /**
+     * Build the per-request CoPilotService. The service is rebuilt for each
+     * request because the FHIR-mode evidence source closure captures the
+     * authenticated user id (the SmartFhirClient is bound to a specific
+     * (userId, iss) pair). When COPILOT_FHIR_CLIENT_ENABLED is off the
+     * closure is null and the factory falls back to SQL — same path as
+     * before this refactor, just lifted out of __construct().
+     */
+    private function buildService(int $userId): CoPilotService
+    {
+        // Track 5 deviation #2: pass the SMART-backed FHIR closure into the
+        // factory when COPILOT_FHIR_CLIENT_ENABLED=1. The closure captures
+        // $userId so the SmartFhirClient is bound to the authenticated user.
+        $fhirSourceFactory = FhirSourceFactoryBuilder::build($userId, $this->clock, $this->logger);
+        $evidenceSourceFactory = new EvidenceSourceFactory($this->clock, $this->logger, $fhirSourceFactory);
 
         // Track 7 #1 Phase 2.1: deterministic chart-context token budget
         // allocator. Single-tenant; reads COPILOT_CHART_TOKEN_BUDGET once.
         $tokenBudgetAllocator = new TokenBudgetAllocator(
             tokenCounter: new TokenCounter(),
             config: TokenBudgetConfig::fromEnvironment(),
-            clock: $clock,
-            logger: $logger,
+            clock: $this->clock,
+            logger: $this->logger,
         );
 
-        $this->service = new CoPilotService(
-            sessionManager:    new CoPilotSessionManager($clock, $logger, $signingKey),
+        return new CoPilotService(
+            sessionManager:    new CoPilotSessionManager($this->clock, $this->logger, $this->signingKey),
             evidenceAssembler: $evidenceSourceFactory->forPatient(0),
-            verificationLayer: new VerificationLayer($logger),
-            llmClient:         new OpenRouterClient($apiKey, $logger, $llmModel, $llmBaseUrl),
-            validator:         new PostGenerationValidator($logger),
-            logger:            $logger,
-            observability:     LangfuseObservabilityFactory::createFromEnvironment($logger),
+            verificationLayer: new VerificationLayer($this->logger),
+            llmClient:         new OpenRouterClient($this->apiKey, $this->logger, $this->llmModel, $this->llmBaseUrl),
+            validator:         new PostGenerationValidator($this->logger),
+            logger:            $this->logger,
+            observability:     LangfuseObservabilityFactory::createFromEnvironment($this->logger),
             tokenBudgetAllocator: $tokenBudgetAllocator,
-            cache:             new BriefingCache($logger),
+            cache:             new BriefingCache($this->logger),
             evidenceSourceFactory: $evidenceSourceFactory,
         );
     }
@@ -135,10 +152,7 @@ final class CoPilotRestController
         }
 
         try {
-            $response = $this->service?->issueSession($userId, $pid);
-            if ($response === null) {
-                return $this->errorResponse(503, 'ERR_CONFIG_MISSING', 'Co-pilot is not configured.');
-            }
+            $response = $this->buildService($userId)->issueSession($userId, $pid);
             return $response->toArray();
         } catch (\Throwable $e) {
             return $this->errorResponse(500, 'ERR_INTERNAL', 'Failed to issue session');
@@ -173,10 +187,7 @@ final class CoPilotRestController
         }
 
         try {
-            $response = $this->service?->getBriefing($token, $userId, $pid);
-            if ($response === null) {
-                return $this->errorResponse(503, 'ERR_CONFIG_MISSING', 'Co-pilot is not configured.');
-            }
+            $response = $this->buildService($userId)->getBriefing($token, $userId, $pid);
             return $response->toArray();
         } catch (InvalidSessionException $e) {
             return $this->errorResponse(401, 'ERR_INVALID_SESSION', 'Invalid or expired co-pilot session token', true);
@@ -236,10 +247,7 @@ final class CoPilotRestController
         }
 
         try {
-            $response = $this->service?->clarify($token, $userId, $pid, $question);
-            if ($response === null) {
-                return $this->errorResponse(503, 'ERR_CONFIG_MISSING', 'Co-pilot is not configured.');
-            }
+            $response = $this->buildService($userId)->clarify($token, $userId, $pid, $question);
             return $response->toArray();
         } catch (InvalidSessionException $e) {
             return $this->errorResponse(401, 'ERR_INVALID_SESSION', 'Invalid or expired co-pilot session token', true);

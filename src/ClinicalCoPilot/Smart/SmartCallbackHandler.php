@@ -2,7 +2,7 @@
 
 /**
  * SmartCallbackHandler — handles the second leg of the EHR-launched OAuth
- * dance: state validation + code exchange.
+ * dance: state validation + code exchange + id_token JWKS verification.
  *
  * Inputs (from the EHR's redirect to redirect_uri):
  *   - code:  the authorization code to exchange.
@@ -12,16 +12,20 @@
  *   - Looks up SMART configuration via SmartDiscoveryCache.
  *   - POSTs to token_endpoint with grant_type=authorization_code, code,
  *     redirect_uri, client_id, client_secret, code_verifier.
+ *   - When the response includes an id_token, verifies the signature
+ *     against the EHR's JWKS via SmartIdTokenVerifier (RS256/RS384/RS512
+ *     allowlist; alg=none and HS* rejected). Standard claims (iss, aud,
+ *     sub, exp, iat) are also enforced. A failure throws
+ *     SmartLaunchFailedException — no token is persisted.
  *   - Persists the resulting access_token / refresh_token / id_token via
  *     SmartTokenStore.
  *   - Returns the freshly-stored SmartToken to the caller (the entry-point
  *     redirects to the Co-Pilot panel).
  *
- * The handler does NOT cryptographically validate the id_token signature
- * against the EHR's JWKS in v1. We extract the `sub` / `iss` / `aud` claims
- * for telemetry but rely on the TLS-secured token-endpoint POST + state
- * binding for the trust boundary. Full JWKS validation is a follow-up
- * (tracked in capability matrix).
+ * SECURITY: id_token verification is the cryptographic gate that binds the
+ * SMART launch to a specific upstream user. Without it, a token-endpoint
+ * MITM could swap in a forged id_token and we'd accept it. See
+ * SmartIdTokenVerifier for the full threat model.
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
@@ -42,6 +46,16 @@ use Psr\Clock\ClockInterface;
 
 final class SmartCallbackHandler
 {
+    /**
+     * @param SmartIdTokenVerifier|null $idTokenVerifier When the upstream
+     *   token response includes an id_token AND $idTokenVerifier is non-null,
+     *   the JWT is cryptographically verified against the EHR's JWKS. Null
+     *   is permitted for the legacy test path (no id_token in fixture
+     *   payload); a non-null verifier is REQUIRED in production. If the
+     *   token response carries an id_token but no verifier is wired, the
+     *   handler throws SmartLaunchFailedException — silent skip would
+     *   defeat the security gate.
+     */
     public function __construct(
         private readonly SmartClientConfig $config,
         private readonly SmartDiscoveryCache $discovery,
@@ -49,6 +63,7 @@ final class SmartCallbackHandler
         private readonly SmartTokenStore $tokenStore,
         private readonly ClientInterface $httpClient,
         private readonly ClockInterface $clock,
+        private readonly ?SmartIdTokenVerifier $idTokenVerifier = null,
     ) {
     }
 
@@ -107,11 +122,46 @@ final class SmartCallbackHandler
             'code_verifier' => $codeVerifier,
         ]);
 
+        // Cryptographic gate: if the EHR returned an id_token, verify it
+        // against the EHR's JWKS BEFORE persisting. A token response that
+        // carries an id_token but no verifier is wired is a production
+        // misconfiguration — fail closed rather than persist an unverified
+        // user-binding.
+        if (isset($payload['id_token']) && is_string($payload['id_token']) && $payload['id_token'] !== '') {
+            if ($this->idTokenVerifier === null) {
+                throw new SmartLaunchFailedException(
+                    'SMART id_token present but no verifier wired; refusing to persist unverified token.',
+                );
+            }
+            $jwksUri = $this->resolveJwksUri($iss, $smartConfig);
+            $this->idTokenVerifier->verify(
+                idToken: $payload['id_token'],
+                expectedIss: $iss,
+                jwksUri: $jwksUri,
+                expectedAud: $credentials['client_id'],
+            );
+        }
+
         $token = $this->buildTokenFromPayload($userId, $iss, $payload);
         $this->tokenStore->save($token);
         $this->session->clearLaunchContext();
 
         return $token;
+    }
+
+    /**
+     * Resolve the EHR's JWKS URI. Discovery doc's `jwks_uri` is preferred;
+     * falls back to `${iss}/.well-known/jwks.json` per OIDC convention.
+     *
+     * @param array<string, mixed> $smartConfig
+     */
+    private function resolveJwksUri(string $iss, array $smartConfig): string
+    {
+        $jwksUri = $smartConfig['jwks_uri'] ?? null;
+        if (is_string($jwksUri) && $jwksUri !== '') {
+            return $jwksUri;
+        }
+        return rtrim($iss, '/') . '/.well-known/jwks.json';
     }
 
     /**

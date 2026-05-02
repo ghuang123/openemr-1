@@ -26,6 +26,8 @@ use OpenEMR\ClinicalCoPilot\Smart\Exception\SmartDisabledException;
 use OpenEMR\ClinicalCoPilot\Smart\SmartCallbackHandler;
 use OpenEMR\ClinicalCoPilot\Smart\SmartClientConfig;
 use OpenEMR\ClinicalCoPilot\Smart\SmartDiscoveryCache;
+use OpenEMR\ClinicalCoPilot\Smart\SmartIdTokenVerifier;
+use OpenEMR\ClinicalCoPilot\Smart\SmartJwksCache;
 use OpenEMR\ClinicalCoPilot\Smart\SmartSessionAdapter;
 use OpenEMR\ClinicalCoPilot\Smart\SmartTokenStore;
 use OpenEMR\Common\Crypto\CryptoGen;
@@ -68,6 +70,28 @@ try {
         }
     };
 
+    // Cryptographic gate: id_token JWKS verifier. The JWKS cache is APCU-
+    // backed (24h TTL) and shares the same fetcher pattern as discovery —
+    // a Guzzle GET against the resolved jwks_uri. Without this, a token
+    // endpoint MITM could forge the user-binding claim.
+    $jwksCache = new SmartJwksCache(
+        function (string $jwksUri) use ($httpClient): array {
+            $response = $httpClient->request('GET', $jwksUri, [
+                'headers' => ['Accept' => 'application/json'],
+                'connect_timeout' => 10,
+                'timeout' => 20,
+            ]);
+            $body = (string) $response->getBody();
+            $decoded = json_decode($body, true);
+            if (!is_array($decoded)) {
+                throw new \RuntimeException('JWKS endpoint returned non-JSON');
+            }
+            /** @var array<string, mixed> $decoded */
+            return $decoded;
+        },
+    );
+    $idTokenVerifier = new SmartIdTokenVerifier($jwksCache, $clock);
+
     $handler = new SmartCallbackHandler(
         config: $config,
         discovery: $discovery,
@@ -75,6 +99,7 @@ try {
         tokenStore: $tokenStore,
         httpClient: $httpClient,
         clock: $clock,
+        idTokenVerifier: $idTokenVerifier,
     );
 
     $handler->handle($code, $state);
