@@ -17,13 +17,25 @@ namespace OpenEMR\Tests\E2e\Login;
 /**
  * Static credential constants used by E2E login helpers.
  *
- * These match the default development-easy seeded admin account.
+ * Reads from env vars E2E_LOGIN_USER / E2E_LOGIN_PASS so the same test suite
+ * can run against both local Docker (admin/pass) and remote deployments
+ * (set via -e flags or phpunit.xml env overrides).
  */
 final class LoginTestData
 {
-    /** Default admin username for the development-easy Docker environment. */
+    /** Admin username — overridden by E2E_LOGIN_USER env var. */
     public const string username = 'admin';
 
-    /** Default admin password for the development-easy Docker environment. */
+    /** Admin password — overridden by E2E_LOGIN_PASS env var. */
     public const string password = 'pass';
+
+    public static function getUsername(): string
+    {
+        return getenv('E2E_LOGIN_USER') ?: self::username;
+    }
+
+    public static function getPassword(): string
+    {
+        return getenv('E2E_LOGIN_PASS') ?: self::password;
+    }
 }

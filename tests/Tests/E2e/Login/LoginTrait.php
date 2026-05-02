@@ -79,7 +79,7 @@ trait LoginTrait
         $this->base();
 
         try {
-            $this->login(LoginTestData::username, LoginTestData::password);
+            $this->login(LoginTestData::getUsername(), LoginTestData::getPassword());
 
             // Verify we are no longer on the login page
             $currentUrl = $this->client->getCurrentURL();

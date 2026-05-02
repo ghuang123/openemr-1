@@ -83,7 +83,7 @@ trait CoPilotPatientFinderTrait
 
         try {
             $loginStart = microtime(true);
-            $this->login(LoginTestData::username, LoginTestData::password);
+            $this->login(LoginTestData::getUsername(), LoginTestData::getPassword());
             $loginMs = (int) ((microtime(true) - $loginStart) * 1000);
             fwrite(STDERR, "[METRIC] login_ms={$loginMs}\n");
             $this->assertLessThanOrEqual(
@@ -140,7 +140,7 @@ trait CoPilotPatientFinderTrait
         $this->base();
 
         try {
-            $this->login(LoginTestData::username, LoginTestData::password);
+            $this->login(LoginTestData::getUsername(), LoginTestData::getPassword());
             [$fname, $lname] = $this->openFinderAndResolveFirstPatient();
             $this->clickPatientLink($fname, $lname);
 

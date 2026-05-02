@@ -45,7 +45,7 @@ class CoPilotPanelTest extends PantherTestCase
         parent::setUp();
         if (static::$sharedClient === null) {
             $this->base();
-            $this->login(LoginTestData::username, LoginTestData::password);
+            $this->login(LoginTestData::getUsername(), LoginTestData::getPassword());
             static::$sharedClient = $this->client;
         } else {
             $this->client = static::$sharedClient;
