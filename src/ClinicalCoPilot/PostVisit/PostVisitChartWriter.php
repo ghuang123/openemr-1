@@ -95,6 +95,7 @@ class PostVisitChartWriter
                     'error_code' => null,
                     'error' => null,
                     'external_id' => $externalId,
+                    'committed_at_utc' => gmdate('Y-m-d\TH:i:s\Z'),
                 ];
                 $this->audit($userId, $proposal, 1, 'committed', null);
                 return $committed;
@@ -138,6 +139,7 @@ class PostVisitChartWriter
                 'error_code' => null,
                 'error' => null,
                 'external_id' => $externalId,
+                'committed_at_utc' => gmdate('Y-m-d\TH:i:s\Z'),
             ];
             $this->audit($userId, $proposal, 1, 'committed', null);
             return $committed;

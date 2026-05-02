@@ -3652,7 +3652,13 @@
                 } else if (status === 'failed') {
                     $status.text(CP._cleanInlineText(outcome.error || 'Commit failed.')).removeClass('cp-review-inline-status--ok cp-review-inline-status--warn').addClass('cp-review-inline-status--err');
                 } else {
-                    $status.text('Saved to chart.').removeClass('cp-review-inline-status--warn cp-review-inline-status--err').addClass('cp-review-inline-status--ok');
+                    var ts = outcome.committed_at_utc
+                        ? new Date(outcome.committed_at_utc).toLocaleString()
+                        : new Date().toLocaleString();
+                    $status.text('Updated by session summary • ' + ts)
+                        .attr('title', 'This chart field was updated by the AI session summary')
+                        .removeClass('cp-review-inline-status--warn cp-review-inline-status--err')
+                        .addClass('cp-review-inline-status--ok');
                 }
             });
         }).fail(function (xhr) {
