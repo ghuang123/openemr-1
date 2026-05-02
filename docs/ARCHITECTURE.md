@@ -18,7 +18,7 @@ PHP code.
 
 | File | Role |
 |---|---|
-| `interface/patient_file/summary/clinical_copilot_ajax.php` | Session-authenticated AJAX handler for the patient chart panel; handles `session`, `briefing`, `clarify`, `langfuse_health`, and all voice-scribe actions |
+| `interface/patient_file/summary/clinical_copilot_ajax.php` | Session-authenticated AJAX handler for the patient chart panel; handles `session`, `briefing_stream` (legacy: `briefing`), `clarify`, `langfuse_health`, `chart_commit`, `summarize_visit`, `proposal_review`, `record_action_edit`, and all voice-scribe actions |
 | `src/ClinicalCoPilot/Controller/CoPilotRestController.php` | REST API controller; exposes `POST /api/copilot/session`, `/briefing`, and `/clarify` |
 
 ### Core Service
@@ -56,7 +56,7 @@ PHP code.
 
 | Class | Role |
 |---|---|
-| `Llm/OpenRouterClient` | cURL-based HTTP client. Default model: `anthropic/claude-sonnet-4.6`; fallback: `google/gemini-3.1-pro` on 429/5xx. 45 s timeout, 800 max output tokens, temperature 0.2. |
+| `Llm/OpenRouterClient` | cURL-based HTTP client. Default model: `anthropic/claude-sonnet-4.6`; fallback chain: `google/gemini-2.5-flash` → `deepseek/deepseek-chat` → `moonshotai/kimi-k2` (tried in order on transient errors). 45 s timeout, 800 max output tokens, temperature 0.2. |
 | `Llm/PromptRegistry` | Versioned static prompt factory. `VERSION` is stamped onto every trace. |
 | `Llm/FakeLlmClient` | Deterministic fixture client used in unit tests. |
 
@@ -127,7 +127,7 @@ PHP code.
 6. `TokenBudgetAllocator` compresses oversized slices against `COPILOT_CHART_TOKEN_BUDGET` (default 8000 tokens); throws `VerificationBlockedException(CannotAnswer)` if Critical slices alone exceed the budget.
 7. `VerificationLayer::verify()` runs 11 rule blocks, produces `VerifiedBundle` with `VerificationStatus` and `ClaimFlag[]`.
 8. `PromptRegistry::buildBriefingMessages()` and `getBriefingSchema()` build the JSON-schema-constrained LLM request (controlled by `COPILOT_BRIEFING_JSON_SCHEMA_ENABLED`, default on).
-9. `OpenRouterClient::complete()` calls OpenRouter with a 45 s timeout; automatic fallback to `google/gemini-3.1-pro` on 429/5xx.
+9. `OpenRouterClient::complete()` calls OpenRouter with a 45 s timeout; automatic fallback to `google/gemini-2.5-flash` on 429/5xx.
 10. `PostGenerationValidator` checks the structured output; schema violations fall back to `buildSafeFallbackStructured()`.
 11. `BriefingTemplate::render()` produces the 3-section markdown layout (TODAY / ATTENTION / KEY CONTEXT).
 12. `BriefingCache::put()` stores the result keyed by evidence hash + prompt version.
@@ -162,7 +162,7 @@ All tables use `CREATE TABLE IF NOT EXISTS` and are safe to re-run.
 | Table | Schema file | Purpose |
 |---|---|---|
 | `copilot_session` | `sql/copilot_session.sql` | Voice/scribe session lifecycle (`id` UUID, `pid`, `user_id`, `mode`, `status`, timestamps). |
-| `copilot_transcript_event` | `sql/copilot_session.sql` (base) + `sql/copilot_voice_scribe.sql` (ALTER) | Append-only event stream; `event_type` ENUM includes `final`, `audio_chunk_transcribed`, `insight_generated`, `injected_test`. |
+| `copilot_transcript_event` | `sql/copilot_session.sql` (base) + `sql/copilot_voice_scribe.sql` (ALTER) | Append-only event stream; `event_type` ENUM includes `interim`, `final`, `audio_chunk_transcribed`, `insight_generated`, `injected_test`. |
 | `copilot_insight_review` | `sql/copilot_voice_scribe.sql` | One row per insight card; tracks `review_status` (`pending → accepted | edited | dismissed`), `edited_text` (encrypted), `applied_to_chart`. |
 | `copilot_proposal_review` | `sql/copilot_proposal_review.sql` | Doctor review decisions for post-visit `ProposalSet` proposals; `doctor_edited_fields_json` stores edited field values. |
 | `copilot_chart_audit` | `sql/copilot_chart_audit.sql` | Immutable audit log for AI-driven chart writes; `event_type` ENUM `proposal | approval | write`; `before_value` / `after_value` are AES-256 encrypted JSON. |

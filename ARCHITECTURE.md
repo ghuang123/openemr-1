@@ -96,8 +96,8 @@ This is a deliberate constraint. ReAct loops allow a model to decide which tools
 
 The synthesis layer uses the OpenRouter API, which provides a model-agnostic routing layer over a large set of hosted models. The choice of model is controlled entirely by the `COPILOT_MODEL` environment variable — no code change required to swap models.
 
-**Primary model (code default):** `deepseek/deepseek-chat` (DeepSeek V3) — fast, low cost (~$0.27/1M input tokens)
-**Automatic fallback:** `anthropic/claude-haiku-4-5` — triggered automatically on 429 (rate limit) or 5xx responses from the primary; non-retriable errors (400/401/403) do not trigger fallback
+**Primary model (code default):** `anthropic/claude-sonnet-4.6` — strong clinical reasoning, follows verification constraints well
+**Automatic fallback chain:** `google/gemini-2.5-flash` → `deepseek/deepseek-chat` → `moonshotai/kimi-k2` — tried in order on transient errors (network failure, 429, 5xx); non-retriable errors (400/401/403) do not trigger fallback
 **Local path:** set `COPILOT_LLM_BASE_URL` to any OpenAI-compatible endpoint (e.g., Ollama) — the same client code runs; `isOpenRouter` is set to false and the fallback path is disabled
 
 Key constraints on the model:
@@ -126,7 +126,7 @@ Allowed trace fields include:
 - model ID
 - high-level status (`ok`, `partial`, `denied`, `error`)
 
-> **Not yet in traces:** per-query dollar cost estimate. Token counts are recorded; a cost multiplier lookup per model ID is the natural next step but is not implemented in the current build.
+> **Cost estimate:** `estimateCostUsd()` runs on every span and emits `openemr.copilot.estimated_cost_usd` as an OTel attribute. Returns 0.0 for `:free`-suffix models; returns `null` for paid models where per-token pricing is not yet wired. Token counts are always recorded.
 
 **Observability backend:** Langfuse, with three deployment postures sharing one code path:
 
@@ -230,7 +230,7 @@ The co-pilot backend exposes three REST endpoints, all under the standard OpenEM
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| `POST` | `/api/copilot/session` | Issue a short-lived HMAC-signed co-pilot token bound to `userId + pid`. Token lifetime: 15 minutes (900s, default; configurable via `COPILOT_SESSION_TTL_SECONDS` env var, valid range 60–7200s). |
+| `POST` | `/api/copilot/session` | Issue a short-lived HMAC-signed co-pilot token bound to `userId + pid`. Token lifetime: 60 minutes (3600s, default; configurable via `COPILOT_SESSION_TTL_SECONDS` env var, valid range 60–7200s). |
 | `POST` | `/api/copilot/briefing` | Generate or return a cached pre-visit briefing. Requires valid token. |
 | `POST` | `/api/copilot/clarify` | Answer a same-session clarification question. Requires valid token + same `pid`. |
 

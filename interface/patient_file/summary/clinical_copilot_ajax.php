@@ -804,6 +804,7 @@ try {
                     ],
                 ]));
             }
+            break;
         case 'proposal_review':
             $proposalId = trim(is_string($_POST['proposal_id'] ?? null) ? $_POST['proposal_id'] : '');
             $reviewStatus = trim(is_string($_POST['review_status'] ?? null) ? $_POST['review_status'] : '');

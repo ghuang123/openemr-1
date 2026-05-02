@@ -28,12 +28,13 @@ declare(strict_types=1);
 namespace OpenEMR\ClinicalCoPilot\Verification;
 
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceBundle;
+use OpenEMR\ClinicalCoPilot\Llm\PromptRegistry;
 use Psr\Log\LoggerInterface;
 
 final class VerificationLayer
 {
     /** Prompt registry version string forwarded into every VerifiedBundle. */
-    private const PROMPT_VERSION = '1.0.0';
+    private const PROMPT_VERSION = PromptRegistry::VERSION;
 
     /**
      * Vitals older than this threshold cannot support present-tense framing.
