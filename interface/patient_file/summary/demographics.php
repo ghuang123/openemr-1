@@ -2157,6 +2157,10 @@ $oemr_ui = new OemrUI($arrOeUiSettings);
             'csrf'        => $getCsrfToken(),
             'ajaxUrl'     => 'clinical_copilot_ajax.php?site=' . urlencode($cpSiteId),
             'patientName' => $cpPatientName,
+            // Closed-loop edit-delta capture. Off by default; flip
+            // COPILOT_EDIT_DELTA_ENABLED=1 to expose the per-action
+            // Edit / Done / Discard controls and the AJAX endpoint.
+            'cpEditDeltaEnabled' => ((string) (getenv('COPILOT_EDIT_DELTA_ENABLED') ?: '0') === '1'),
         ]);
     endif;
     ?>

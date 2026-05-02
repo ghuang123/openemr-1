@@ -2,10 +2,14 @@
   Clinical Co-Pilot — patient chart panel.
 
   Variables:
-    pid         int     Patient identifier
-    csrf        string  CSRF token for POST requests
-    ajaxUrl     string  URL to clinical_copilot_ajax.php
-    patientName string  Escaped display name (already text-escaped by PHP)
+    pid                 int     Patient identifier
+    csrf                string  CSRF token for POST requests
+    ajaxUrl             string  URL to clinical_copilot_ajax.php
+    patientName         string  Escaped display name (already text-escaped by PHP)
+    cpEditDeltaEnabled  bool    When true, render per-action Edit/Done/Discard
+                                controls that record edit-deltas via the
+                                record_action_edit AJAX endpoint. Off by
+                                default — see COPILOT_EDIT_DELTA_ENABLED.
 #}
 <style>
 /* ── Co-Pilot Design Tokens ───────────────────────────────────────────── */
@@ -656,6 +660,89 @@
 }
 .cp-action-show-more[hidden] { display: none !important; }
 
+/* ── Edit-on-accept (closed-loop) controls ─────────────────────────────── */
+/* Only rendered when editDeltaEnabled is true. The textarea is hidden by   */
+/* default; clicking "Edit" reveals it and stretches the row vertically.    */
+.cp-action-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+    align-items: center;
+}
+.cp-action-controls[hidden] { display: none !important; }
+
+.cp-action-btn {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 9px;
+    background: transparent;
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-sm);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--cp-text-secondary);
+    cursor: pointer;
+    transition: background 120ms, border-color 120ms, color 120ms;
+    letter-spacing: .02em;
+}
+.cp-action-btn:hover {
+    background: var(--cp-ground);
+    border-color: #8da3b7;
+    color: var(--cp-text);
+}
+.cp-action-btn:focus-visible {
+    outline: 2px solid var(--cp-navy);
+    outline-offset: 1px;
+}
+.cp-action-btn--done    { color: var(--cp-teal);   border-color: var(--cp-teal); }
+.cp-action-btn--discard { color: var(--cp-rose);   border-color: var(--cp-rose); }
+
+.cp-action-textarea {
+    display: block;
+    width: 100%;
+    margin-top: 6px;
+    padding: 6px 8px;
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-sm);
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--cp-text);
+    resize: vertical;
+    min-height: 48px;
+}
+.cp-action-textarea[hidden] { display: none !important; }
+
+.cp-action-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 50px;
+    background: var(--cp-ground);
+    color: var(--cp-text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .02em;
+}
+.cp-action-chip--saved   { background: rgba(26, 107, 92, 0.10);  color: var(--cp-teal); }
+.cp-action-chip--discarded { background: rgba(196, 76, 90, 0.10); color: var(--cp-rose); }
+.cp-action-chip--error   { background: rgba(196, 76, 90, 0.10); color: var(--cp-rose); }
+
+/* When a row is "saved" we soften it visually so the doctor's eye moves on. */
+.cp-action-list li.cp-action-item--saved .cp-action-text {
+    color: var(--cp-text-secondary);
+    text-decoration: line-through;
+    text-decoration-color: var(--cp-border);
+}
+.cp-action-list li.cp-action-item--discarded .cp-action-text {
+    color: var(--cp-text-secondary);
+    text-decoration: line-through;
+    text-decoration-color: var(--cp-rose);
+    opacity: 0.7;
+}
+
 /* ── Session Control Bar ──────────────────────────────────────────────── */
 .cp-session-ctrl {
     display: flex;
@@ -734,6 +821,128 @@
     word-break: break-word;
 }
 .cp-transcript-interim {
+    color: var(--cp-muted);
+    font-style: italic;
+}
+
+/* ── Voice-Scribe Insight Rail ────────────────────────────────────────── */
+.cp-insight-rail {
+    margin-top: 8px;
+    padding: 10px 12px;
+    background: var(--cp-ground);
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-sm);
+}
+.cp-insight-rail-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+}
+.cp-insight-rail-title {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: var(--cp-text-secondary);
+}
+.cp-insight-rail-poll {
+    font-size: 11px;
+    color: var(--cp-muted);
+}
+.cp-insight-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.cp-insight-item {
+    padding: 8px 10px;
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-sm);
+    background: var(--cp-surface);
+    transition: opacity 200ms, border-color 200ms;
+}
+.cp-insight-item--accepted { border-color: var(--cp-teal); background: rgba(26, 107, 92, 0.04); }
+.cp-insight-item--edited   { border-color: #b58900; background: rgba(181, 137, 0, 0.06); }
+.cp-insight-item--dismissed { opacity: 0.55; }
+.cp-insight-kind {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: var(--cp-ground);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: var(--cp-text-secondary);
+    margin-bottom: 4px;
+}
+.cp-insight-kind--red_flag { background: #fee2e2; color: #b91c1c; }
+.cp-insight-text {
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--cp-text);
+    margin: 4px 0 4px;
+}
+.cp-insight-quote {
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--cp-muted);
+    font-style: italic;
+    border-left: 2px solid var(--cp-border);
+    padding-left: 6px;
+    margin: 0;
+}
+.cp-insight-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+}
+.cp-insight-actions button {
+    flex: 1;
+    padding: 4px 8px;
+    border-radius: 3px;
+    border: 1px solid var(--cp-border);
+    background: var(--cp-surface);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--cp-text);
+    cursor: pointer;
+    transition: background 150ms, border-color 150ms;
+}
+.cp-insight-actions button:hover { border-color: var(--cp-teal); color: var(--cp-teal); }
+.cp-insight-edit-area {
+    display: none;
+    margin-top: 6px;
+}
+.cp-insight-edit-area.cp-insight-edit-area--open { display: block; }
+.cp-insight-edit-area textarea {
+    width: 100%;
+    min-height: 56px;
+    padding: 6px 8px;
+    border: 1px solid var(--cp-border);
+    border-radius: 3px;
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 1.4;
+    resize: vertical;
+}
+.cp-insight-edit-area .cp-insight-save-btn {
+    margin-top: 4px;
+    padding: 4px 12px;
+    border-radius: 3px;
+    border: 1px solid var(--cp-teal);
+    background: var(--cp-teal);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.cp-insight-empty {
+    font-size: 12px;
     color: var(--cp-muted);
     font-style: italic;
 }
@@ -1371,6 +1580,18 @@
                          class="cp-transcript"
                          aria-live="polite"
                          aria-atomic="false"></div>
+
+                    {# Voice-scribe insight rail — populated by /session_record_generate_insights polling. #}
+                    <div id="cp-insight-rail" class="cp-insight-rail" hidden aria-live="polite">
+                        <div class="cp-insight-rail-header">
+                            <span class="cp-insight-rail-title">In-Visit Insights</span>
+                            <span id="cp-insight-rail-poll" class="cp-insight-rail-poll" aria-live="polite"></span>
+                        </div>
+                        <ul id="cp-insight-list" class="cp-insight-list"></ul>
+                        <p id="cp-insight-empty" class="cp-insight-empty" hidden>
+                            Listening — insights will appear after about a minute of dialogue.
+                        </p>
+                    </div>
                 </div>
             </div>
         </div>{# /cp-state-briefed #}
@@ -1388,6 +1609,7 @@
         pid:     {{ pid|json_encode|raw }},
         csrf:    {{ csrf|json_encode|raw }},
         ajaxUrl: {{ ajaxUrl|json_encode|raw }},
+        editDeltaEnabled: {{ (cpEditDeltaEnabled ?? false)|json_encode|raw }},
 
         /* runtime state */
         phase:      'idle',   /* idle|session-loading|ready|briefing-loading|briefed|clarifying|expired|error */
@@ -1443,6 +1665,21 @@
         $sessionTimer:      null,
         $transcriptSection: null,
         $transcript:        null,
+        $insightRail:       null,
+        $insightList:       null,
+        $insightEmpty:      null,
+        $insightRailPoll:   null,
+
+        /* Voice-scribe runtime state — populated only when COPILOT_VOICE_SCRIBE_ENABLED=1 */
+        _voiceScribeEnabled:    false,
+        _voiceMediaRecorder:    null,
+        _voiceMediaStream:      null,
+        _voiceAudioChunkSeq:    0,
+        _voiceInsightTimer:     null,
+        _voiceInsightPollTimer: null,
+        _voiceSessionMaxTimer:  null,
+        _voiceInsightInFlight:  false,
+        _voiceRenderedInsightIds: {},
         $followupPresets:   null,
         $postVisitReviewSection: null,
         $reviewSubtext:     null,
@@ -1498,6 +1735,10 @@
         CP.$sessionTimer      = $('#cp-session-timer');
         CP.$transcriptSection = $('#cp-transcript-section');
         CP.$transcript        = $('#cp-transcript');
+        CP.$insightRail       = $('#cp-insight-rail');
+        CP.$insightList       = $('#cp-insight-list');
+        CP.$insightEmpty      = $('#cp-insight-empty');
+        CP.$insightRailPoll   = $('#cp-insight-rail-poll');
         CP.$followupPresets   = $('#cp-followup-presets');
         CP.$postVisitReviewSection = $('#cp-postvisit-review-section');
         CP.$reviewSubtext     = $('#cp-review-subtext');
@@ -1601,6 +1842,30 @@
         });
         CP.$clinicianActionsMore.on('click', function () {
             CP._toggleActionList('clinician');
+        });
+
+        /* Edit-on-accept handlers (gated by editDeltaEnabled at render time). */
+        /* Delegated off the clinician-actions list so dynamically rendered    */
+        /* <li> rows pick up the binding without a per-render rebind.          */
+        CP.$clinicianActionsList.on('click', '.cp-action-btn--edit', function () {
+            var $item = $(this).closest('li');
+            var $textarea = $item.find('.cp-action-textarea');
+            $textarea.prop('hidden', !$textarea.prop('hidden'));
+            if (!$textarea.prop('hidden')) {
+                $textarea.trigger('focus');
+            }
+        });
+        CP.$clinicianActionsList.on('click', '.cp-action-btn--done', function () {
+            var $item = $(this).closest('li');
+            var $textarea = $item.find('.cp-action-textarea');
+            var aiDraft = $item.attr('data-ai-draft') || '';
+            var doctorFinal = String($textarea.val() || '');
+            var outcome = (doctorFinal !== aiDraft) ? 'accepted_edited' : 'accepted_unedited';
+            CP._postActionEdit($item, outcome, doctorFinal);
+        });
+        CP.$clinicianActionsList.on('click', '.cp-action-btn--discard', function () {
+            var $item = $(this).closest('li');
+            CP._postActionEdit($item, 'discarded', null);
         });
 
         /* Focus trap */
@@ -2114,14 +2379,53 @@
             CP.$patientQuestionsCard,
             CP.$patientQuestionsList,
             CP.$patientQuestionsMore,
-            patientQuestions
+            patientQuestions,
+            null /* surface — patient questions are not yet captured as edit-deltas */
         );
         CP._renderActionList(
             CP.$clinicianActionsCard,
             CP.$clinicianActionsList,
             CP.$clinicianActionsMore,
-            clinicianActions
+            clinicianActions,
+            'clinician_action'
         );
+    };
+
+    /*
+     * Stopgap UUIDv4-shaped draft id derived from (trace_id, text, index).
+     *
+     * When BriefingResponse grows a structured per-action field carrying a
+     * server-side UUID we should switch to that. Until then this client-side
+     * derivation is stable for a single (trace, text, index) tuple, which is
+     * exactly what the score discriminator needs to deduplicate retries
+     * within the same briefing render.
+     *
+     * Output shape: 8-4-4-4-12 hex with the version nibble forced to 4 and
+     * the variant nibble forced to '8' so the AJAX UUIDv4 regex accepts it.
+     */
+    CP._deriveDraftId = function (traceId, text, index) {
+        var seed = String(traceId || 'no-trace') + '|' + String(index) + '|' + String(text || '');
+        // Cheap 64-bit-ish hash using two FNV-1a variants. Sufficient for
+        // discriminator stability; not security-sensitive.
+        var h1 = 0x811c9dc5, h2 = 0xcbf29ce4;
+        for (var i = 0; i < seed.length; i++) {
+            var c = seed.charCodeAt(i);
+            h1 ^= c; h1 = (h1 * 0x01000193) >>> 0;
+            h2 ^= c; h2 = (h2 * 0x100000001b3) >>> 0;
+        }
+        var hex = ('00000000' + h1.toString(16)).slice(-8) +
+                  ('00000000' + h2.toString(16)).slice(-8);
+        // Pad to 32 hex chars by repeating + slicing for determinism.
+        while (hex.length < 32) { hex += hex; }
+        hex = hex.slice(0, 32);
+        // Force version=4 and variant=8 nibbles so the canonical UUIDv4
+        // regex on the server (preg_match('/^...4[a-f0-9]{3}-[89ab].../')
+        // accepts the value.
+        return hex.slice(0, 8) + '-' +
+               hex.slice(8, 12) + '-' +
+               '4' + hex.slice(13, 16) + '-' +
+               '8' + hex.slice(17, 20) + '-' +
+               hex.slice(20, 32);
     };
 
     /*
@@ -2173,7 +2477,7 @@
 
     CP._TIER_RANK = { 'critical': 0, 'urgent': 1, 'standard': 2 };
 
-    CP._renderActionList = function ($card, $list, $moreBtn, items) {
+    CP._renderActionList = function ($card, $list, $moreBtn, items, surface) {
         var normalizedItems;
         $list.empty();
 
@@ -2203,13 +2507,57 @@
             return rankDiff !== 0 ? rankDiff : a.originalIndex - b.originalIndex;
         });
 
+        // Closed-loop edit-delta UI is only rendered for clinician actions
+        // and only when the feature flag is on. Keeping it surface-scoped
+        // means the patient-questions list (which doesn't yet have a
+        // capture surface defined) renders unchanged.
+        var editEnabled = (surface === 'clinician_action') && CP.editDeltaEnabled === true;
+        var traceId = (CP.briefingData &&
+            CP.briefingData.trace_metadata &&
+            CP.briefingData.trace_metadata.trace_id) || '';
+
         classified.forEach(function (entry, displayIndex) {
-            // <li class="cp-tier-{tier}">{text}</li>
+            // <li class="cp-tier-{tier}"> ... </li>
             // Icon is supplied via ::before pseudo-element in CSS so screen
             // readers do not double-announce the glyph alongside the text.
             var $item = $('<li>')
-                .addClass('cp-tier-' + entry.tier)
-                .text(entry.text);
+                .addClass('cp-tier-' + entry.tier);
+
+            if (editEnabled) {
+                // Stopgap: derive a UUIDv4-shaped draft id client-side. Once
+                // BriefingResponse exposes a structured per-action field the
+                // server-side id should be used instead.
+                var draftId = CP._deriveDraftId(traceId, entry.text, entry.originalIndex);
+
+                $item
+                    .attr('data-draft-id', draftId)
+                    .attr('data-field-path', 'actions[' + entry.originalIndex + ']')
+                    .attr('data-ai-draft', entry.text);
+
+                $('<span class="cp-action-text">').text(entry.text).appendTo($item);
+
+                var $controls = $('<div class="cp-action-controls">');
+                $('<textarea class="cp-action-textarea" hidden>')
+                    .val(entry.text)
+                    .appendTo($controls);
+
+                $('<button type="button" class="cp-action-btn cp-action-btn--edit">')
+                    .text('Edit')
+                    .appendTo($controls);
+                $('<button type="button" class="cp-action-btn cp-action-btn--done">')
+                    .text('Done')
+                    .appendTo($controls);
+                $('<button type="button" class="cp-action-btn cp-action-btn--discard">')
+                    .text('Discard')
+                    .appendTo($controls);
+
+                $controls.appendTo($item);
+            } else {
+                // Legacy render — preserves S1 tier-color borders and the
+                // exact DOM that pre-flag tests assert against.
+                $item.text(entry.text);
+            }
+
             if (displayIndex >= CP._INITIAL_ACTION_VISIBLE) {
                 $item.addClass('cp-action-item--collapsed');
             }
@@ -2227,6 +2575,72 @@
         } else {
             $moreBtn.prop('hidden', true);
         }
+    };
+
+    /* ── Edit-on-accept handlers ─────────────────────────────────────────── */
+    CP._postActionEdit = function ($item, outcome, doctorFinal) {
+        var traceId = (CP.briefingData &&
+            CP.briefingData.trace_metadata &&
+            CP.briefingData.trace_metadata.trace_id) || '';
+        var draftId = $item.attr('data-draft-id') || '';
+        var fieldPath = $item.attr('data-field-path') || '';
+        var aiDraft = $item.attr('data-ai-draft') || '';
+        var workflowSession = (CP.briefingData &&
+            CP.briefingData.trace_metadata &&
+            CP.briefingData.trace_metadata.copilot_workflow_session_id) || '';
+
+        if (!traceId || !draftId) {
+            CP._setActionChip($item, 'error', 'Cannot save (missing trace)');
+            return;
+        }
+
+        var payload = {
+            csrf_token_form: CP.csrf,
+            action:          'record_action_edit',
+            pid:             CP.pid,
+            trace_id:        traceId,
+            surface:         'clinician_action',
+            field_path:      fieldPath,
+            draft_id:        draftId,
+            ai_draft:        aiDraft,
+            outcome:         outcome
+        };
+        if (workflowSession) { payload.workflow_session = workflowSession; }
+        if (doctorFinal !== null && doctorFinal !== undefined) {
+            payload.doctor_final = doctorFinal;
+        }
+
+        CP._setActionChip($item, 'saving', 'Saving...');
+
+        $.post(CP.ajaxUrl, payload)
+            .done(function (resp) {
+                if (resp && resp.ok === true) {
+                    if (outcome === 'discarded') {
+                        $item.addClass('cp-action-item--discarded');
+                        CP._setActionChip($item, 'discarded', 'Discarded');
+                    } else {
+                        $item.addClass('cp-action-item--saved');
+                        CP._setActionChip($item, 'saved', 'Saved');
+                    }
+                    // Hide the action buttons + textarea after a successful save.
+                    $item.find('.cp-action-controls').prop('hidden', true);
+                } else {
+                    CP._setActionChip($item, 'error', 'Save failed');
+                }
+            })
+            .fail(function () {
+                CP._setActionChip($item, 'error', 'Save failed');
+            });
+    };
+
+    CP._setActionChip = function ($item, kind, label) {
+        var $controls = $item.find('.cp-action-controls');
+        $controls.find('.cp-action-chip').remove();
+        var cls = 'cp-action-chip';
+        if (kind === 'saved')      { cls += ' cp-action-chip--saved'; }
+        if (kind === 'discarded')  { cls += ' cp-action-chip--discarded'; }
+        if (kind === 'error')      { cls += ' cp-action-chip--error'; }
+        $('<span>').addClass(cls).text(label).appendTo($controls);
     };
 
     CP._toggleActionList = function (which) {
