@@ -23,11 +23,13 @@ namespace OpenEMR\Tests\E2e\Xpaths;
 final class XpathsConstants
 {
     /**
-     * XPath for the patient demographics iframe (name="pat").
+     * XPath for the patient demographics iframe (name="pat_{pid}").
      *
-     * Used to locate and switch into the patient demographics content pane.
+     * OpenEMR names patient iframes "pat_{pid}" (e.g. "pat_42") when opened via
+     * the finder. This prefix match is used as a fallback when the exact PID is
+     * not known. Prefer the exact form //iframe[@name="pat_{pid}"] when possible.
      */
-    public const string PATIENT_IFRAME = '//iframe[@name="pat"]';
+    public const string PATIENT_IFRAME = '//iframe[starts-with(@name,"pat_")]';
 
     /**
      * XPath for the patient finder iframe (name="fin").

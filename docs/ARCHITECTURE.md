@@ -255,7 +255,7 @@ All tables use `CREATE TABLE IF NOT EXISTS` and are safe to re-run.
 
 ### Isolated Unit Tests (no Docker, no database)
 
-68 test files under `tests/Tests/Isolated/ClinicalCoPilot/` cover:
+63 test files under `tests/Tests/Isolated/ClinicalCoPilot/` cover:
 
 - `VerificationLayer` — all 11 rule blocks with fixture EvidenceBundles.
 - `PostGenerationValidator` — all 13 rules; structured and free-prose paths.
@@ -277,11 +277,12 @@ composer phpunit-isolated
 
 ### E2E Tests (Panther + Selenium, requires Docker)
 
-`tests/Tests/E2e/ClinicalCoPilot/CoPilotPanelTest.php` uses Symfony Panther + Chromium (the same Selenium driver used by OpenEMR's own E2E suite). It covers:
+`tests/Tests/E2e/ClinicalCoPilot/CoPilotPanelTest.php` uses Symfony Panther + Chromium via the Selenium service in `docker/development-easy/docker-compose.yml`. It covers:
 
 - Happy path: co-pilot button visible, session issued, briefing rendered.
-- Sad path: thin-evidence patient surfaces `ERR_EVIDENCE_TOO_THIN`.
-- Session expiry handling.
+- Sad path: error state UI and expiry state UI exist and contain expected elements.
+- Golden dataset: Jane Doe briefing surfaces Penicillin allergy, diabetes, and current medications; John Doe briefing handles minimal data without fabricating allergies.
+- Doctor-value contract: every patient yields a non-empty briefing, at least one action signal, and a useful answer to a follow-up question.
 - CSRF token flow (restored `$session` parameter in `collectCsrfToken` — previously broken as `$sessionOrSubject`, affected 474 callers).
 
 Run with (from `docker/development-easy/`):

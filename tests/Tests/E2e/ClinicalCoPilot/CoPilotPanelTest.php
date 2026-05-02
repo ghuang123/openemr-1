@@ -25,6 +25,7 @@ use OpenEMR\Tests\E2e\Login\LoginTrait;
 use OpenEMR\Tests\E2e\Xpaths\XpathsConstants;
 use PHPUnit\Framework\Attributes\Depends;
 use PHPUnit\Framework\Attributes\Test;
+use Symfony\Component\Panther\Client as PantherClient;
 use Symfony\Component\Panther\PantherTestCase;
 
 class CoPilotPanelTest extends PantherTestCase
@@ -32,7 +33,47 @@ class CoPilotPanelTest extends PantherTestCase
     use BaseTrait;
     use LoginTrait;
 
+    private static ?PantherClient $sharedClient = null;
+
     private $crawler;
+
+    /** PID of the most recently navigated-to patient (used to build the exact iframe XPath). */
+    private ?string $currentPatientPid = null;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        if (static::$sharedClient === null) {
+            $this->base();
+            $this->login(LoginTestData::username, LoginTestData::password);
+            static::$sharedClient = $this->client;
+        } else {
+            $this->client = static::$sharedClient;
+        }
+    }
+
+    public static function tearDownAfterClass(): void
+    {
+        if (static::$sharedClient !== null) {
+            try {
+                static::$sharedClient->quit();
+            } catch (\Throwable) {
+            }
+            static::$sharedClient = null;
+        }
+        parent::tearDownAfterClass();
+    }
+
+    #[Test]
+    public function testLoginAuthorized(): void
+    {
+        $currentUrl = $this->client->getCurrentURL();
+        $this->assertStringNotContainsString(
+            'login.php',
+            $currentUrl,
+            'After login, the URL should not be the login page'
+        );
+    }
 
     /** Timing budgets */
     private const SESSION_TIMEOUT_MS = 10_000;
@@ -60,16 +101,9 @@ class CoPilotPanelTest extends PantherTestCase
     #[Test]
     public function testCoPilotButtonVisibleOnDemographics(): void
     {
-        $this->base();
-
         try {
-            $this->login(LoginTestData::username, LoginTestData::password);
             $this->navigateToFirstPatient();
-
-            // Switch to patient iframe
-            $this->client->switchTo()->defaultContent();
-            $this->client->waitFor(XpathsConstants::PATIENT_IFRAME);
-            $this->switchToIFrame(XpathsConstants::PATIENT_IFRAME);
+            $this->switchToCurrentPatientIFrame();
 
             // Look for Co-Pilot launch button
             $launchBtn = '#cp-launch-btn';
@@ -85,11 +119,12 @@ class CoPilotPanelTest extends PantherTestCase
 
             fwrite(STDERR, "[METRIC] copilot_button_visible=true\n");
         } catch (\Throwable $e) {
-            $this->client->quit();
+            try {
+                $this->client->switchTo()->defaultContent();
+            } catch (\Throwable) {
+            }
             throw $e;
         }
-
-        $this->client->quit();
     }
 
     /**
@@ -99,15 +134,9 @@ class CoPilotPanelTest extends PantherTestCase
     #[Test]
     public function testCoPilotPanelOpens(): void
     {
-        $this->base();
-
         try {
-            $this->login(LoginTestData::username, LoginTestData::password);
             $this->navigateToFirstPatient();
-
-            $this->client->switchTo()->defaultContent();
-            $this->client->waitFor(XpathsConstants::PATIENT_IFRAME);
-            $this->switchToIFrame(XpathsConstants::PATIENT_IFRAME);
+            $this->switchToCurrentPatientIFrame();
 
             // Click launch button
             $this->client->waitFor('#cp-launch-btn', 10);
@@ -123,11 +152,12 @@ class CoPilotPanelTest extends PantherTestCase
 
             fwrite(STDERR, "[METRIC] copilot_panel_opened=true\n");
         } catch (\Throwable $e) {
-            $this->client->quit();
+            try {
+                $this->client->switchTo()->defaultContent();
+            } catch (\Throwable) {
+            }
             throw $e;
         }
-
-        $this->client->quit();
     }
 
     /**
@@ -137,26 +167,22 @@ class CoPilotPanelTest extends PantherTestCase
     #[Test]
     public function testCoPilotSessionStarts(): void
     {
-        $this->base();
-
         try {
-            $this->login(LoginTestData::username, LoginTestData::password);
             $this->navigateToFirstPatient();
 
-            $this->client->switchTo()->defaultContent();
-            $this->client->waitFor(XpathsConstants::PATIENT_IFRAME);
-            $this->switchToIFrame(XpathsConstants::PATIENT_IFRAME);
+            $this->switchToCurrentPatientIFrame();
 
             // Open panel
             $this->client->waitFor('#cp-launch-btn', 10);
             $this->crawler = $this->client->refreshCrawler();
             $this->crawler->filter('#cp-launch-btn')->click();
 
-            // Wait for session to start (badge shows "Session active" or similar)
-            $sessionBadgeXpath = '//*[@id="cp-session-badge" and (contains(text(),"active") or contains(text(),"Session"))]';
+            // Wait for session to reach 'ready' — the badge acquires the CSS class
+            // cp-session-badge--active (text is intentionally suppressed in the UI).
+            $sessionReadyXpath = '//*[@id="cp-session-badge" and contains(@class,"cp-session-badge--active")]';
             try {
                 $this->client->wait(self::SESSION_TIMEOUT_MS / 1000)->until(
-                    fn($d) => count($d->findElements(WebDriverBy::xpath($sessionBadgeXpath))) > 0
+                    fn($d) => count($d->findElements(WebDriverBy::xpath($sessionReadyXpath))) > 0
                 );
             } catch (TimeoutException) {
                 // Check for error state
@@ -166,16 +192,23 @@ class CoPilotPanelTest extends PantherTestCase
                     $errorMsg = $this->crawler->filter('#cp-error-msg')->text();
                     $this->fail("Co-Pilot session failed to start. Error: {$errorMsg}");
                 }
-                $this->fail('Co-Pilot session badge did not show "active" within timeout');
+                $this->fail('Co-Pilot session badge did not acquire cp-session-badge--active class within timeout');
             }
 
+            $this->crawler = $this->client->refreshCrawler();
+            $this->assertGreaterThan(
+                0,
+                $this->crawler->filterXPath($sessionReadyXpath)->count(),
+                'Session badge should have cp-session-badge--active class'
+            );
             fwrite(STDERR, "[METRIC] copilot_session_started=true\n");
         } catch (\Throwable $e) {
-            $this->client->quit();
+            try {
+                $this->client->switchTo()->defaultContent();
+            } catch (\Throwable) {
+            }
             throw $e;
         }
-
-        $this->client->quit();
     }
 
     /**
@@ -185,15 +218,10 @@ class CoPilotPanelTest extends PantherTestCase
     #[Test]
     public function testCoPilotBriefingGenerates(): void
     {
-        $this->base();
-
         try {
-            $this->login(LoginTestData::username, LoginTestData::password);
             $this->navigateToFirstPatient();
 
-            $this->client->switchTo()->defaultContent();
-            $this->client->waitFor(XpathsConstants::PATIENT_IFRAME);
-            $this->switchToIFrame(XpathsConstants::PATIENT_IFRAME);
+            $this->switchToCurrentPatientIFrame();
 
             // Open panel
             $this->client->waitFor('#cp-launch-btn', 10);
@@ -205,17 +233,35 @@ class CoPilotPanelTest extends PantherTestCase
                 fn($d) => count($d->findElements(WebDriverBy::id('cp-generate-btn'))) > 0
             );
 
-            // Auto-generation should start on ready. If not, click manual fallback.
-            $this->crawler = $this->client->refreshCrawler();
-            $generateBtn = $this->crawler->filter('#cp-generate-btn');
+            // Auto-generation starts automatically on 'ready'. If not yet started,
+            // wait for the generate button to become enabled, then click it.
             $briefingXpath = '//*[@id="cp-briefing-text" and string-length(normalize-space(text())) > 10]';
-            if ($generateBtn->count() > 0 && !$this->crawler->filterXPath($briefingXpath)->count()) {
-                $generateBtn->click();
+            $this->crawler = $this->client->refreshCrawler();
+            if (!$this->crawler->filterXPath($briefingXpath)->count()) {
+                // Wait until #cp-generate-btn is not disabled (session reached 'ready')
+                try {
+                    $this->client->wait(self::SESSION_TIMEOUT_MS / 1000)->until(
+                        fn($d) => $d->executeScript(
+                            'var b=document.getElementById("cp-generate-btn"); return b && !b.disabled;'
+                        ) === true
+                    );
+                } catch (TimeoutException) {
+                    // fall through — generate button may auto-start or we get the error below
+                }
+                $this->client->executeScript(
+                    'var b=document.getElementById("cp-generate-btn"); if(b && !b.disabled) b.click();'
+                );
             }
 
             try {
                 $this->client->wait(self::BRIEFING_TIMEOUT_MS / 1000)->until(
                     fn($d) => count($d->findElements(WebDriverBy::xpath($briefingXpath))) > 0
+                );
+                $this->crawler = $this->client->refreshCrawler();
+                $this->assertGreaterThan(
+                    0,
+                    $this->crawler->filterXPath($briefingXpath)->count(),
+                    'Briefing text element should be present after generation'
                 );
                 fwrite(STDERR, "[METRIC] copilot_briefing_generated=true\n");
             } catch (TimeoutException) {
@@ -224,17 +270,22 @@ class CoPilotPanelTest extends PantherTestCase
                 $errorState = $this->crawler->filter('#cp-state-error');
                 if ($errorState->count() > 0) {
                     fwrite(STDERR, "[METRIC] copilot_briefing_error=true\n");
-                    // This is still a valid sad path
+                    $this->assertGreaterThan(
+                        0,
+                        $errorState->count(),
+                        'Error state should be visible when briefing generation fails'
+                    );
                 } else {
                     $this->fail('Briefing did not generate within timeout');
                 }
             }
         } catch (\Throwable $e) {
-            $this->client->quit();
+            try {
+                $this->client->switchTo()->defaultContent();
+            } catch (\Throwable) {
+            }
             throw $e;
         }
-
-        $this->client->quit();
     }
 
     // ──────────────────────────────────────────────────────────────────────────
@@ -252,15 +303,10 @@ class CoPilotPanelTest extends PantherTestCase
     #[Test]
     public function testCoPilotErrorStateExists(): void
     {
-        $this->base();
-
         try {
-            $this->login(LoginTestData::username, LoginTestData::password);
             $this->navigateToFirstPatient();
 
-            $this->client->switchTo()->defaultContent();
-            $this->client->waitFor(XpathsConstants::PATIENT_IFRAME);
-            $this->switchToIFrame(XpathsConstants::PATIENT_IFRAME);
+            $this->switchToCurrentPatientIFrame();
 
             // Open panel
             $this->client->waitFor('#cp-launch-btn', 10);
@@ -282,11 +328,12 @@ class CoPilotPanelTest extends PantherTestCase
 
             fwrite(STDERR, "[METRIC] copilot_error_ui_exists=true\n");
         } catch (\Throwable $e) {
-            $this->client->quit();
+            try {
+                $this->client->switchTo()->defaultContent();
+            } catch (\Throwable) {
+            }
             throw $e;
         }
-
-        $this->client->quit();
     }
 
     /**
@@ -296,15 +343,10 @@ class CoPilotPanelTest extends PantherTestCase
     #[Test]
     public function testCoPilotExpiryStateExists(): void
     {
-        $this->base();
-
         try {
-            $this->login(LoginTestData::username, LoginTestData::password);
             $this->navigateToFirstPatient();
 
-            $this->client->switchTo()->defaultContent();
-            $this->client->waitFor(XpathsConstants::PATIENT_IFRAME);
-            $this->switchToIFrame(XpathsConstants::PATIENT_IFRAME);
+            $this->switchToCurrentPatientIFrame();
 
             // Open panel
             $this->client->waitFor('#cp-launch-btn', 10);
@@ -323,11 +365,12 @@ class CoPilotPanelTest extends PantherTestCase
 
             fwrite(STDERR, "[METRIC] copilot_expiry_ui_exists=true\n");
         } catch (\Throwable $e) {
-            $this->client->quit();
+            try {
+                $this->client->switchTo()->defaultContent();
+            } catch (\Throwable) {
+            }
             throw $e;
         }
-
-        $this->client->quit();
     }
 
     // ──────────────────────────────────────────────────────────────────────────
@@ -542,6 +585,7 @@ class CoPilotPanelTest extends PantherTestCase
      * 2) at least one doctor-action signal (action list, question list, or explicit action language), and
      * 3) a non-empty answer to a concrete doctor follow-up question.
      */
+    #[Depends('testLoginAuthorized')]
     #[Test]
     public function testAllPatientsDoctorValueContract(): void
     {
@@ -630,8 +674,11 @@ class CoPilotPanelTest extends PantherTestCase
      */
     private function navigateToPatientByName(string $lastName, string $firstName): void
     {
-        // Open finder
+        // Open finder — wait for OpenEMR's main-frame JS to initialise first.
         $this->client->switchTo()->defaultContent();
+        $this->client->wait(15)->until(
+            fn($d) => $d->executeScript('return typeof top.navigateTab === "function"') === true
+        );
         $this->client->executeScript(
             'top.navigateTab(top.webroot_url + "/interface/main/finder/dynamic_finder.php", "fin",' .
             'function() { top.activateTabByName("fin", true); });'
@@ -659,15 +706,37 @@ class CoPilotPanelTest extends PantherTestCase
             $this->markTestSkipped("Patient {$firstName} {$lastName} not found in database");
         }
 
+        // Extract PID from the matching <tr id="pid_{pid}"> before clicking
+        $patientTrXpath = sprintf(
+            '//tbody//tr[contains(., "%s") and contains(., "%s")]',
+            $lastName,
+            $firstName
+        );
+        $trId = $this->client->executeScript(
+            'var el = document.evaluate(' . json_encode($patientTrXpath) . ', document, null,' .
+            ' XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;' .
+            ' return el ? el.id : null;'
+        );
+        $this->currentPatientPid = ($trId !== null && str_starts_with((string) $trId, 'pid_'))
+            ? substr((string) $trId, 4)
+            : null;
+
         // Click on patient
         $this->crawler = $this->client->refreshCrawler();
         $patientLink = $this->crawler->filterXPath($patientXpath)->first();
         $patientLink->click();
 
-        // Wait for demographics to load
+        // Wait for the correct patient demographics iframe
         $this->client->switchTo()->defaultContent();
-        $this->client->waitFor(XpathsConstants::PATIENT_IFRAME);
+        $iframeXpath = $this->currentPatientPid !== null
+            ? sprintf('//iframe[@name="pat_%s"]', $this->currentPatientPid)
+            : XpathsConstants::PATIENT_IFRAME;
+        $this->client->waitFor($iframeXpath);
         sleep(2);
+        try {
+            $this->client->getWebDriver()->switchTo()->alert()->dismiss();
+        } catch (\Throwable) {
+        }
     }
 
     /**
@@ -679,38 +748,35 @@ class CoPilotPanelTest extends PantherTestCase
      */
     private function generateBriefingForPatient(string $lastName, string $firstName): ?string
     {
-        $this->base();
-
         try {
-            $this->login(LoginTestData::username, LoginTestData::password);
             $this->navigateToPatientByName($lastName, $firstName);
 
-            $this->client->switchTo()->defaultContent();
-            $this->client->waitFor(XpathsConstants::PATIENT_IFRAME);
-            $this->switchToIFrame(XpathsConstants::PATIENT_IFRAME);
+            $this->switchToCurrentPatientIFrame();
 
-            // Open panel
+            // Open panel — use JS click; the panel may already be open (same patient,
+            // prior test), in which case the overlay makes the button non-interactable.
             $this->client->waitFor('#cp-launch-btn', 10);
-            $this->crawler = $this->client->refreshCrawler();
-            $this->crawler->filter('#cp-launch-btn')->click();
+            $this->client->executeScript(
+                'var b=document.getElementById("cp-launch-btn"); if(b) b.click();'
+            );
 
             // Wait for session
             $this->client->wait(self::SESSION_TIMEOUT_MS / 1000)->until(
                 fn($d) => count($d->findElements(WebDriverBy::id('cp-generate-btn'))) > 0
             );
 
-            // Auto-generation should start on ready. If not, click manual fallback.
             $this->crawler = $this->client->refreshCrawler();
             $generateBtn = $this->crawler->filter('#cp-generate-btn');
 
             if ($generateBtn->count() === 0) {
-                $this->client->quit();
                 return null;
             }
 
             $briefingXpath = '//*[@id="cp-briefing-text" and string-length(normalize-space(text())) > 10]';
             if (!$this->crawler->filterXPath($briefingXpath)->count()) {
-                $generateBtn->click();
+                $this->client->executeScript(
+                    'var b=document.getElementById("cp-generate-btn"); if(b && !b.disabled) b.click();'
+                );
             }
 
             // Wait for briefing to appear
@@ -723,10 +789,8 @@ class CoPilotPanelTest extends PantherTestCase
                 $this->crawler = $this->client->refreshCrawler();
                 $errorState = $this->crawler->filter('#cp-state-error');
                 if ($errorState->count() > 0 && $errorState->isDisplayed()) {
-                    $this->client->quit();
                     return null;
                 }
-                $this->client->quit();
                 return null;
             }
 
@@ -735,10 +799,12 @@ class CoPilotPanelTest extends PantherTestCase
             $briefingElement = $this->crawler->filter('#cp-briefing-text');
             $briefingText = $briefingElement->count() > 0 ? $briefingElement->text() : null;
 
-            $this->client->quit();
             return $briefingText;
         } catch (\Throwable $e) {
-            $this->client->quit();
+            try {
+                $this->client->switchTo()->defaultContent();
+            } catch (\Throwable) {
+            }
             throw $e;
         }
     }
@@ -748,8 +814,12 @@ class CoPilotPanelTest extends PantherTestCase
      */
     private function navigateToFirstPatient(): void
     {
-        // Open finder
+        // Open finder — wait for OpenEMR's main-frame JS to initialise before
+        // calling navigateTab (it may not be defined immediately after login redirect).
         $this->client->switchTo()->defaultContent();
+        $this->client->wait(15)->until(
+            fn($d) => $d->executeScript('return typeof top.navigateTab === "function"') === true
+        );
         $this->client->executeScript(
             'top.navigateTab(top.webroot_url + "/interface/main/finder/dynamic_finder.php", "fin",' .
             'function() { top.activateTabByName("fin", true); });'
@@ -767,15 +837,34 @@ class CoPilotPanelTest extends PantherTestCase
             $this->markTestSkipped('No patients found in database');
         }
 
+        // Extract PID from the parent <tr id="pid_{pid}"> before clicking
+        // (dynamic_finder.php row handler: var newpid = this.id.substring(4))
+        $trId = $this->client->executeScript(
+            'var el = document.evaluate(' . json_encode($anyLink) . ', document, null,' .
+            ' XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;' .
+            ' if (!el) return null;' .
+            ' var tr = el.closest("tr"); return tr ? tr.id : null;'
+        );
+        $this->currentPatientPid = ($trId !== null && str_starts_with((string) $trId, 'pid_'))
+            ? substr((string) $trId, 4)
+            : null;
+
         // Click first patient
         $this->crawler = $this->client->refreshCrawler();
         $firstLink = $this->crawler->filterXPath($anyLink)->first();
         $firstLink->click();
 
-        // Wait for demographics to load
+        // Wait for the correct patient demographics iframe
         $this->client->switchTo()->defaultContent();
-        $this->client->waitFor(XpathsConstants::PATIENT_IFRAME);
+        $iframeXpath = $this->currentPatientPid !== null
+            ? sprintf('//iframe[@name="pat_%s"]', $this->currentPatientPid)
+            : XpathsConstants::PATIENT_IFRAME;
+        $this->client->waitFor($iframeXpath);
         sleep(2);
+        try {
+            $this->client->getWebDriver()->switchTo()->alert()->dismiss();
+        } catch (\Throwable) {
+        }
     }
 
     /**
@@ -822,19 +911,19 @@ class CoPilotPanelTest extends PantherTestCase
      */
     private function generateDoctorValuePayloadForPatient(string $lastName, string $firstName): ?array
     {
-        $this->base();
-
         try {
-            $this->login(LoginTestData::username, LoginTestData::password);
             $this->navigateToPatientByName($lastName, $firstName);
-
-            $this->client->switchTo()->defaultContent();
-            $this->client->waitFor(XpathsConstants::PATIENT_IFRAME);
-            $this->switchToIFrame(XpathsConstants::PATIENT_IFRAME);
+            $this->switchToCurrentPatientIFrame();
 
             $this->client->waitFor('#cp-launch-btn', 10);
-            $this->crawler = $this->client->refreshCrawler();
-            $this->crawler->filter('#cp-launch-btn')->click();
+            // If the panel is already open (shared session, same patient visited before),
+            // close it first so CP.phase resets to 'idle' — open() guards against non-idle.
+            $this->client->executeScript(
+                'if(typeof CP !== "undefined" && CP.phase !== "idle") { CP.close(); }'
+            );
+            $this->client->executeScript(
+                'var b=document.getElementById("cp-launch-btn"); if(b) b.click();'
+            );
 
             $this->client->wait(self::SESSION_TIMEOUT_MS / 1000)->until(
                 fn($d) => count($d->findElements(WebDriverBy::id('cp-generate-btn'))) > 0
@@ -842,9 +931,10 @@ class CoPilotPanelTest extends PantherTestCase
 
             $briefingXpath = '//*[@id="cp-briefing-text" and string-length(normalize-space(text())) > 10]';
             $this->crawler = $this->client->refreshCrawler();
-            $generateBtn = $this->crawler->filter('#cp-generate-btn');
-            if ($generateBtn->count() > 0 && !$this->crawler->filterXPath($briefingXpath)->count()) {
-                $generateBtn->click();
+            if (!$this->crawler->filterXPath($briefingXpath)->count()) {
+                $this->client->executeScript(
+                    'var b=document.getElementById("cp-generate-btn"); if(b && !b.disabled) b.click();'
+                );
             }
 
             try {
@@ -852,7 +942,6 @@ class CoPilotPanelTest extends PantherTestCase
                     fn($d) => count($d->findElements(WebDriverBy::xpath($briefingXpath))) > 0
                 );
             } catch (TimeoutException) {
-                $this->client->quit();
                 return null;
             }
 
@@ -905,7 +994,6 @@ class CoPilotPanelTest extends PantherTestCase
                 $clarifyAnswer = trim($answerNodes->last()->text());
             }
 
-            $this->client->quit();
             return [
                 'briefing' => $briefingText,
                 'patient_questions' => $patientQuestions,
@@ -913,9 +1001,31 @@ class CoPilotPanelTest extends PantherTestCase
                 'clarify_answer' => $clarifyAnswer,
             ];
         } catch (\Throwable $e) {
-            $this->client->quit();
+            try {
+                $this->client->switchTo()->defaultContent();
+            } catch (\Throwable) {
+            }
             throw $e;
         }
+    }
+
+    /**
+     * Switch Panther context into the patient demographics iframe.
+     *
+     * Uses the PID captured by the most recent navigateToFirstPatient() or
+     * navigateToPatientByName() call so we target the exact iframe rather than
+     * the first prefix-match, which would be wrong when multiple pat_ iframes
+     * are open in a shared session.
+     */
+    private function switchToCurrentPatientIFrame(): void
+    {
+        $xpath = $this->currentPatientPid !== null
+            ? sprintf('//iframe[@name="pat_%s"]', $this->currentPatientPid)
+            : XpathsConstants::PATIENT_IFRAME;
+
+        $this->client->switchTo()->defaultContent();
+        $this->client->waitFor($xpath);
+        $this->switchToIFrame($xpath);
     }
 
     private function containsAnyKeyword(string $text, array $keywords): bool

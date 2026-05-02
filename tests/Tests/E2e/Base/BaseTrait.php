@@ -54,12 +54,14 @@ trait BaseTrait
         if ($remoteDriverUrl !== null) {
             $chromeOptions = new ChromeOptions();
             $chromeOptions->addArguments([
-                '--headless',
                 '--disable-dev-shm-usage',
                 '--no-sandbox',
-                '--disable-gpu',
                 '--window-size=1280,900',
                 '--disable-extensions',
+                '--user-data-dir=/tmp/chrome-e2e-' . getmypid() . '-' . mt_rand(10000, 99999),
+                // Prevent the compositor hang-monitor from killing tabs on ARM64
+                // (CompositorAnimationObserver fires for >100s on software rendering via Xvfb)
+                '--disable-hang-monitor',
             ]);
             $caps = DesiredCapabilities::chrome();
             $caps->setCapability(ChromeOptions::CAPABILITY, $chromeOptions);
