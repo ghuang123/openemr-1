@@ -285,12 +285,21 @@ try {
                 $workflowSessionId = is_string($_POST['workflow_session_id'] ?? null)
                     ? $_POST['workflow_session_id']
                     : '';
-                $mode = is_string($_POST['mode'] ?? null) ? $_POST['mode'] : 'persisted';
+                $mode        = is_string($_POST['mode'] ?? null) ? $_POST['mode'] : 'persisted';
                 $persistence = new TranscriptPersistenceService($logger);
-                $sessionId = $persistence->startSession($pid, $userId, $workflowSessionId, $mode);
+                $startObs    = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                $sessionId   = $startObs->trace(
+                    'clinical_copilot.session.start',
+                    static function () use ($persistence, $pid, $userId, $workflowSessionId, $mode): ?string {
+                        return $persistence->startSession($pid, $userId, $workflowSessionId, $mode);
+                    },
+                    ['openemr.copilot.request_type' => 'session_start'],
+                    0,
+                );
                 if ($sessionId === null) {
                     echo json_encode(['ok' => false, 'error' => 'Failed to start recording session']);
                 } else {
+                    $startObs->setCurrentSpanAttributes(['openemr.copilot.session_id' => $sessionId]);
                     echo json_encode([
                         'ok' => true,
                         'session_id' => $sessionId,
@@ -339,8 +348,20 @@ try {
                     break;
                 }
 
+                $closeObs    = LangfuseObservabilityFactory::createFromEnvironment($logger);
                 $persistence = new TranscriptPersistenceService($logger);
-                $persistence->closeSession($sessionIdIn, $status);
+                $closeObs->trace(
+                    'clinical_copilot.session.end',
+                    static function () use ($persistence, $sessionIdIn, $status): void {
+                        $persistence->closeSession($sessionIdIn, $status);
+                    },
+                    [
+                        'openemr.copilot.request_type' => 'session_end',
+                        'openemr.copilot.session_id'   => $sessionIdIn,
+                        'openemr.copilot.close_status' => $status,
+                    ],
+                    0,
+                );
 
                 // Telemetry: emit session-level review counters when at least one
                 // voice-scribe insight existed. PHI-clean — only counts and
@@ -433,10 +454,21 @@ try {
                     ? mb_substr(trim($_POST['whisper_prompt']), 0, 900)
                     : '';
 
-                $sttFactory = new SttServiceFactory($logger);
-                $stt        = $sttFactory->create();
+                $sttFactory  = new SttServiceFactory($logger);
+                $stt         = $sttFactory->create();
+                $sttObs      = LangfuseObservabilityFactory::createFromEnvironment($logger);
                 try {
-                    $sttResult = $stt->transcribe($audioBytes, $mimeType, 'en', $whisperPrompt);
+                    /** @var \OpenEMR\ClinicalCoPilot\Recording\SttResult $sttResult */
+                    $sttResult = $sttObs->trace(
+                        'clinical_copilot.voice_scribe.stt_chunk',
+                        fn() => $stt->transcribe($audioBytes, $mimeType, 'en', $whisperPrompt),
+                        [
+                            'openemr.copilot.request_type'       => 'stt_chunk',
+                            'openemr.copilot.chunk_seq'          => $chunkSeq,
+                            'openemr.copilot.whisper_prompt_len' => mb_strlen($whisperPrompt),
+                        ],
+                        0,
+                    );
                 } catch (SttException $sttErr) {
                     $logger->warning('Copilot STT transcribe failed', ['exception' => $sttErr]);
                     echo json_encode(['ok' => false, 'error_code' => 'ERR_STT_FAILED', 'error' => 'Transcription failed']);
@@ -502,7 +534,11 @@ try {
                 ) ?: '{}';
 
                 $insightLlm = new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl);
-                $generator  = new InsightGenerator($insightLlm, $logger);
+                $generator  = new InsightGenerator(
+                    $insightLlm,
+                    $logger,
+                    LangfuseObservabilityFactory::createFromEnvironment($logger),
+                );
                 $insights   = $generator->generate($transcriptSoFar, $chartContextJson);
 
                 $persistedIds = [];
@@ -600,8 +636,19 @@ try {
                     $editedText = mb_substr($editedText, 0, COPILOT_VOICE_MAX_EDITED_TEXT_CHARS);
                 }
 
-                $voiceScribe = new VoiceScribeService($logger, new CryptoGen());
-                $result      = $voiceScribe->reviewInsight($insightIdIn, $reviewStatus, $editedText, $userId);
+                $voiceScribe  = new VoiceScribeService($logger, new CryptoGen());
+                $reviewObs    = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                /** @var \OpenEMR\ClinicalCoPilot\Recording\VoiceScribeReviewResult $result */
+                $result       = $reviewObs->trace(
+                    'clinical_copilot.voice_scribe.insight_review',
+                    static fn() => $voiceScribe->reviewInsight($insightIdIn, $reviewStatus, $editedText, $userId),
+                    [
+                        'openemr.copilot.request_type'      => 'insight_review',
+                        'openemr.copilot.review_action'     => $reviewStatus,
+                        'openemr.copilot.insight_event_id'  => $insightIdIn,
+                    ],
+                    0,
+                );
                 $ok          = $result->success;
                 $editDistance = $result->editDistance;
 
@@ -730,10 +777,22 @@ try {
                 // Keys live in sites/<site>/documents/logs_and_misc/methods/ (auto-
                 // generated on first use). The new() ctor reads logger + siteDir
                 // from the active OEGlobalsBag — both safely defaulted.
-                $auditService = new \OpenEMR\ClinicalCoPilot\Audit\ChartWriteAuditService(
+                $auditService   = new \OpenEMR\ClinicalCoPilot\Audit\ChartWriteAuditService(
                     new \OpenEMR\Common\Crypto\CryptoGen()
                 );
-                $writerResult = (new PostVisitChartWriter($auditService))->commitProposalSet($proposalSet, $userId);
+                $writer         = new PostVisitChartWriter($auditService);
+                $commitObs      = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                $proposalCount  = is_array($proposalSet['proposals'] ?? null) ? count($proposalSet['proposals']) : 0;
+                /** @var array<string, mixed> $writerResult */
+                $writerResult   = $commitObs->trace(
+                    'clinical_copilot.post_visit.chart_commit',
+                    static fn() => $writer->commitProposalSet($proposalSet, $userId),
+                    [
+                        'openemr.copilot.request_type'      => 'chart_commit',
+                        'openemr.copilot.proposals_count'   => $proposalCount,
+                    ],
+                    0,
+                );
                 echo json_encode([
                     'ok' => true,
                     'results' => is_array($writerResult['results'] ?? null) ? $writerResult['results'] : [],

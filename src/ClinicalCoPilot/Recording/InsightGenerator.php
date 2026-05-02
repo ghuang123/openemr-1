@@ -22,9 +22,11 @@ declare(strict_types=1);
 
 namespace OpenEMR\ClinicalCoPilot\Recording;
 
+use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use OpenEMR\ClinicalCoPilot\Llm\FakeLlmClient;
 use OpenEMR\ClinicalCoPilot\Llm\LlmResponse;
-use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
+use OpenEMR\ClinicalCoPilot\Observability\NullObservabilityService;
+use OpenEMR\ClinicalCoPilot\Observability\ObservabilityServiceInterface;
 use Psr\Log\LoggerInterface;
 
 final class InsightGenerator
@@ -45,6 +47,7 @@ final class InsightGenerator
     public function __construct(
         private readonly AnthropicClient|FakeLlmClient $llmClient,
         private readonly LoggerInterface $logger,
+        private readonly ObservabilityServiceInterface $observability = new NullObservabilityService(),
     ) {}
 
     /**
@@ -72,13 +75,26 @@ final class InsightGenerator
         ];
 
         try {
-            $response = $this->llmClient->complete($messages);
+            /** @var LlmResponse $response */
+            $response = $this->observability->trace(
+                'clinical_copilot.voice_scribe.insight',
+                fn(): LlmResponse => $this->llmClient->complete($messages),
+                ['openemr.copilot.request_type' => 'insight_generation'],
+                0,
+            );
         } catch (\Throwable $e) {
             $this->logger->warning('InsightGenerator: LLM call failed', ['exception' => $e]);
             return [];
         }
 
-        return $this->parseAndValidate($response);
+        $insights = $this->parseAndValidate($response);
+        $this->observability->setCurrentSpanAttributes([
+            'openemr.copilot.insight.generated_count' => count($insights),
+            'openemr.copilot.input_tokens'            => $response->inputTokens,
+            'openemr.copilot.output_tokens'           => $response->outputTokens,
+            'openemr.copilot.estimated_cost_usd'      => $response->costUsd ?? 0.0,
+        ]);
+        return $insights;
     }
 
     private function systemPrompt(): string
