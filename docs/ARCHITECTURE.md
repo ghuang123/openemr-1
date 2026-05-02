@@ -56,7 +56,8 @@ PHP code.
 
 | Class | Role |
 |---|---|
-| `Llm/OpenRouterClient` | cURL-based HTTP client. Default model: `anthropic/claude-sonnet-4.6`; fallback chain: `google/gemini-2.5-flash` → `deepseek/deepseek-chat` → `moonshotai/kimi-k2` (tried in order on transient errors). 45 s timeout, 800 max output tokens, temperature 0.2. |
+| `Llm/AnthropicClient` | cURL-based HTTP client for the Anthropic Messages API (`https://api.anthropic.com/v1/messages`). Default model: `claude-sonnet-4-6` (normalised from `COPILOT_MODEL` — strips `anthropic/` prefix, replaces `.` with `-`). No fallback chain. 45 s timeout, 800 max output tokens, temperature 0.2. Structured output via tool-forcing. Cost calculated deterministically: `(inputTokens × $3 + outputTokens × $15) / 1 000 000`. |
+| `Llm/OpenRouterClient` | Legacy client — kept for reference only, no longer wired to any production path. |
 | `Llm/PromptRegistry` | Versioned static prompt factory. `VERSION` is stamped onto every trace. |
 | `Llm/FakeLlmClient` | Deterministic fixture client used in unit tests. |
 
@@ -72,15 +73,15 @@ PHP code.
 | Class | Role |
 |---|---|
 | `Recording/VoiceScribeService` | Persists transcript chunks and insight cards; handles doctor Accept/Edit/Dismiss review; enforces the evidence-quote substring guard. |
-| `Recording/InsightGenerator` | Calls the LLM with transcript + chart context; caps output at 5 insight cards (each max 200 chars, closed-set `kind`). |
+| `Recording/InsightGenerator` | Calls the LLM with transcript + chart context; caps output at 5 insight cards (each max 200 chars, closed-set `kind`). Wrapped in a Langfuse span with `gen_ai.*` token/cost attributes. |
 | `Recording/SttServiceFactory` | Resolves `COPILOT_STT_PROVIDER` to `OpenAIWhisperSttService` or `FakeSttService`. |
-| `VisitCapture/TranscriptPersistenceService` | Owns `copilot_session` and basic `copilot_transcript_event` writes. |
+| `VisitCapture/TranscriptPersistenceService` | Owns `copilot_session` and `copilot_transcript_event` writes for all event types including `transcript_correction`. `getConcatenatedTranscript()` returns the most recent `transcript_correction` event when present (full replacement), otherwise concatenates STT chunks. |
 
 ### Post-Visit
 
 | Class | Role |
 |---|---|
-| `PostVisit/PostVisitSummaryAgent` | After a voice session, calls the LLM to generate a `ProposalSet` (medications, problems, allergies, vitals) from the transcript. Retries once on schema violation. |
+| `PostVisit/PostVisitSummaryAgent` | After a voice session, calls the LLM to generate a `ProposalSet` (medications, problems, allergies, vitals) from the transcript and doctor-accepted insights. Accepts an optional `$acceptedInsights` array; includes a `[DOCTOR-ACCEPTED IN-VISIT INSIGHTS]` section in the prompt. Retries once on schema violation. Uses "last correction wins" logic for `transcript_correction` events. |
 | `PostVisit/PostVisitChartWriter` | Writes doctor-approved proposals to the OpenEMR chart tables; each write produces an encrypted audit row via `ChartWriteAuditService`. |
 | `Audit/ChartWriteAuditService` | Logs `proposal`, `approval`, and `write` events to `copilot_chart_audit` with AES-256 encrypted `before_value` / `after_value`. |
 
@@ -127,7 +128,7 @@ PHP code.
 6. `TokenBudgetAllocator` compresses oversized slices against `COPILOT_CHART_TOKEN_BUDGET` (default 8000 tokens); throws `VerificationBlockedException(CannotAnswer)` if Critical slices alone exceed the budget.
 7. `VerificationLayer::verify()` runs 11 rule blocks, produces `VerifiedBundle` with `VerificationStatus` and `ClaimFlag[]`.
 8. `PromptRegistry::buildBriefingMessages()` and `getBriefingSchema()` build the JSON-schema-constrained LLM request (controlled by `COPILOT_BRIEFING_JSON_SCHEMA_ENABLED`, default on).
-9. `OpenRouterClient::complete()` calls OpenRouter with a 45 s timeout; automatic fallback to `google/gemini-2.5-flash` on 429/5xx.
+9. `AnthropicClient::complete()` calls the Anthropic Messages API (`https://api.anthropic.com/v1/messages`) with a 45 s timeout. No fallback chain. Structured output uses tool-forcing: the schema is passed as a tool `input_schema` and `tool_choice` forces the model to call it.
 10. `PostGenerationValidator` checks the structured output; schema violations fall back to `buildSafeFallbackStructured()`.
 11. `BriefingTemplate::render()` produces the 3-section markdown layout (TODAY / ATTENTION / KEY CONTEXT).
 12. `BriefingCache::put()` stores the result keyed by evidence hash + prompt version.
@@ -137,21 +138,25 @@ PHP code.
 
 ### In-Visit Voice Scribe
 
-1. Physician clicks **Start Session** → consent dialog → Web Speech API starts in the browser.
-2. Audio transcribed locally in the browser; text only sent to the server (`action=voice_chunk`).
-3. `VoiceScribeService::recordTranscribedChunk()` writes to `copilot_transcript_event` (event_type=`audio_chunk_transcribed`).
-4. When enough transcript accumulates (`action=generate_insights`), `InsightGenerator` calls the LLM; output capped at 5 cards.
-5. Each insight written as `event_type=insight_generated` in `copilot_transcript_event` + a `copilot_insight_review` row in `pending` status.
-6. Doctor reviews each card (Accept / Edit / Dismiss). On accept/edit, the evidence-quote substring guard verifies the `evidence_quote` field is a literal substring of the persisted transcript.
-7. `action=close_session` marks the session `completed` in `copilot_session`.
+1. Physician clicks **Start Session** → consent dialog → `action=session_record_start` creates a `copilot_session` row (`mode=persisted`) and returns a UUID used for all subsequent writes (Langfuse span: `clinical_copilot.session.start`).
+2. Two parallel STT paths run for the duration of the session:
+   - **Web Speech API** (live display): browser-local transcription; each final result appended to `CP._sessionText` and shown in the transcript panel. Final chunks POSTed as `action=session_record_event` (`event_type=final`) → `copilot_transcript_event`.
+   - **MediaRecorder + Whisper** (high-fidelity persistence): 5-second audio chunks uploaded via `action=session_record_audio_chunk`; `OpenAIWhisperSttService` transcribes each chunk (Langfuse span: `clinical_copilot.voice_scribe.stt_chunk`). Result stored as `event_type=audio_chunk_transcribed`. Whisper vocabulary prompt pre-seeded with patient's active medications, problems, and allergies from the briefing for improved accuracy. Returned text updates `CP._sessionText`.
+3. Every 60 s, `action=session_record_generate_insights` calls `InsightGenerator::generate()` on the current `getConcatenatedTranscript()` output (Anthropic LLM, Langfuse span: `clinical_copilot.voice_scribe.insight`); output capped at 5 cards. Each insight stored as `event_type=insight_generated` + a `copilot_insight_review` row (`pending`). Every 5 s, `action=session_record_load` refreshes the insight rail UI.
+4. Doctor reviews each insight card (Accept / Edit / Dismiss) → `action=session_record_review` updates `copilot_insight_review.review_status` (Langfuse span: `clinical_copilot.voice_scribe.insight_review`). Edit-distance and outcome telemetry posted as Langfuse scores. Evidence-quote substring guard: `evidence_quote` must be a literal substring of the persisted transcript before accept/edit is permitted.
+5. **Optional — transcript correction:** Doctor clicks **Edit** in the transcript panel, corrects Whisper errors in the textarea, then clicks **Save** → `action=session_record_event` with `event_type=transcript_correction` (full replacement text). All subsequent `getConcatenatedTranscript()` calls — including insight generation and post-visit summary — return the corrected version. Works during an active session and after session close.
+6. 30-minute hard cap enforced client-side; `_sessionStop()` fires automatically at 30 min.
+7. **Stop Session** → `action=session_record_close` sets `copilot_session.status=completed` and `ended_at_utc` (Langfuse span: `clinical_copilot.session.end`).
 
 ### Post-Visit Review
 
-1. After the session closes, `action=post_visit_summarize` is called.
-2. `PostVisitSummaryAgent::summarizeVisit()` fetches the concatenated transcript + chart context, calls the LLM with `PostVisitSummaryPrompt`, and decodes the `ProposalSet` schema.
-3. Each proposal has `category` (`medication | problem | allergy | vital`), `operation` (`add | modify | discontinue`), `rationale`, `evidence_quote`, and typed `fields`.
-4. Doctor reviews proposals in the panel (Accept / Edit / Reject).
-5. Accepted/edited proposals go to `PostVisitChartWriter`, which writes to the appropriate OpenEMR table and logs an encrypted audit row to `copilot_chart_audit`.
+1. Immediately after session close, `action=summarize_visit` is called with `session_id` + `workflow_session_id`.
+2. The AJAX handler queries `copilot_insight_review` (joined to `copilot_transcript_event`) for all `accepted`/`edited` insight cards from the session. These are decrypted and passed to `PostVisitSummaryAgent::summarizeVisit()` as `$acceptedInsights`.
+3. `PostVisitSummaryAgent` fetches the transcript via `fetchTranscript()`: if any `transcript_correction` event exists for the session, the most recent one is used (full replacement); otherwise STT chunks are concatenated. Chart context is assembled in parallel.
+4. `PostVisitSummaryPrompt::build()` constructs the LLM prompt with four input sections: `[CHART CONTEXT]`, `[BRIEFING SUGGESTED QUESTIONS]`, `[DOCTOR-ACCEPTED IN-VISIT INSIGHTS]` (the validated insight cards), and `[VISIT TRANSCRIPT]`. The system prompt instructs the LLM to treat accepted insights as high-confidence evidence.
+5. Anthropic LLM returns a `ProposalSet`; validated against schema 1.0.0 (one retry on violation). Each proposal: `category` (`medication | problem | allergy | vital`), `operation` (`add | modify | discontinue`), `rationale`, `evidence_quote`, typed `fields`.
+6. Doctor reviews proposals in the panel (Accept / Edit / Reject) → `action=proposal_review`.
+7. Doctor clicks **Commit Accepted Updates** → browser `confirm()` → `action=chart_commit` → `PostVisitChartWriter::commitProposalSet()` writes to the appropriate OpenEMR chart table (Langfuse span: `clinical_copilot.post_visit.chart_commit`); encrypted audit row written to `copilot_chart_audit`.
 
 ---
 
@@ -162,7 +167,7 @@ All tables use `CREATE TABLE IF NOT EXISTS` and are safe to re-run.
 | Table | Schema file | Purpose |
 |---|---|---|
 | `copilot_session` | `sql/copilot_session.sql` | Voice/scribe session lifecycle (`id` UUID, `pid`, `user_id`, `mode`, `status`, timestamps). |
-| `copilot_transcript_event` | `sql/copilot_session.sql` (base) + `sql/copilot_voice_scribe.sql` (ALTER) | Append-only event stream; `event_type` ENUM includes `interim`, `final`, `audio_chunk_transcribed`, `insight_generated`, `injected_test`. |
+| `copilot_transcript_event` | `sql/copilot_session.sql` (base) + `sql/copilot_voice_scribe.sql` (ALTER) | Append-only event stream; `event_type` ENUM: `interim`, `final`, `audio_chunk_transcribed`, `insight_generated`, `injected_test`, `transcript_correction`. A `transcript_correction` row is a full replacement — `getConcatenatedTranscript()` returns the most recent one when present. |
 | `copilot_insight_review` | `sql/copilot_voice_scribe.sql` | One row per insight card; tracks `review_status` (`pending → accepted | edited | dismissed`), `edited_text` (encrypted), `applied_to_chart`. |
 | `copilot_proposal_review` | `sql/copilot_proposal_review.sql` | Doctor review decisions for post-visit `ProposalSet` proposals; `doctor_edited_fields_json` stores edited field values. |
 | `copilot_chart_audit` | `sql/copilot_chart_audit.sql` | Immutable audit log for AI-driven chart writes; `event_type` ENUM `proposal | approval | write`; `before_value` / `after_value` are AES-256 encrypted JSON. |
@@ -178,14 +183,14 @@ All tables use `CREATE TABLE IF NOT EXISTS` and are safe to re-run.
 | Variable | Purpose |
 |---|---|
 | `COPILOT_SESSION_KEY` | HMAC signing key for co-pilot session tokens. Controller refuses to boot if absent. |
-| `OPENROUTER_API_KEY` | API key for OpenRouter LLM calls. |
+| `ANTHROPIC_API_KEY` | API key for Anthropic direct API calls (`https://api.anthropic.com/v1/messages`). |
 
 ### LLM Configuration
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `COPILOT_MODEL` | `anthropic/claude-sonnet-4.6` | Primary LLM model passed to OpenRouter. |
-| `COPILOT_LLM_BASE_URL` | (OpenRouter) | Override base URL for any OpenAI-compatible endpoint (e.g., Ollama); disables the OpenRouter fallback path. |
+| `COPILOT_MODEL` | `claude-sonnet-4-6` | Anthropic model ID. Normalised on load: `anthropic/` prefix stripped, `.` replaced with `-`. Old values like `anthropic/claude-sonnet-4.6` continue to work. |
+| `COPILOT_LLM_BASE_URL` | (empty — uses Anthropic direct) | Override the Anthropic API base URL (e.g., a proxy); appends `/messages` automatically. |
 | `COPILOT_BRIEFING_JSON_SCHEMA_ENABLED` | `1` (on) | When on, briefing uses JSON-schema-constrained generation; set to `0` to revert to free-prose path. |
 | `COPILOT_CHART_TOKEN_BUDGET` | `8000` | Token budget for the evidence bundle; slices are compressed in tier order when exceeded. |
 
@@ -216,6 +221,7 @@ All tables use `CREATE TABLE IF NOT EXISTS` and are safe to re-run.
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `COPILOT_VOICE_SCRIBE_ENABLED` | `0` | Set to `1` to enable the MediaRecorder + Whisper high-fidelity STT path. The Web Speech API live-display path is always active regardless of this flag. |
 | `COPILOT_STT_PROVIDER` | `openai` | STT backend: `openai` (Whisper) or `fake` (deterministic fixture). |
 | `COPILOT_STT_API_KEY` | — | OpenAI API key for Whisper STT. Falls back to `FakeSttService` when absent. |
 | `COPILOT_STT_MODEL` | `whisper-1` | Whisper model name. |
@@ -297,3 +303,47 @@ docker compose exec openemr /root/devtools e2e-test
 `tests/Tests/ClinicalCoPilot/CoPilotApiIntegrationTest.php` exercises the REST controller against the live Docker database. Auth tests confirm 401 denial on the REST path; the AJAX path is the primary production path and is covered by E2E.
 
 `tests/Tests/Integration/ClinicalCoPilot/Evidence/DualAdapterParityTest.php` pins field-level parity between the SQL and FHIR evidence adapters on registered (non-lossy) fields.
+
+---
+
+## Docker / Railway Deployment
+
+The production image layers only co-pilot source files on top of `openemr/openemr:latest`. No npm/gulp; Composer adds only the OTel packages additively (`composer require`, never `composer install`).
+
+### Schema bootstrapping (automatic on every boot)
+
+All five copilot SQL files are copied into `/copilot-sql/` in the image. `copilot-start.sh` calls `apply_copilot_schema()` on **every container boot** — not just first boot. Every file uses `CREATE TABLE IF NOT EXISTS` and idempotent `ALTER TABLE … MODIFY ENUM(…)`, so re-running against an existing database is safe.
+
+Files applied in order:
+
+1. `sql/copilot_session.sql` — base `copilot_session` + `copilot_transcript_event` tables
+2. `sql/copilot_voice_scribe.sql` — extends `event_type` ENUM, creates `copilot_insight_review`
+3. `sql/copilot_chart_audit.sql` — immutable audit log
+4. `sql/copilot_proposal_review.sql` — proposal review tracking
+5. `sql/copilot_doctor_edits.sql` — edit-delta feedback
+
+### Adding a new table or ENUM value
+
+1. Add the DDL to the appropriate `sql/copilot_*.sql` file using `IF NOT EXISTS` or idempotent `MODIFY ENUM(…)`.
+2. Mirror any new event-type constants in `TranscriptPersistenceService::VALID_EVENT_TYPES`.
+3. The next Railway deploy applies the migration automatically via `apply_copilot_schema()`.
+
+---
+
+## Langfuse Spans
+
+All LLM calls and key I/O paths emit OTel spans. Langfuse classifies a span as a **Generation** (with cost inference) when `gen_ai.usage.prompt_tokens` + `gen_ai.usage.completion_tokens` + `gen_ai.request.model` are present. These attributes are always set **inside** the trace callback (before `return $resp`) so they land on the open span.
+
+| Span name | Trigger | Key attributes |
+|---|---|---|
+| `clinical_copilot.session.start` | `session_record_start` | `request_type=session_start` |
+| `clinical_copilot.session.end` | `session_record_close` | `request_type=session_end`, `close_status` |
+| `clinical_copilot.voice_scribe.stt_chunk` | `session_record_audio_chunk` | `request_type=stt_chunk`, `chunk_seq`, `whisper_prompt_len` |
+| `clinical_copilot.voice_scribe.insight` | `session_record_generate_insights` | `gen_ai.*` token counts, `estimated_cost_usd`, `insight.generated_count` |
+| `clinical_copilot.voice_scribe.insight_review` | `session_record_review` | `review_action`, `insight_event_id` |
+| `clinical_copilot.briefing` | `briefing` / `briefing_stream` | `gen_ai.*` token counts, `estimated_cost_usd`, `verification_status` |
+| `clinical_copilot.clarify` | `clarify` | `gen_ai.*` token counts |
+| `clinical_copilot.post_visit.summarize` | `summarize_visit` | `proposal_count`, `proposal_categories`, `evidence_source` |
+| `clinical_copilot.post_visit.llm.complete` | LLM call inside summarize | `gen_ai.*` token counts, `gen_ai.system=anthropic` |
+| `clinical_copilot.post_visit.llm.retry` | Schema-violation retry | `gen_ai.*` token counts, `gen_ai.system=anthropic` |
+| `clinical_copilot.post_visit.chart_commit` | `chart_commit` | `proposals_count` |
