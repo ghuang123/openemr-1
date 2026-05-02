@@ -78,7 +78,25 @@ final class InsightGenerator
             /** @var LlmResponse $response */
             $response = $this->observability->trace(
                 'clinical_copilot.voice_scribe.insight',
-                fn(): LlmResponse => $this->llmClient->complete($messages),
+                function () use ($messages): LlmResponse {
+                    $resp = $this->llmClient->complete($messages);
+                    // Set gen_ai.* token/model attributes on THIS span so Langfuse
+                    // classifies it as a GENERATION and infers cost correctly.
+                    // Must be inside the callback — the span is closed when trace() returns.
+                    $this->observability->setCurrentSpanAttributes([
+                        'gen_ai.request.model'           => $resp->modelId,
+                        'gen_ai.response.model'          => $resp->modelId,
+                        'gen_ai.usage.input_tokens'      => $resp->inputTokens,
+                        'gen_ai.usage.output_tokens'     => $resp->outputTokens,
+                        'gen_ai.usage.prompt_tokens'     => $resp->inputTokens,
+                        'gen_ai.usage.completion_tokens' => $resp->outputTokens,
+                        'gen_ai.usage.total_tokens'      => $resp->inputTokens + $resp->outputTokens,
+                        'openemr.copilot.estimated_cost_usd' => $resp->costUsd ?? 0.0,
+                        'openemr.copilot.input_tokens'   => $resp->inputTokens,
+                        'openemr.copilot.output_tokens'  => $resp->outputTokens,
+                    ]);
+                    return $resp;
+                },
                 ['openemr.copilot.request_type' => 'insight_generation'],
                 0,
             );
@@ -88,11 +106,10 @@ final class InsightGenerator
         }
 
         $insights = $this->parseAndValidate($response);
+        // insight_count is set after parse since we need the validated count, not
+        // the raw LLM count. The gen_ai token/cost attrs were set inside the trace.
         $this->observability->setCurrentSpanAttributes([
             'openemr.copilot.insight.generated_count' => count($insights),
-            'openemr.copilot.input_tokens'            => $response->inputTokens,
-            'openemr.copilot.output_tokens'           => $response->outputTokens,
-            'openemr.copilot.estimated_cost_usd'      => $response->costUsd ?? 0.0,
         ]);
         return $insights;
     }

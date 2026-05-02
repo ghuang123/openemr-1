@@ -110,7 +110,23 @@ class PostVisitSummaryAgent
                     ]);
                     $llmResponse = $this->observability->trace(
                         'clinical_copilot.post_visit.llm.complete',
-                        fn(): LlmResponse => $this->llmClient->complete($messages),
+                        function () use ($messages): LlmResponse {
+                            $resp = $this->llmClient->complete($messages);
+                            // Set gen_ai.* token/model attributes on THIS span so Langfuse
+                            // classifies it as a GENERATION and infers cost correctly.
+                            // Must be inside the callback — the span is closed when trace() returns.
+                            $this->observability->setCurrentSpanAttributes([
+                                'gen_ai.request.model'           => $resp->modelId,
+                                'gen_ai.response.model'          => $resp->modelId,
+                                'gen_ai.usage.input_tokens'      => $resp->inputTokens,
+                                'gen_ai.usage.output_tokens'     => $resp->outputTokens,
+                                'gen_ai.usage.prompt_tokens'     => $resp->inputTokens,
+                                'gen_ai.usage.completion_tokens' => $resp->outputTokens,
+                                'gen_ai.usage.total_tokens'      => $resp->inputTokens + $resp->outputTokens,
+                                'openemr.copilot.estimated_cost_usd' => $resp->costUsd ?? 0.0,
+                            ]);
+                            return $resp;
+                        },
                         [
                             'openemr.copilot.request_type' => 'post_visit_summary',
                             'gen_ai.system' => 'openrouter',
@@ -128,7 +144,22 @@ class PostVisitSummaryAgent
                         ];
                         $retryResponse = $this->observability->trace(
                             'clinical_copilot.post_visit.llm.retry',
-                            fn(): LlmResponse => $this->llmClient->complete($messages),
+                            function () use ($messages): LlmResponse {
+                                $resp = $this->llmClient->complete($messages);
+                                // Set gen_ai.* token/model attributes on THIS retry span so
+                                // Langfuse can attribute cost to the retry generation as well.
+                                $this->observability->setCurrentSpanAttributes([
+                                    'gen_ai.request.model'           => $resp->modelId,
+                                    'gen_ai.response.model'          => $resp->modelId,
+                                    'gen_ai.usage.input_tokens'      => $resp->inputTokens,
+                                    'gen_ai.usage.output_tokens'     => $resp->outputTokens,
+                                    'gen_ai.usage.prompt_tokens'     => $resp->inputTokens,
+                                    'gen_ai.usage.completion_tokens' => $resp->outputTokens,
+                                    'gen_ai.usage.total_tokens'      => $resp->inputTokens + $resp->outputTokens,
+                                    'openemr.copilot.estimated_cost_usd' => $resp->costUsd ?? 0.0,
+                                ]);
+                                return $resp;
+                            },
                             [
                                 'openemr.copilot.request_type' => 'post_visit_summary',
                                 'gen_ai.system' => 'openrouter',
@@ -156,6 +187,9 @@ class PostVisitSummaryAgent
                         }
                     }
                     $categories = array_values(array_unique($categories));
+                    // Set proposal-level and evidence-source metadata on the outer
+                    // span. The gen_ai token/model attributes are set inside each
+                    // LLM sub-span callback so Langfuse reads them from an open span.
                     $this->observability->setCurrentSpanAttributes([
                         'openemr.copilot.request_type' => 'post_visit_summary',
                         'openemr.copilot.proposal_count' => $proposalCount,
@@ -165,18 +199,7 @@ class PostVisitSummaryAgent
                         // post-visit span ties back to the same {sql, fhir}
                         // enum the briefing/clarify spans use.
                         'openemr.copilot.evidence_source' => self::resolveEvidenceSourceFlag(),
-                        'gen_ai.request.model' => $llmResponse->modelId,
-                        'gen_ai.response.model' => $llmResponse->modelId,
-                        'gen_ai.usage.input_tokens' => $llmResponse->inputTokens,
-                        'gen_ai.usage.output_tokens' => $llmResponse->outputTokens,
-                        'gen_ai.usage.total_tokens' => $llmResponse->inputTokens + $llmResponse->outputTokens,
                     ]);
-                    $estimatedCost = $this->estimateCostUsd($llmResponse->modelId, $llmResponse->inputTokens + $llmResponse->outputTokens);
-                    if ($estimatedCost !== null) {
-                        $this->observability->setCurrentSpanAttributes([
-                            'openemr.copilot.estimated_cost_usd' => $estimatedCost,
-                        ]);
-                    }
 
                     return $proposalSet;
                 },
