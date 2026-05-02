@@ -318,7 +318,7 @@ $ignoreErrors[] = [
 ];
 $ignoreErrors[] = [
     'message' => '#^Call to function is_array\\(\\) with list\\<array\\<mixed\\>\\> will always evaluate to true\\.$#',
-    'count' => 4,
+    'count' => 5,
     'path' => __DIR__ . '/../../src/ClinicalCoPilot/Recording/VoiceScribeService.php',
 ];
 $ignoreErrors[] = [
@@ -326,31 +326,7 @@ $ignoreErrors[] = [
     'count' => 1,
     'path' => __DIR__ . '/../../src/ClinicalCoPilot/Recording/VoiceScribeService.php',
 ];
-$ignoreErrors[] = [
-    'message' => '#^Call to function is_array\\(\\) with array\\{active_problems\\: list\\<string\\>, active_meds\\: list\\<string\\>, allergies\\: list\\<array\\{name\\: string, severity\\: \'mild\'\\|\'moderate\'\\|\'severe\'\\|\'unknown\'\\}\\>, last_vitals\\: array\\{date\\: string\\|null, bp\\: string\\|null, trend_summary\\: string\\|null\\}\\|null, last_encounter_date\\: string\\|null\\} will always evaluate to true\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Render/BriefingTemplate.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Call to function is_array\\(\\) with array\\{name\\: string, severity\\: \'mild\'\\|\'moderate\'\\|\'severe\'\\|\'unknown\'\\} will always evaluate to true\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Render/BriefingTemplate.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Call to function is_array\\(\\) with list\\<array\\{name\\: string, severity\\: \'mild\'\\|\'moderate\'\\|\'severe\'\\|\'unknown\'\\}\\> will always evaluate to true\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Render/BriefingTemplate.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Call to function is_array\\(\\) with list\\<string\\> will always evaluate to true\\.$#',
-    'count' => 2,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Render/BriefingTemplate.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Call to function is_string\\(\\) with string will always evaluate to true\\.$#',
-    'count' => 2,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Render/BriefingTemplate.php',
-];
+
 $ignoreErrors[] = [
     'message' => '#^Call to function is_int\\(\\) with 7\\|8\\|9 will always evaluate to true\\.$#',
     'count' => 1,

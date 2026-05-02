@@ -30476,16 +30476,7 @@ $ignoreErrors[] = [
     'count' => 1,
     'path' => __DIR__ . '/../../src/ClinicalCoPilot/Service/CoPilotService.php',
 ];
-$ignoreErrors[] = [
-    'message' => '#^Parameter \\#1 \\$structured of method OpenEMR\\\\ClinicalCoPilot\\\\Render\\\\BriefingTemplate\\:\\:render\\(\\) expects array\\{today\\: list\\<array\\{id\\?\\: string, tier\\: \'critical\'\\|\'standard\'\\|\'urgent\', text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, attention\\: list\\<array\\{id\\?\\: string, tier\\: \'critical\'\\|\'standard\'\\|\'urgent\', text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, key_context\\: array\\{active_problems\\: list\\<string\\>, active_meds\\: list\\<string\\>, allergies\\: list\\<array\\{name\\: string, severity\\: \'mild\'\\|\'moderate\'\\|\'severe\'\\|\'unknown\'\\}\\>, last_vitals\\: array\\{date\\: string\\|null, bp\\: string\\|null, trend_summary\\: string\\|null\\}\\|null, last_encounter_date\\: string\\|null\\}\\}, array\\<string, mixed\\> given\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Service/CoPilotService.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Parameter \\#1 \\$structured of method OpenEMR\\\\ClinicalCoPilot\\\\Render\\\\BriefingTemplate\\:\\:render\\(\\) expects array\\{today\\: list\\<array\\{id\\?\\: string, tier\\: \'critical\'\\|\'standard\'\\|\'urgent\', text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, attention\\: list\\<array\\{id\\?\\: string, tier\\: \'critical\'\\|\'standard\'\\|\'urgent\', text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, key_context\\: array\\{active_problems\\: list\\<string\\>, active_meds\\: list\\<string\\>, allergies\\: list\\<array\\{name\\: string, severity\\: \'mild\'\\|\'moderate\'\\|\'severe\'\\|\'unknown\'\\}\\>, last_vitals\\: array\\{date\\: string\\|null, bp\\: string\\|null, trend_summary\\: string\\|null\\}\\|null, last_encounter_date\\: string\\|null\\}\\}, array\\{today\\: list\\<array\\{id\\: string, tier\\: string, text\\: string, source_flag_kind\\: string, source_record_id\\: int\\|null\\}\\>, attention\\: list\\<array\\{id\\: string, tier\\: string, text\\: string, source_flag_kind\\: string, source_record_id\\: int\\|null\\}\\>, key_context\\: array\\{active_problems\\: list\\<string\\>, active_meds\\: list\\<string\\>, allergies\\: list\\<array\\{name\\: string, severity\\: string\\}\\>, last_vitals\\: array\\{date\\: string\\|null, bp\\: string\\|null, trend_summary\\: string\\|null\\}\\|null, last_encounter_date\\: string\\|null\\}\\} given\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Service/CoPilotService.php',
-];
+
 $ignoreErrors[] = [
     'message' => '#^Parameter \\#1 \\$text of method OpenEMR\\\\ClinicalCoPilot\\\\Service\\\\CoPilotService\\:\\:decodeStructuredPayload\\(\\) expects string, mixed given\\.$#',
     'count' => 1,

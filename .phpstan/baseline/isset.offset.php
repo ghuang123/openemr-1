@@ -46,21 +46,7 @@ $ignoreErrors[] = [
     'count' => 1,
     'path' => __DIR__ . '/../../src/Billing/BillingProcessor/Tasks/GeneratorX12Direct.php',
 ];
-$ignoreErrors[] = [
-    'message' => '#^Offset \'name\' on array\\{name\\: string, severity\\: \'mild\'\\|\'moderate\'\\|\'severe\'\\|\'unknown\'\\} in isset\\(\\) always exists and is not nullable\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Render/BriefingTemplate.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Offset \'severity\' on array\\{name\\: string, severity\\: \'mild\'\\|\'moderate\'\\|\'severe\'\\|\'unknown\'\\} in isset\\(\\) always exists and is not nullable\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Render/BriefingTemplate.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Offset \'text\' on array\\{id\\?\\: string, tier\\: \'critical\'\\|\'standard\'\\|\'urgent\', text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\} in isset\\(\\) always exists and is not nullable\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Render/BriefingTemplate.php',
-];
+
 $ignoreErrors[] = [
     'message' => '#^Offset \'trend\' on array\\{date\\: string\\|null, bps\\: int\\|null, bpd\\: int\\|null, weight\\: float\\|null, BMI\\: float\\|null, pulse\\: int\\|null, temperature\\: float\\|null, bps_series\\: list\\<array\\{date\\: string\\|null, value\\: float\\|int\\|null\\}\\>, \\.\\.\\.\\} in isset\\(\\) always exists and is not nullable\\.$#',
     'count' => 1,

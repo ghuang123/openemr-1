@@ -226,36 +226,7 @@ $ignoreErrors[] = [
     'count' => 1,
     'path' => __DIR__ . '/../../src/ClinicalCoPilot/Llm/PromptRegistry.php',
 ];
-$ignoreErrors[] = [
-    'message' => '#^Offset \'active_meds\' on array\\{active_problems\\: list\\<string\\>, active_meds\\: list\\<string\\>, allergies\\: list\\<array\\{name\\: string, severity\\: \'mild\'\\|\'moderate\'\\|\'severe\'\\|\'unknown\'\\}\\>, last_vitals\\: array\\{date\\: string\\|null, bp\\: string\\|null, trend_summary\\: string\\|null\\}\\|null, last_encounter_date\\: string\\|null\\} on left side of \\?\\? always exists and is not nullable\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Render/BriefingTemplate.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Offset \'active_problems\' on array\\{active_problems\\: list\\<string\\>, active_meds\\: list\\<string\\>, allergies\\: list\\<array\\{name\\: string, severity\\: \'mild\'\\|\'moderate\'\\|\'severe\'\\|\'unknown\'\\}\\>, last_vitals\\: array\\{date\\: string\\|null, bp\\: string\\|null, trend_summary\\: string\\|null\\}\\|null, last_encounter_date\\: string\\|null\\} on left side of \\?\\? always exists and is not nullable\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Render/BriefingTemplate.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Offset \'allergies\' on array\\{active_problems\\: list\\<string\\>, active_meds\\: list\\<string\\>, allergies\\: list\\<array\\{name\\: string, severity\\: \'mild\'\\|\'moderate\'\\|\'severe\'\\|\'unknown\'\\}\\>, last_vitals\\: array\\{date\\: string\\|null, bp\\: string\\|null, trend_summary\\: string\\|null\\}\\|null, last_encounter_date\\: string\\|null\\} on left side of \\?\\? always exists and is not nullable\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Render/BriefingTemplate.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Offset \'attention\' on array\\{today\\: list\\<array\\{id\\?\\: string, tier\\: \'critical\'\\|\'standard\'\\|\'urgent\', text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, attention\\: list\\<array\\{id\\?\\: string, tier\\: \'critical\'\\|\'standard\'\\|\'urgent\', text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, key_context\\: array\\{active_problems\\: list\\<string\\>, active_meds\\: list\\<string\\>, allergies\\: list\\<array\\{name\\: string, severity\\: \'mild\'\\|\'moderate\'\\|\'severe\'\\|\'unknown\'\\}\\>, last_vitals\\: array\\{date\\: string\\|null, bp\\: string\\|null, trend_summary\\: string\\|null\\}\\|null, last_encounter_date\\: string\\|null\\}\\} on left side of \\?\\? always exists and is not nullable\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Render/BriefingTemplate.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Offset \'key_context\' on array\\{today\\: list\\<array\\{id\\?\\: string, tier\\: \'critical\'\\|\'standard\'\\|\'urgent\', text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, attention\\: list\\<array\\{id\\?\\: string, tier\\: \'critical\'\\|\'standard\'\\|\'urgent\', text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, key_context\\: array\\{active_problems\\: list\\<string\\>, active_meds\\: list\\<string\\>, allergies\\: list\\<array\\{name\\: string, severity\\: \'mild\'\\|\'moderate\'\\|\'severe\'\\|\'unknown\'\\}\\>, last_vitals\\: array\\{date\\: string\\|null, bp\\: string\\|null, trend_summary\\: string\\|null\\}\\|null, last_encounter_date\\: string\\|null\\}\\} on left side of \\?\\? always exists and is not nullable\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Render/BriefingTemplate.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Offset \'today\' on array\\{today\\: list\\<array\\{id\\?\\: string, tier\\: \'critical\'\\|\'standard\'\\|\'urgent\', text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, attention\\: list\\<array\\{id\\?\\: string, tier\\: \'critical\'\\|\'standard\'\\|\'urgent\', text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, key_context\\: array\\{active_problems\\: list\\<string\\>, active_meds\\: list\\<string\\>, allergies\\: list\\<array\\{name\\: string, severity\\: \'mild\'\\|\'moderate\'\\|\'severe\'\\|\'unknown\'\\}\\>, last_vitals\\: array\\{date\\: string\\|null, bp\\: string\\|null, trend_summary\\: string\\|null\\}\\|null, last_encounter_date\\: string\\|null\\}\\} on left side of \\?\\? always exists and is not nullable\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Render/BriefingTemplate.php',
-];
+
 $ignoreErrors[] = [
     'message' => '#^Offset \'bmi_series\'\\|\'bpd_series\'\\|\'bps_series\'\\|\'pulse_series\'\\|\'temperature_series\'\\|\'weight_series\' on array\\{date\\: string\\|null, bps\\: int\\|null, bpd\\: int\\|null, weight\\: float\\|null, BMI\\: float\\|null, pulse\\: int\\|null, temperature\\: float\\|null, bps_series\\: list\\<array\\{date\\: string\\|null, value\\: float\\|int\\|null\\}\\>, \\.\\.\\.\\} on left side of \\?\\? always exists and is not nullable\\.$#',
     'count' => 1,

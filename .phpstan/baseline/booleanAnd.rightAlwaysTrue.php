@@ -56,11 +56,7 @@ $ignoreErrors[] = [
     'count' => 1,
     'path' => __DIR__ . '/../../src/ClinicalCoPilot/Recording/VoiceScribeService.php',
 ];
-$ignoreErrors[] = [
-    'message' => '#^Right side of && is always true\\.$#',
-    'count' => 6,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Render/BriefingTemplate.php',
-];
+
 $ignoreErrors[] = [
     'message' => '#^Right side of && is always true\\.$#',
     'count' => 17,
