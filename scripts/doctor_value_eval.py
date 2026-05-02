@@ -1542,7 +1542,7 @@ def write_expected_outcomes(
 
         # Embed the full briefing/clarify text for human review only — NOT
         # part of the diff-compared surface.
-        briefing_text = (result_text := str(r.get("briefing_text") or "")).strip()
+        briefing_text = str(r.get("briefing_text") or "").strip()
         clarify_text = str(r.get("clarify_answer") or "").strip()
         lines.extend([
             "",
