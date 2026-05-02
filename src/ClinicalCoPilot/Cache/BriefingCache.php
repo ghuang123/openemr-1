@@ -30,7 +30,7 @@ namespace OpenEMR\ClinicalCoPilot\Cache;
 use OpenEMR\Common\Database\QueryUtils;
 use Psr\Log\LoggerInterface;
 
-final class BriefingCache
+final class BriefingCache implements BriefingCacheFreshnessProbe
 {
     private const TABLE = 'copilot_briefing_cache';
     private const DEFAULT_TTL_SECONDS = 3600;
@@ -78,6 +78,41 @@ final class BriefingCache
         /** @var array<string, mixed>|null $payload */
         $payload = json_decode($json, true);
         return is_array($payload) ? $payload : null;
+    }
+
+    /**
+     * Cheap existence check used by the pre-warmer: returns true when at
+     * least one unexpired cache row exists for the given pid, regardless
+     * of evidence hash or prompt version. Skips the prewarm when the
+     * doctor's first panel-open would already hit cache.
+     *
+     * Soft signal only — a stale-by-evidence-hash hit will still cache-miss
+     * inside CoPilotService and incur the full LLM cost. The prewarmer
+     * still runs the full path on a true cache-by-hash miss; this method
+     * just avoids burning an LLM call when we already have something fresh.
+     */
+    public function hasFreshEntryForPid(int $pid): bool
+    {
+        if (!$this->ensureTable()) {
+            return false;
+        }
+
+        try {
+            $rows = QueryUtils::fetchRecords(
+                'SELECT 1 FROM ' . self::TABLE
+                . ' WHERE pid = ? AND expires_at > UTC_TIMESTAMP() LIMIT 1',
+                [$pid],
+                noLog: true,
+            );
+        } catch (\RuntimeException $e) {
+            // QueryUtils throws SqlQueryException (extends \RuntimeException)
+            // on every DB-side failure; narrowing the catch satisfies the
+            // ForbiddenCatchTypeRule without expanding the baseline.
+            $this->logger->warning('ClinicalCoPilot: cache freshness probe failed', ['exception' => $e]);
+            return false;
+        }
+
+        return count($rows) > 0;
     }
 
     /**
