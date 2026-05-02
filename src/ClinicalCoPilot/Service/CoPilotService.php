@@ -577,6 +577,32 @@ final class CoPilotService
     }
 
     /**
+     * Same as getBriefing() but registers a progress callback on the LLM
+     * client before the call so callers can stream SSE progress events to the
+     * browser during the blocking LLM wait.
+     *
+     * The callback is always cleared (via finally) regardless of outcome so
+     * subsequent calls through the same client instance are unaffected.
+     *
+     * @param callable(string): void $onProgress
+     * @throws \OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException on bad token.
+     * @throws CoPilotException on LLM or assembly failure.
+     */
+    public function getBriefingWithProgress(
+        string $token,
+        int $userId,
+        int $pid,
+        callable $onProgress,
+    ): BriefingResponse {
+        $this->llmClient->setProgressCallback($onProgress);
+        try {
+            return $this->getBriefing($token, $userId, $pid);
+        } finally {
+            $this->llmClient->setProgressCallback(null);
+        }
+    }
+
+    /**
      * Answers a same-session clarification question about a flagged chart item.
      *
      * @throws \OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException on bad/expired/mismatched token.

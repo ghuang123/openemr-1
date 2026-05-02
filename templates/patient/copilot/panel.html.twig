@@ -1636,6 +1636,7 @@
         _reviewCommitted: false,
         _prevFocus: null,
         _expireTimer: null,
+        _briefingAbortCtrl: null,
 
         /* ── DOM refs ──────────────────────────────────────────────────── */
         $overlay:         null,
@@ -2545,34 +2546,65 @@
     };
 
     CP._generateBriefing = function () {
-        $.post(CP.ajaxUrl, {
-            csrf_token_form: CP.csrf,
-            action:  'briefing',
-            pid:     CP.pid,
-            token:   CP.token
-        })
-        .done(function (data) {
-            if (data && typeof data.briefing === 'string') {
-                CP.briefingData = data;
-                CP._transitionTo('briefed');
-            } else {
-                CP.errorMsg   = 'Received an unexpected response.';
-                CP.retryPhase = 'briefing-loading';
-                CP._transitionTo('error');
+        var fd = new FormData();
+        fd.append('csrf_token_form', CP.csrf);
+        fd.append('action', 'briefing_stream');
+        fd.append('pid', String(CP.pid));
+        fd.append('token', CP.token || '');
+
+        if (CP._briefingAbortCtrl) { CP._briefingAbortCtrl.abort(); }
+        CP._briefingAbortCtrl = new AbortController();
+
+        fetch(CP.ajaxUrl, { method: 'POST', body: fd, signal: CP._briefingAbortCtrl.signal })
+        .then(function (resp) {
+            if (!resp.ok || !resp.body) {
+                throw new Error('HTTP ' + resp.status);
             }
-        })
-        .fail(function (xhr) {
-            if (xhr.status === 401 || (xhr.responseJSON && xhr.responseJSON.expired)) {
-                CP._transitionTo('expired');
-            } else if (xhr.status === 422) {
-                CP.errorMsg   = CP._extractError(xhr, 'Insufficient chart data for a safe briefing.');
-                CP.retryPhase = 'ready';
-                CP._transitionTo('error');
-            } else {
-                CP.errorMsg   = CP._extractError(xhr, 'Briefing generation failed. Please try again.');
-                CP.retryPhase = 'briefing-loading';
-                CP._transitionTo('error');
+            var reader = resp.body.getReader();
+            var decoder = new TextDecoder();
+            var buf = '';
+            var currentEvent = null;
+
+            function processLines(lines) {
+                lines.forEach(function (line) {
+                    if (line.startsWith('event: ')) {
+                        currentEvent = line.slice(7).trim();
+                    } else if (line.startsWith('data: ') && currentEvent) {
+                        try {
+                            var data = JSON.parse(line.slice(6));
+                            if (currentEvent === 'progress' && data.message) {
+                                CP._updateSessionBadge('loading', data.message);
+                            } else if (currentEvent === 'result') {
+                                CP.briefingData = data;
+                                CP._transitionTo('briefed');
+                            } else if (currentEvent === 'error') {
+                                CP.errorMsg   = (data && data.message) ? data.message : 'Briefing generation failed.';
+                                CP.retryPhase = 'briefing-loading';
+                                CP._transitionTo('error');
+                            }
+                        } catch (_e) { /* malformed JSON, ignore */ }
+                        currentEvent = null;
+                    }
+                });
             }
+
+            function pump() {
+                return reader.read().then(function (r) {
+                    if (r.done) { return; }
+                    buf += decoder.decode(r.value, { stream: true });
+                    var parts = buf.split('\n');
+                    buf = parts.pop(); /* keep incomplete line */
+                    processLines(parts);
+                    return pump();
+                });
+            }
+            return pump();
+        })
+        .catch(function (err) {
+            if (err && err.name === 'AbortError') { return; }
+            CP.errorMsg   = 'Briefing generation failed. Please try again.';
+            CP.retryPhase = 'briefing-loading';
+            CP._transitionTo('error');
         });
     };
 

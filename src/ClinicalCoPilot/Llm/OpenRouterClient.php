@@ -35,6 +35,7 @@ final class OpenRouterClient
 
     private readonly string $completionsUrl;
     private readonly bool $isOpenRouter;
+    private ?\Closure $progressCallback = null;
 
     public function __construct(
         private readonly string $apiKey,
@@ -52,6 +53,19 @@ final class OpenRouterClient
     }
 
     /**
+     * Registers a progress callback invoked before the LLM request starts.
+     * Pass null to clear a previously registered callback.
+     *
+     * The callback receives a single string message describing the current
+     * stage (e.g. "Analyzing patient chart…") and may flush SSE events to the
+     * browser. It must not throw; any exception is silently suppressed.
+     */
+    public function setProgressCallback(?callable $callback): void
+    {
+        $this->progressCallback = $callback !== null ? \Closure::fromCallable($callback) : null;
+    }
+
+    /**
      * Calls the OpenRouter chat completions endpoint with the given messages.
      * Automatically falls back to Haiku if the primary model returns a
      * transient error (network failure, 429, or 5xx).
@@ -66,6 +80,10 @@ final class OpenRouterClient
      */
     public function complete(array $messages, ?array $responseSchema = null): LlmResponse
     {
+        if ($this->progressCallback !== null) {
+            ($this->progressCallback)('Analyzing patient chart…');
+        }
+
         // Mock mode: only when explicitly using mock-key with no local backend configured.
         if ($this->apiKey === 'mock-key' && $this->isOpenRouter) {
             $mockText = $responseSchema !== null

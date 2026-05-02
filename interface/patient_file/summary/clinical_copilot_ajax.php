@@ -229,6 +229,37 @@ try {
             echo json_encode($service->getBriefing($token, $userId, $pid)->toArray());
             break;
 
+        case 'briefing_stream':
+            $token = is_string($_POST['token'] ?? null) ? $_POST['token'] : '';
+            if ($token === '') {
+                copilot_error(400, 'ERR_MISSING_TOKEN', 'A co-pilot session token is required');
+            }
+            // SSE setup — disable all output buffering for real-time delivery.
+            header('Content-Type: text/event-stream');
+            header('Cache-Control: no-cache');
+            header('X-Accel-Buffering: no');
+            while (ob_get_level() > 0) {
+                ob_end_flush();
+            }
+
+            $sendSse = static function (string $event, mixed $data): void {
+                $json = json_encode($data, JSON_UNESCAPED_UNICODE);
+                echo "event: {$event}\ndata: {$json}\n\n";
+                flush();
+            };
+
+            try {
+                $onProgress = static function (string $msg) use ($sendSse): void {
+                    $sendSse('progress', ['message' => $msg]);
+                };
+                $response = $service->getBriefingWithProgress($token, $userId, $pid, $onProgress);
+                $sendSse('result', $response->toArray());
+            } catch (\Throwable $e) {
+                $sendSse('error', ['error' => 'ERR_BRIEFING_FAILED', 'message' => 'Briefing generation failed']);
+            }
+            $sendSse('done', ['ok' => true]);
+            exit;
+
         case 'clarify':
             $token    = is_string($_POST['token'] ?? null) ? $_POST['token'] : '';
             $question = trim(is_string($_POST['question'] ?? null) ? $_POST['question'] : '');
