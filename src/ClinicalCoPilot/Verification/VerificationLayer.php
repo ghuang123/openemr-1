@@ -144,6 +144,40 @@ final class VerificationLayer
             }
         }
 
+        // --- 7. Critical-value rules: severely elevated blood pressure ---
+        // Hypertensive urgency: diastolic >= 110 OR systolic >= 180.
+        // Stage 1-2 hypertension: systolic >= 140 OR diastolic >= 90 (but below urgency).
+        // The verifier surfaces these so the briefing cannot quietly normalize
+        // a dangerous reading. Reading 142/117 (Lekisha Bosco, 2026-05-02)
+        // surfaced this gap: diastolic 117 is hypertensive urgency, was unflagged.
+        if ($evidence->vitals !== null) {
+            $bps = $evidence->vitals['bps'] ?? null;
+            $bpd = $evidence->vitals['bpd'] ?? null;
+            if (is_int($bps) && is_int($bpd) && $bps > 0 && $bpd > 0) {
+                if ($bpd >= 110 || $bps >= 180) {
+                    $flags[] = new ClaimFlag(
+                        kind: ClaimFlagKind::CriticalVitalSign,
+                        domain: ClaimFlagDomain::Vitals,
+                        recordId: null,
+                        reason: 'BP ' . $bps . '/' . $bpd
+                            . ' is in hypertensive urgency range (diastolic ≥ 110 or systolic ≥ 180); requires same-day attention.',
+                        suggestedPatientQuestion: 'BP reading ' . $bps . '/' . $bpd
+                            . ' is severely elevated (hypertensive urgency). Recheck BP today and consider workup if confirmed.',
+                    );
+                } elseif ($bps >= 140 || $bpd >= 90) {
+                    $flags[] = new ClaimFlag(
+                        kind: ClaimFlagKind::ElevatedVitalSign,
+                        domain: ClaimFlagDomain::Vitals,
+                        recordId: null,
+                        reason: 'BP ' . $bps . '/' . $bpd
+                            . ' is in stage 1-2 hypertension range; clinical attention warranted.',
+                        suggestedPatientQuestion: 'BP reading ' . $bps . '/' . $bpd
+                            . ' is elevated. Recheck and review hypertension management.',
+                    );
+                }
+            }
+        }
+
         // --- Determine overall verification status ---
         $status = $this->computeStatus($evidence, $flags);
 

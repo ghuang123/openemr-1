@@ -37,4 +37,19 @@ enum ClaimFlagKind: string
      * (e.g., last vitals recorded more than 365 days ago).
      */
     case StaleEvidence = 'stale_evidence';
+
+    /**
+     * A vital reading is in hypertensive urgency / hypertensive crisis range
+     * (diastolic ≥ 110 or systolic ≥ 180). Requires same-day attention. Surface
+     * this as a doctor-facing prompt so the briefing cannot quietly normalize a
+     * severely elevated reading.
+     */
+    case CriticalVitalSign = 'critical_vital_sign';
+
+    /**
+     * A vital reading is in stage 1-2 hypertension range (BP ≥ 140/90 but below
+     * the urgency threshold). Less urgent than CriticalVitalSign but still must
+     * not be silently presented as routine.
+     */
+    case ElevatedVitalSign = 'elevated_vital_sign';
 }

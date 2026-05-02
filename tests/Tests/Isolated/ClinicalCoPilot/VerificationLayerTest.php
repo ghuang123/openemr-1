@@ -277,6 +277,79 @@ final class VerificationLayerTest extends TestCase
     }
 
     // -----------------------------------------------------------------
+    // Rule 7: Critical BP — hypertensive urgency / stage 1-2 hypertension
+    // -----------------------------------------------------------------
+
+    public function testHypertensiveUrgencyDiastolicFiresCriticalFlag(): void
+    {
+        // Lekisha Bosco (2026-05-02): BP 142/117 — diastolic 117 ≥ 110 → urgency.
+        $vitals = $this->vitals('2026-04-15', bps: 142, bpd: 117);
+        $bundle = $this->makeBundle(vitals: $vitals);
+
+        $result = $this->layer->verify($bundle);
+
+        $critical = $result->flagsOfKind(ClaimFlagKind::CriticalVitalSign);
+        $this->assertCount(1, $critical, 'Diastolic ≥ 110 must fire CriticalVitalSign');
+        $this->assertSame(ClaimFlagDomain::Vitals, $critical[0]->domain);
+        $this->assertNotNull($critical[0]->suggestedPatientQuestion);
+        $this->assertStringContainsString('142/117', $critical[0]->suggestedPatientQuestion ?? '');
+
+        // Critical fires; elevated does NOT additionally fire (mutually exclusive).
+        $elevated = $result->flagsOfKind(ClaimFlagKind::ElevatedVitalSign);
+        $this->assertCount(0, $elevated);
+    }
+
+    public function testHypertensiveUrgencySystolicFiresCriticalFlag(): void
+    {
+        $vitals = $this->vitals('2026-04-15', bps: 185, bpd: 100);
+        $bundle = $this->makeBundle(vitals: $vitals);
+
+        $result = $this->layer->verify($bundle);
+
+        $critical = $result->flagsOfKind(ClaimFlagKind::CriticalVitalSign);
+        $this->assertCount(1, $critical, 'Systolic ≥ 180 must fire CriticalVitalSign');
+    }
+
+    public function testStage12HypertensionFiresElevatedFlag(): void
+    {
+        $vitals = $this->vitals('2026-04-15', bps: 145, bpd: 95);
+        $bundle = $this->makeBundle(vitals: $vitals);
+
+        $result = $this->layer->verify($bundle);
+
+        $elevated = $result->flagsOfKind(ClaimFlagKind::ElevatedVitalSign);
+        $this->assertCount(1, $elevated, 'BP 145/95 must fire ElevatedVitalSign');
+        $this->assertSame(ClaimFlagDomain::Vitals, $elevated[0]->domain);
+        $this->assertNotNull($elevated[0]->suggestedPatientQuestion);
+
+        // Elevated fires; critical does NOT (below urgency threshold).
+        $critical = $result->flagsOfKind(ClaimFlagKind::CriticalVitalSign);
+        $this->assertCount(0, $critical);
+    }
+
+    public function testNormalBpFiresNoSeverityFlag(): void
+    {
+        $vitals = $this->vitals('2026-04-15', bps: 120, bpd: 80);
+        $bundle = $this->makeBundle(vitals: $vitals);
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::CriticalVitalSign));
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::ElevatedVitalSign));
+    }
+
+    public function testNullBpFiresNoSeverityFlag(): void
+    {
+        $vitals = $this->vitals('2026-04-15', bps: null, bpd: null);
+        $bundle = $this->makeBundle(vitals: $vitals);
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::CriticalVitalSign));
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::ElevatedVitalSign));
+    }
+
+    // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
 
