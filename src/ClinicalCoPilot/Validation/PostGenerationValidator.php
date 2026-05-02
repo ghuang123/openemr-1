@@ -499,6 +499,29 @@ final class PostGenerationValidator
             if ($vitals['temperature'] !== null) {
                 $parts[] = (string) $vitals['temperature'];
             }
+            // S10: include historic series values + dates so the
+            // FabricatedDate / FabricatedVitalOrLab rules accept LLM mentions
+            // of older readings exposed via the trend block.
+            foreach (
+                ['bps_series', 'bpd_series', 'weight_series', 'bmi_series', 'pulse_series', 'temperature_series']
+                as $seriesKey
+            ) {
+                $series = $vitals[$seriesKey] ?? null;
+                if (!is_array($series)) {
+                    continue;
+                }
+                foreach ($series as $point) {
+                    if (!is_array($point)) {
+                        continue;
+                    }
+                    if (isset($point['date']) && is_string($point['date']) && $point['date'] !== '') {
+                        $parts[] = $point['date'];
+                    }
+                    if (isset($point['value']) && (is_int($point['value']) || is_float($point['value']))) {
+                        $parts[] = (string) $point['value'];
+                    }
+                }
+            }
         }
         foreach ($bundle->evidence->labs as $lab) {
             $parts[] = $lab['name'];
