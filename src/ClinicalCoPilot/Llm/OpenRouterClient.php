@@ -26,8 +26,18 @@ final class OpenRouterClient
     private const OPENROUTER_URL    = 'https://openrouter.ai/api/v1/chat/completions';
     /** Primary: Sonnet 4.6 — strong clinical reasoning, follows validator constraints well. */
     private const DEFAULT_MODEL     = 'anthropic/claude-sonnet-4.6';
-    /** Fallback: Gemini 3.1 Pro — second-tier when primary returns 429/5xx or network error. */
-    private const FALLBACK_MODEL    = 'google/gemini-3.1-pro';
+    /**
+     * Ordered fallback chain tried when the primary model fails.
+     * Each entry is attempted in sequence; first success wins.
+     *   1. gemini-2.5-flash  — fast, cheap, strong structured-output support
+     *   2. deepseek/deepseek-chat — DeepSeek V3, high capability, low cost
+     *   3. moonshotai/kimi-k2    — Kimi K2, strong context window
+     */
+    private const FALLBACK_CHAIN = [
+        'google/gemini-2.5-flash',
+        'deepseek/deepseek-chat',
+        'moonshotai/kimi-k2',
+    ];
     private const TIMEOUT_SECONDS   = 45;
 
     /** Maximum tokens the model may generate. */
@@ -98,20 +108,30 @@ final class OpenRouterClient
             );
         }
 
-        try {
-            return $this->callModel($messages, $this->model, $responseSchema);
-        } catch (CoPilotException $e) {
-            $fallback = self::FALLBACK_MODEL;
-            if (!$this->isOpenRouter || $this->model === $fallback) {
-                throw $e;
+        $lastException = null;
+        $chain = array_values(array_filter(
+            self::FALLBACK_CHAIN,
+            fn(string $m): bool => $m !== $this->model
+        ));
+
+        foreach ([$this->model, ...$chain] as $index => $candidate) {
+            try {
+                return $this->callModel($messages, $candidate, $responseSchema);
+            } catch (CoPilotException $e) {
+                $lastException = $e;
+                $next = $chain[$index] ?? null;
+                if (!$this->isOpenRouter || $next === null) {
+                    break;
+                }
+                $this->logger->warning('ClinicalCoPilot: model failed, trying next in chain', [
+                    'failed'  => $candidate,
+                    'next'    => $next,
+                    'reason'  => $e->getMessage(),
+                ]);
             }
-            $this->logger->warning('ClinicalCoPilot: primary model failed, falling back', [
-                'primary'  => $this->model,
-                'fallback' => $fallback,
-                'reason'   => $e->getMessage(),
-            ]);
-            return $this->callModel($messages, $fallback, $responseSchema);
         }
+
+        throw $lastException ?? new CoPilotException('All models in fallback chain failed');
     }
 
     /**

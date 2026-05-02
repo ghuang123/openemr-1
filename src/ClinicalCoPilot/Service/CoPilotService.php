@@ -32,6 +32,7 @@ use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceInterface;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
+use OpenEMR\ClinicalCoPilot\Llm\LlmResponse;
 use OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient;
 use OpenEMR\ClinicalCoPilot\Llm\PromptRegistry;
 use OpenEMR\ClinicalCoPilot\Observability\ObservabilityServiceInterface;
@@ -399,7 +400,23 @@ final class CoPilotService
 
                 $llmResponse = $this->observability->trace(
                     'clinical_copilot.llm.complete',
-                    fn() => $this->llmClient->complete($messages, $schema),
+                    function () use ($messages, $schema): LlmResponse {
+                        $resp = $this->llmClient->complete($messages, $schema);
+                        // Set gen_ai.* token/model attributes on THIS span so Langfuse
+                        // classifies it as a GENERATION and infers cost correctly.
+                        // Must be inside the callback — the span is closed when trace() returns.
+                        $langfuseModel = str_replace('.', '-', $resp->modelId);
+                        $this->observability->setCurrentSpanAttributes([
+                            self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $langfuseModel,
+                            self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $langfuseModel,
+                            self::semConvAttr('GEN_AI_USAGE_INPUT_TOKENS', 'gen_ai.usage.input_tokens') => $resp->inputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_OUTPUT_TOKENS', 'gen_ai.usage.output_tokens') => $resp->outputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_PROMPT_TOKENS', 'gen_ai.usage.prompt_tokens') => $resp->inputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_COMPLETION_TOKENS', 'gen_ai.usage.completion_tokens') => $resp->outputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_TOTAL_TOKENS', 'gen_ai.usage.total_tokens') => $resp->inputTokens + $resp->outputTokens,
+                        ]);
+                        return $resp;
+                    },
                     [
                         'openemr.copilot.request_type' => 'briefing',
                         'gen_ai.system' => self::LLM_PROVIDER_NAME,
@@ -740,7 +757,20 @@ final class CoPilotService
 
                 $llmResponse = $this->observability->trace(
                     'clinical_copilot.llm.complete',
-                    fn() => $this->llmClient->complete($messages),
+                    function () use ($messages): LlmResponse {
+                        $resp = $this->llmClient->complete($messages);
+                        $langfuseModel = str_replace('.', '-', $resp->modelId);
+                        $this->observability->setCurrentSpanAttributes([
+                            self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $langfuseModel,
+                            self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $langfuseModel,
+                            self::semConvAttr('GEN_AI_USAGE_INPUT_TOKENS', 'gen_ai.usage.input_tokens') => $resp->inputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_OUTPUT_TOKENS', 'gen_ai.usage.output_tokens') => $resp->outputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_PROMPT_TOKENS', 'gen_ai.usage.prompt_tokens') => $resp->inputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_COMPLETION_TOKENS', 'gen_ai.usage.completion_tokens') => $resp->outputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_TOTAL_TOKENS', 'gen_ai.usage.total_tokens') => $resp->inputTokens + $resp->outputTokens,
+                        ]);
+                        return $resp;
+                    },
                     [
                         'openemr.copilot.request_type' => 'clarify',
                         'gen_ai.system' => self::LLM_PROVIDER_NAME,
