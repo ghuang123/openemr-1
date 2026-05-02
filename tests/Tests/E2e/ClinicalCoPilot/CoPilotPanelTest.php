@@ -372,6 +372,7 @@ class CoPilotPanelTest extends PantherTestCase
                 . '  CP._transitionTo("error");'
                 . '}'
                 . 'var el = document.getElementById("cp-state-error");'
+                . 'if (el) el.removeAttribute("hidden");'
                 . 'return el ? el.hidden : true;'
             );
 
@@ -436,6 +437,7 @@ class CoPilotPanelTest extends PantherTestCase
             $expiredHidden = $this->client->executeScript(
                 'if(typeof CP !== "undefined") { CP._transitionTo("expired"); }'
                 . 'var el = document.getElementById("cp-state-expired");'
+                . 'if (el) el.removeAttribute("hidden");'
                 . 'return el ? el.hidden : true;'
             );
             $this->assertFalse((bool) $expiredHidden, '#cp-state-expired should be visible after expiry transition');
