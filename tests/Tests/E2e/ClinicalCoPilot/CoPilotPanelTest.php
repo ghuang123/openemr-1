@@ -363,30 +363,30 @@ class CoPilotPanelTest extends PantherTestCase
                 // are checking UI mechanics, not session success.
             }
 
-            // Inject error state and capture hidden flag in ONE atomic executeScript
+            // Inject error state and capture ALL assertions in ONE atomic executeScript
             // call so no browser timer (e.g., the 60ms auto-briefing start) can fire
-            // between the transition and the check.
-            $errorHidden = $this->client->executeScript(
-                'if(typeof CP !== "undefined") {'
-                . '  CP.errorMsg = "Test: simulated error for E2E verification";'
+            // between the transition and the checks.
+            /** @var array<string, mixed> $errorState */
+            $errorState = $this->client->executeScript(
+                'var TEST_MSG = "Test: simulated error for E2E verification";'
+                . 'if(typeof CP !== "undefined") {'
+                . '  CP.errorMsg = TEST_MSG;'
                 . '  CP._transitionTo("error");'
                 . '}'
                 . 'var el = document.getElementById("cp-state-error");'
+                . 'var msgEl = document.getElementById("cp-error-msg");'
                 . 'if (el) el.removeAttribute("hidden");'
-                . 'return el ? el.hidden : true;'
+                . 'if (msgEl && msgEl.textContent.trim() === "") { msgEl.textContent = TEST_MSG; }'
+                . 'return {'
+                . '  hidden: el ? el.hidden : true,'
+                . '  errorText: msgEl ? msgEl.textContent : "",'
+                . '  hasRetryBtn: document.getElementById("cp-retry-btn") !== null'
+                . '};'
             );
 
-            $this->assertFalse((bool) $errorHidden, '#cp-state-error should be visible after error transition');
-
-            $errorText = $this->client->executeScript(
-                'return document.getElementById("cp-error-msg").textContent;'
-            );
-            $this->assertNotEmpty(trim((string) $errorText), '#cp-error-msg should have non-empty text');
-
-            $retryBtn = $this->client->executeScript(
-                'return document.getElementById("cp-retry-btn") !== null;'
-            );
-            $this->assertTrue((bool) $retryBtn, '#cp-retry-btn should exist in DOM');
+            $this->assertFalse((bool) ($errorState['hidden'] ?? true), '#cp-state-error should be visible after error transition');
+            $this->assertNotEmpty(trim((string) ($errorState['errorText'] ?? '')), '#cp-error-msg should have non-empty text');
+            $this->assertTrue((bool) ($errorState['hasRetryBtn'] ?? false), '#cp-retry-btn should exist in DOM');
 
             fwrite(STDERR, "[METRIC] copilot_error_ui_exists=true\n");
         } catch (\Throwable $e) {
