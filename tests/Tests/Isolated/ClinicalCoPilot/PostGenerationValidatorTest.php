@@ -208,8 +208,13 @@ final class PostGenerationValidatorTest extends TestCase
         $this->assertSame(1, $count, 'Fallback should dedupe repeated medication rows.');
     }
 
-    public function testSafeFallbackFiltersImplausibleVitals(): void
+    public function testSafeFallbackOmitsRecentVitalsSection(): void
     {
+        // S18 (UI cleanup): the doctor-facing prose no longer renders the
+        // "Recent vitals:" block. Vitals values remain in the EvidenceBundle
+        // and the verifier still surfaces severe BP via CriticalVitalSign /
+        // ElevatedVitalSign claim flags — those drive the patient-questions
+        // card, not a bullet list of numbers.
         $bundle = $this->makeVerifiedBundle(
             vitals: [
                 'date' => '2026-01-01 00:00:00',
@@ -224,14 +229,53 @@ final class PostGenerationValidatorTest extends TestCase
 
         $fallback = $this->validator->buildSafeFallback($bundle);
 
-        $this->assertStringContainsString('Blood pressure: 145/93 mmHg', $fallback);
-        $this->assertStringContainsString('Pulse: 91 bpm', $fallback);
-        $this->assertStringContainsString('Weight: 195.8 lbs', $fallback);
-        $this->assertStringNotContainsString('Temperature: 0 °F', $fallback);
+        $this->assertStringNotContainsString('Recent vitals:', $fallback);
+        $this->assertStringNotContainsString('Blood pressure: 145/93 mmHg', $fallback);
+        $this->assertStringNotContainsString('Pulse: 91 bpm', $fallback);
+        $this->assertStringNotContainsString('Weight: 195.8 lbs', $fallback);
+        $this->assertStringNotContainsString('Trend (last 3 readings):', $fallback);
     }
 
-    public function testSafeFallbackCleansProblemNoiseSuffixes(): void
+    public function testSafeFallbackOmitsRecentEncounterSection(): void
     {
+        // S18 (UI cleanup): "Recent encounter:" prose removed. The verifier
+        // still consumes encounter records to gate comparison-language
+        // claims (NoEncounterBaseline) — that's a behaviour test elsewhere.
+        $bundleWithEncounter = $this->makeVerifiedBundle(
+            encounters: [['id' => 1, 'date' => '2024-01-01', 'reason' => 'Check-up', 'facility' => null, 'provider_id' => null]],
+        );
+        $fallbackWithEncounter = $this->validator->buildSafeFallback($bundleWithEncounter);
+        $this->assertStringNotContainsString('Recent encounter:', $fallbackWithEncounter);
+        $this->assertStringNotContainsString('Most recent encounter:', $fallbackWithEncounter);
+        $this->assertStringNotContainsString('2024-01-01', $fallbackWithEncounter);
+
+        $bundleNoEncounter   = $this->makeVerifiedBundle(encounters: []);
+        $fallbackNoEncounter = $this->validator->buildSafeFallback($bundleNoEncounter);
+        $this->assertStringNotContainsString('No prior encounters visible', $fallbackNoEncounter);
+    }
+
+    public function testSafeFallbackOmitsClinicalSummaryDisclaimer(): void
+    {
+        // S18 (UI cleanup): the leading "Pre-visit chart summary
+        // (deterministic — LLM output did not pass validation):" disclaimer
+        // is no longer rendered. Verification status still flows through
+        // BriefingResponse.verification_status for ops/Langfuse.
+        $bundle = $this->makeVerifiedBundle(
+            medications: [$this->med('Lisinopril', null, null)],
+        );
+
+        $fallback = $this->validator->buildSafeFallback($bundle);
+
+        $this->assertStringNotContainsString('Pre-visit chart summary', $fallback);
+        $this->assertStringNotContainsString('did not pass validation', $fallback);
+        $this->assertStringNotContainsString('deterministic — LLM', $fallback);
+    }
+
+    public function testActiveProblemsOmitProblemPrefix(): void
+    {
+        // S18 (UI cleanup): the "Problem: " bullet prefix in the Active
+        // Problems block was redundant with the section header and produced
+        // visual noise. Bullets now lead with the cleaned title directly.
         $bundle = $this->makeVerifiedBundle(
             problems: [
                 [
@@ -247,7 +291,9 @@ final class PostGenerationValidatorTest extends TestCase
 
         $fallback = $this->validator->buildSafeFallback($bundle);
 
-        $this->assertStringContainsString('Problem: Prediabetes', $fallback);
+        $this->assertStringContainsString('Active problems:', $fallback);
+        $this->assertStringContainsString('• Prediabetes', $fallback);
+        $this->assertStringNotContainsString('• Problem:', $fallback);
         $this->assertStringNotContainsString('SNOMED:714628002', $fallback);
         $this->assertStringNotContainsString('Prediabetes (finding)', $fallback);
     }

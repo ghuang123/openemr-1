@@ -1088,9 +1088,13 @@ final class PostGenerationValidator
      */
     public function buildSafeFallback(VerifiedBundle $bundle): string
     {
+        // S18 (UI cleanup): the leading "Pre-visit chart summary (deterministic
+        // — LLM output did not pass validation)" disclaimer used to live here.
+        // It produced an ugly empty-card-with-disclaimer at the top of the
+        // panel. The verification badge in the trust rail (and the trace
+        // metadata sent to Langfuse) already communicate fallback status to
+        // ops; the doctor doesn't need to see it inline.
         $lines = [];
-        $lines[] = 'Pre-visit chart summary (deterministic — LLM output did not pass validation):';
-        $lines[] = '';
 
         if (count($bundle->evidence->reminders) > 0) {
             $lines[] = 'Clinical reminders:';
@@ -1127,65 +1131,19 @@ final class PostGenerationValidator
                 $seenProblems[$problemKey] = true;
                 $diagnosis = isset($problem['diagnosis']) && is_string($problem['diagnosis']) ? $this->normalizeText($problem['diagnosis']) : '';
                 $detail = $diagnosis !== '' ? ' (' . $diagnosis . ')' : '';
-                $lines[] = '• Problem: ' . $title . $detail;
+                // S18 (UI cleanup): "Problem:" prefix dropped — the section
+                // header ("Active problems:") already labels the group.
+                $lines[] = '• ' . $title . $detail;
             }
             $lines[] = '';
         }
 
-        if ($bundle->evidence->vitals !== null) {
-            $vitals = $bundle->evidence->vitals;
-            // Emit a true section header (line ending in `:`) so the JS section-deriver
-            // doesn't lump vitals into the previous section ("Active Problems"). The
-            // recorded date moves into a bullet under the heading.
-            $lines[] = 'Recent vitals:';
-            $lines[] = '• Recorded: ' . $this->normalizeText((string) ($vitals['date'] ?? 'date unknown'));
-            $bps = isset($vitals['bps']) && is_numeric($vitals['bps']) ? (float) $vitals['bps'] : null;
-            $bpd = isset($vitals['bpd']) && is_numeric($vitals['bpd']) ? (float) $vitals['bpd'] : null;
-            if ($bps !== null && $bpd !== null && $this->isPlausibleBloodPressure($bps, $bpd)) {
-                $lines[] = '• Blood pressure: ' . rtrim(rtrim((string) $bps, '0'), '.') . '/' . rtrim(rtrim((string) $bpd, '0'), '.') . ' mmHg';
-            }
-            $pulse = isset($vitals['pulse']) && is_numeric($vitals['pulse']) ? (float) $vitals['pulse'] : null;
-            if ($pulse !== null && $this->isPlausiblePulse($pulse)) {
-                $lines[] = '• Pulse: ' . rtrim(rtrim((string) $pulse, '0'), '.') . ' bpm';
-            }
-            $temperature = isset($vitals['temperature']) && is_numeric($vitals['temperature']) ? (float) $vitals['temperature'] : null;
-            if ($temperature !== null && $this->isPlausibleTemperatureF($temperature)) {
-                $lines[] = '• Temperature: ' . rtrim(rtrim((string) $temperature, '0'), '.') . ' °F';
-            }
-            $weight = isset($vitals['weight']) && is_numeric($vitals['weight']) ? (float) $vitals['weight'] : null;
-            if ($weight !== null && $this->isPlausibleWeight($weight)) {
-                $lines[] = '• Weight: ' . rtrim(rtrim((string) $weight, '0'), '.') . ' lbs';
-            }
-            $bmi = isset($vitals['BMI']) && is_numeric($vitals['BMI']) ? (float) $vitals['BMI'] : null;
-            if ($bmi !== null && $this->isPlausibleBmi($bmi)) {
-                $lines[] = '• BMI: ' . rtrim(rtrim((string) $bmi, '0'), '.');
-            }
-            // Trend block — only render measures with a directional verdict
-            // ('up' / 'down' / 'stable'). 'insufficient_data' is suppressed to
-            // avoid noise for first-time-on-record patients.
-            $trend = isset($vitals['trend']) && is_array($vitals['trend']) ? $vitals['trend'] : null;
-            if ($trend !== null) {
-                $directional = array_filter(
-                    $trend,
-                    static fn ($value): bool => $value === 'up' || $value === 'down' || $value === 'stable',
-                );
-                if ($directional !== []) {
-                    $lines[] = '• Trend (last 3 readings):';
-                    foreach ($directional as $measure => $direction) {
-                        $label = match ((string) $measure) {
-                            'bp'          => 'BP (systolic)',
-                            'weight'      => 'Weight',
-                            'bmi'         => 'BMI',
-                            'pulse'       => 'Pulse',
-                            'temperature' => 'Temperature',
-                            default       => (string) $measure,
-                        };
-                        $lines[] = '   - ' . $label . ': ' . $direction;
-                    }
-                }
-            }
-            $lines[] = '';
-        }
+        // S18 (UI cleanup): "Recent vitals:" section removed from the doctor's
+        // briefing prose. The numbers themselves were not actionable here —
+        // any concerning values (e.g. severe BP) are surfaced via the
+        // VerificationLayer's CriticalVitalSign / ElevatedVitalSign claim
+        // flags, which drive the "patient questions to ask" card. Vitals
+        // remain in the EvidenceBundle for the verifier and trace.
 
         if (count($bundle->evidence->labs) > 0) {
             $lines[] = 'Recent labs:';
@@ -1317,16 +1275,11 @@ final class PostGenerationValidator
             $lines[] = '';
         }
 
-        // Encounter gets its own section header so it doesn't fall under
-        // "Medications and allergies" via the section-deriver regex.
-        $lines[] = '';
-        $lines[] = 'Recent encounter:';
-        if (count($bundle->evidence->encounters) === 0) {
-            $lines[] = '• No prior encounters visible in this environment; comparison not possible.';
-        } else {
-            $enc = $bundle->evidence->encounters[0];
-            $lines[] = '• Most recent encounter: ' . ($enc['date'] ?? 'date unknown');
-        }
+        // S18 (UI cleanup): "Recent encounter:" section removed from the
+        // doctor's briefing prose. The encounter date wasn't actionable here
+        // — the verifier still consumes encounter data to gate comparison-
+        // language claims (NoEncounterBaseline) and the trace metadata
+        // includes encounter context for ops/Langfuse.
 
         // The "Suggested patient questions:" block was previously inlined here.
         // Removed (2026-05-02): the verifier emits the same questions as JSON

@@ -342,6 +342,9 @@
     color: var(--cp-blocked-fg);
     background: var(--cp-blocked-bg);
 }
+/* S18: .cp-fallback-badge styles retained as a legacy hook (the JS still
+ * spawns this element inside clarify entries via _renderClarifyTrust). The
+ * header-rail badge has been removed from markup. */
 .cp-fallback-badge {
     display: inline-flex;
     align-items: center;
@@ -744,14 +747,12 @@
 }
 
 /* ── Session Control Bar ──────────────────────────────────────────────── */
+/* S18 (UI cleanup): the standalone .cp-session-ctrl gray bar was removed
+ * — Start Session now lives in the blue panel header. The selector is
+ * retained so any legacy JS that toggles `.cp-session-ctrl` (none today)
+ * continues to no-op cleanly. */
 .cp-session-ctrl {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 12px;
-    padding: 12px 20px;
-    border-bottom: 1px solid var(--cp-border);
-    background: var(--cp-surface);
+    display: none;
 }
 .cp-session-rec-btn {
     display: inline-flex;
@@ -776,6 +777,36 @@
     background: #fee2e2;
     border-color: #f87171;
     color: #b91c1c;
+}
+/* Header-bar variant: the Start Session button sits inside the blue
+ * panel header (.cp-panel-header). Use a translucent white border + label
+ * over navy so the affordance reads as a header control. */
+.cp-session-rec-btn--header {
+    padding: 5px 12px;
+    font-size: 12px;
+    border-color: rgba(255, 255, 255, 0.45);
+    background: rgba(255, 255, 255, 0.08);
+    color: #fff;
+}
+.cp-session-rec-btn--header:hover {
+    border-color: rgba(255, 255, 255, 0.85);
+    background: rgba(255, 255, 255, 0.18);
+    color: #fff;
+}
+.cp-session-rec-btn--header .cp-rec-dot {
+    background: rgba(255, 255, 255, 0.6);
+}
+.cp-session-rec-btn--header.cp-rec-active {
+    background: #fee2e2;
+    border-color: #fca5a5;
+    color: #7f1d1d;
+}
+.cp-session-rec-btn--header.cp-rec-active .cp-rec-dot {
+    background: #ef4444;
+}
+.cp-session-timer--header {
+    color: #fff;
+    opacity: 0.9;
 }
 .cp-rec-dot {
     width: 8px;
@@ -1356,6 +1387,20 @@
             <span class="cp-header-patient" id="cp-patient-name">{{ patientName }}</span>
         </div>
         <div class="cp-header-right">
+            {# S18 (UI cleanup): Start Session button moved into the blue
+             # header bar (was previously a standalone gray bar below the
+             # trust rail). Hidden until the briefing renders — same gate
+             # as before, just a new home.
+             #}
+            <button type="button"
+                    id="cp-session-btn"
+                    class="cp-session-rec-btn cp-session-rec-btn--header"
+                    aria-label="Start session recording"
+                    hidden>
+                <span class="cp-rec-dot" aria-hidden="true"></span>
+                <span id="cp-session-btn-label">Start Session</span>
+            </button>
+            <span id="cp-session-timer" class="cp-session-timer cp-session-timer--header" hidden aria-live="polite"></span>
             <span id="cp-session-badge"
                   class="cp-session-badge cp-session-badge--loading"
                   aria-live="polite"
@@ -1429,34 +1474,23 @@
         {# State: briefed — only visible when a briefing has been generated #}
         <div id="cp-state-briefed" hidden>
 
-            {# Trust rail #}
+            {# Trust rail —
+             # S18 (UI cleanup): "Deterministic fallback" + "Supported with
+             # uncertainty" badges removed from the doctor-facing rail. They
+             # remain available to ops via Langfuse trace metadata
+             # (verification_status, used_fallback). The rail now shows just
+             # the freshness + confidence signal. The status badge node stays
+             # in the DOM (hidden) so backend/JS hooks that toggle it don't
+             # need to be ripped out.
+             #}
             <div class="cp-trust-rail">
                 <div class="cp-trust-row">
-                    <span id="cp-status-badge" class="cp-status-badge" aria-label="Verification status"></span>
-                    <span id="cp-fallback-badge" class="cp-fallback-badge" hidden aria-label="Fallback indicator">
-                        <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                            <path d="M6 2v5M6 9v1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-                        </svg>
-                        Deterministic fallback
-                    </span>
+                    <span id="cp-status-badge" class="cp-status-badge" aria-label="Verification status" hidden></span>
                     <span id="cp-freshness-badge" class="cp-freshness-badge" hidden aria-label="Briefing freshness"></span>
                     <span id="cp-confidence-badge" class="cp-confidence-badge" hidden aria-label="Confidence signal"></span>
                 </div>
                 <p id="cp-confidence-rationale" class="cp-trust-rationale" hidden></p>
                 <p id="cp-trace-meta" class="cp-trace-meta" hidden></p>
-            </div>
-
-            {# Session control bar — Start/Stop recording #}
-            <div class="cp-session-ctrl" id="cp-session-ctrl">
-                <button type="button"
-                        id="cp-session-btn"
-                        class="cp-session-rec-btn"
-                        aria-label="Start session recording"
-                        hidden>
-                    <span class="cp-rec-dot" aria-hidden="true"></span>
-                    <span id="cp-session-btn-label">Start Session</span>
-                </button>
-                <span id="cp-session-timer" class="cp-session-timer" hidden aria-live="polite"></span>
             </div>
 
             {# Briefing body #}
@@ -1512,40 +1546,12 @@
 
                 <hr class="cp-divider">
 
-                {# Clarify section #}
-                <div class="cp-clarify-section" style="padding-left:0;padding-right:0;">
-                    <p class="cp-section-eyebrow">Ask a Follow-Up</p>
-                    <div class="cp-followup-presets" id="cp-followup-presets">
-                        <button type="button" class="cp-followup-chip" data-q="What medications are they currently taking and how adherent are they?">Meds + adherence</button>
-                        <button type="button" class="cp-followup-chip" data-q="What is the most important unresolved risk before today&#39;s visit?">Top unresolved risk</button>
-                        <button type="button" class="cp-followup-chip" data-q="Which reminders are due now and what should I prioritize first?">Prioritize reminders</button>
-                    </div>
-                    <div id="cp-clarify-log"
-                         class="cp-clarify-log"
-                         aria-live="polite"
-                         aria-atomic="false"></div>
-                    <div id="cp-clarify-loading-row"
-                         class="cp-clarify-loading"
-                         hidden
-                         aria-live="polite">
-                        <div class="cp-spinner" role="status" aria-label="Loading"></div>
-                        Looking up chart&#8230;
-                    </div>
-                    <form id="cp-clarify-form" class="cp-clarify-form" novalidate>
-                        <div class="cp-input-wrap">
-                            <textarea id="cp-clarify-input"
-                                      class="cp-textarea"
-                                      placeholder="Ask a follow-up question&#8230;"
-                                      rows="2"
-                                      maxlength="500"
-                                      aria-label="Clinical follow-up question"></textarea>
-                            <button type="submit"
-                                    id="cp-clarify-submit"
-                                    class="cp-btn-submit">Ask</button>
-                        </div>
-                        <div class="cp-char-hint" id="cp-char-hint" aria-live="polite" aria-atomic="true"></div>
-                    </form>
-                </div>
+                {# S18 (UI cleanup): "Ask a Follow-Up" affordance removed
+                 # from the panel. The clarify backend + endpoint remain
+                 # intact; only the UI input + preset chips + log are gone.
+                 # Re-add by restoring the cp-clarify-section markup if a
+                 # future iteration wants the chat affordance back.
+                 #}
 
                 {# Post-visit review section — hidden until summarize_visit returns proposals #}
                 <section id="cp-postvisit-review-section" class="cp-review-section" hidden>
@@ -2578,7 +2584,14 @@
 
     /* ── Rendering ──────────────────────────────────────────────────────── */
     CP._renderBriefing = function (data) {
-        /* Trust rail */
+        /* Trust rail —
+         * S18 (UI cleanup): the "supported with uncertainty" + "deterministic
+         * fallback" header badges were removed from the rail. The badges'
+         * underlying signals (verification_status, used_fallback) are still
+         * captured in trace_metadata for ops/Langfuse — only the doctor-
+         * facing pills are gone. The status-badge node remains in the DOM
+         * (hidden) so this assignment is a harmless no-op.
+         */
         var status = data.verification_status || 'supported';
         CP.$statusBadge
             .removeClass(function (i, cls) {
@@ -2586,12 +2599,6 @@
             })
             .addClass('cp-status-badge--' + status)
             .text(CP._statusLabel(status));
-
-        if (data.used_fallback) {
-            CP.$fallbackBadge.prop('hidden', false);
-        } else {
-            CP.$fallbackBadge.prop('hidden', true);
-        }
 
         /* Briefing text — prefer structured payload (S12) when present;
          * fall back to free-prose section-deriver otherwise. The structured
@@ -3582,10 +3589,27 @@
             $('<h4 class="cp-briefing-card-header">').text(section.title).appendTo($card);
             var $body = $('<div class="cp-briefing-card-body">').appendTo($card);
 
+            // S18 (UI cleanup): for the "Clinical reminders" section emitted
+            // by buildSafeFallback, bullets arrive as "[PAST_DUE] Examination:
+            // Pap Smear". Strip the bracketed status prefix and convert it
+            // into a tier-classed bullet so the rail's color-tier system
+            // (red ⚠ for past_due, amber △ for due) carries the urgency
+            // visually instead of a noisy uppercase tag in the prose.
+            var isReminderSection = /^\s*clinical reminders?\b/i.test(String(section.title || ''));
+
             if (section.bullets.length > 0) {
-                var $list = $('<ul>').appendTo($body);
+                var $list = isReminderSection
+                    ? $('<ul class="cp-action-list">').appendTo($body)
+                    : $('<ul>').appendTo($body);
                 section.bullets.forEach(function (item) {
-                    $('<li>').text(item).appendTo($list);
+                    var $li = $('<li>');
+                    if (isReminderSection) {
+                        var rendered = CP._renderReminderBullet(item);
+                        $li.addClass('cp-tier-' + rendered.tier).text(rendered.text);
+                    } else {
+                        $li.text(item);
+                    }
+                    $li.appendTo($list);
                 });
             }
             if (section.paragraphs.length > 0) {
@@ -3594,6 +3618,36 @@
                 });
             }
         });
+    };
+
+    /*
+     * Parses a reminder bullet of the form "[STATUS] Category: Item" and
+     * returns the cleaned text (no bracketed prefix) plus a tier classifier
+     * matching the S1 color tiers:
+     *   past_due / overdue → critical (red ⚠)
+     *   due                → urgent  (amber △)
+     *   anything else      → standard (teal ◯)
+     * Bullets without a recognizable [STATUS] prefix pass through unchanged
+     * with tier=standard so the renderer stays defensive against future
+     * fallback prose changes.
+     */
+    CP._renderReminderBullet = function (raw) {
+        var text = String(raw == null ? '' : raw);
+        var match = text.match(/^\s*\[([A-Z_]+)\]\s*(.*)$/);
+        if (!match) {
+            return { text: text, tier: 'standard' };
+        }
+        var status = String(match[1]).toLowerCase();
+        var rest   = String(match[2] || '').trim();
+        var tier;
+        if (status === 'past_due' || status === 'overdue' || status === 'pastdue') {
+            tier = 'critical';
+        } else if (status === 'due') {
+            tier = 'urgent';
+        } else {
+            tier = 'standard';
+        }
+        return { text: rest === '' ? text : rest, tier: tier };
     };
 
     /*
