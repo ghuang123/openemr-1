@@ -838,6 +838,46 @@ try {
                 ]));
                 break;
             }
+            // Fetch accepted/edited in-session insights to include in the post-visit prompt.
+            $acceptedInsights = [];
+            if ($sessionId !== '') {
+                try {
+                    $insightRows = \OpenEMR\Common\Database\QueryUtils::fetchRecords(
+                        'SELECT e.content, r.review_status, r.edited_text'
+                        . ' FROM copilot_transcript_event e'
+                        . ' JOIN copilot_insight_review r ON r.insight_event_id = e.id'
+                        . ' WHERE e.session_id = ? AND e.event_type = ?'
+                        . ' AND r.review_status IN (?, ?)'
+                        . ' ORDER BY e.id ASC',
+                        [$sessionId, 'insight_generated', 'accepted', 'edited'],
+                    );
+                    if (is_array($insightRows)) {
+                        $insightCrypto = new \OpenEMR\Common\Crypto\CryptoGen();
+                        foreach ($insightRows as $insightRow) {
+                            $rawContent = is_string($insightRow['content'] ?? null) ? $insightRow['content'] : '';
+                            try { $rawContent = $insightCrypto->decryptFromDatabase($rawContent); } catch (\Throwable) {}
+                            $insightPayload = json_decode($rawContent, true);
+                            if (!is_array($insightPayload)) {
+                                continue;
+                            }
+                            $editedText = null;
+                            if (is_string($insightRow['edited_text'] ?? null) && $insightRow['edited_text'] !== '') {
+                                try { $editedText = $insightCrypto->decryptFromDatabase($insightRow['edited_text']); } catch (\Throwable) { $editedText = $insightRow['edited_text']; }
+                            }
+                            $acceptedInsights[] = [
+                                'kind'          => is_string($insightPayload['kind'] ?? null) ? $insightPayload['kind'] : '',
+                                'text'          => is_string($insightPayload['text'] ?? null) ? $insightPayload['text'] : '',
+                                'quote'         => is_string($insightPayload['quote'] ?? null) ? $insightPayload['quote'] : '',
+                                'review_status' => is_string($insightRow['review_status'] ?? null) ? $insightRow['review_status'] : 'accepted',
+                                'edited_text'   => $editedText,
+                            ];
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    $logger->warning('summarize_visit: failed to fetch accepted insights', ['exception' => $e]);
+                }
+            }
+
             try {
                 // Track 1 Phase 2.4: post-visit path now uses the same
                 // factory the briefing/clarify path uses. Both share the
@@ -853,6 +893,7 @@ try {
                     userId: $userId,
                     sessionId: $sessionId,
                     workflowSessionId: $workflowSessionId,
+                    acceptedInsights: $acceptedInsights,
                 );
                 echo json_encode($proposalSet);
             } catch (\Throwable $e) {

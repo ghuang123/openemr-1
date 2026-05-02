@@ -57,6 +57,7 @@ class PostVisitSummaryAgent
     ) {}
 
     /**
+     * @param list<array{kind: string, text: string, quote: string, review_status: string, edited_text: ?string}> $acceptedInsights
      * @return array<string, mixed>
      */
     public function summarizeVisit(
@@ -64,11 +65,12 @@ class PostVisitSummaryAgent
         int $userId,
         string $sessionId,
         string $workflowSessionId,
+        array $acceptedInsights = [],
     ): array {
         try {
             return $this->observability->trace(
                 'clinical_copilot.post_visit.summarize',
-                function () use ($pid, $userId, $sessionId, $workflowSessionId): array {
+                function () use ($pid, $userId, $sessionId, $workflowSessionId, $acceptedInsights): array {
                     $generatedAt = gmdate('Y-m-d\TH:i:s\Z');
                     $safeWorkflowSessionId = $this->normalizeWorkflowSessionId($workflowSessionId, $sessionId, $pid, $userId);
                     $traceId = $this->observability->currentTraceId() ?? $this->randomHex32();
@@ -103,10 +105,11 @@ class PostVisitSummaryAgent
                     );
 
                     $messages = PostVisitSummaryPrompt::build([
-                        'chart_context' => $chartContext,
+                        'chart_context'                => $chartContext,
                         'briefing_suggested_questions' => [],
-                        'visit_transcript' => $transcript,
-                        'date_today' => gmdate('Y-m-d'),
+                        'visit_transcript'             => $transcript,
+                        'date_today'                   => gmdate('Y-m-d'),
+                        'accepted_insights'            => $acceptedInsights,
                     ]);
                     $llmResponse = $this->observability->trace(
                         'clinical_copilot.post_visit.llm.complete',
@@ -129,7 +132,7 @@ class PostVisitSummaryAgent
                         },
                         [
                             'openemr.copilot.request_type' => 'post_visit_summary',
-                            'gen_ai.system' => 'openrouter',
+                            'gen_ai.system' => 'anthropic',
                         ],
                     );
 
@@ -162,7 +165,7 @@ class PostVisitSummaryAgent
                             },
                             [
                                 'openemr.copilot.request_type' => 'post_visit_summary',
-                                'gen_ai.system' => 'openrouter',
+                                'gen_ai.system' => 'anthropic',
                             ],
                         );
                         $proposalSet = $this->decodeAndNormalize($retryResponse->text, $traceId, $safeWorkflowSessionId, $pid, $userId, $generatedAt);
@@ -343,7 +346,7 @@ class PostVisitSummaryAgent
         $sql = "SELECT event_type, content
                 FROM copilot_transcript_event
                 WHERE session_id = ?
-                  AND event_type IN ('final', 'injected_test', 'audio_chunk_transcribed')
+                  AND event_type IN ('final', 'injected_test', 'audio_chunk_transcribed', 'transcript_correction')
                 ORDER BY source_timestamp_utc ASC, chunk_seq ASC, id ASC";
         return QueryUtils::fetchRecords($sql, [$sessionId], noLog: true);
     }
@@ -362,6 +365,28 @@ class PostVisitSummaryAgent
         // (older sessions, eval-injected rows) and only decrypts when the
         // value carries the encryption prefix.
         $crypto = new \OpenEMR\Common\Crypto\CryptoGen();
+
+        // A transcript_correction event is a full replacement — last one wins.
+        $lastCorrection = null;
+        foreach ($rows as $row) {
+            if (($row['event_type'] ?? '') === 'transcript_correction') {
+                $raw = is_string($row['content'] ?? null) ? $row['content'] : '';
+                if ($raw === '') { continue; }
+                try {
+                    $content = trim($crypto->decryptFromDatabase($raw));
+                } catch (\Throwable $e) {
+                    $this->logger->warning('PostVisitSummaryAgent: transcript row decrypt failed', ['exception' => $e]);
+                    $content = trim($raw);
+                }
+                if ($content !== '') {
+                    $lastCorrection = $content;
+                }
+            }
+        }
+        if ($lastCorrection !== null) {
+            return $lastCorrection;
+        }
+        // Fall through to concatenate STT chunks below...
 
         $parts = [];
         foreach ($rows as $row) {

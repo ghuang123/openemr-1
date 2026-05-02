@@ -21,7 +21,8 @@ final class PostVisitSummaryPrompt
      *   chart_context?: string,
      *   briefing_suggested_questions?: list<string>,
      *   visit_transcript?: string,
-     *   date_today?: string
+     *   date_today?: string,
+     *   accepted_insights?: list<array{kind: string, text: string, quote: string, review_status: string, edited_text: ?string}>,
      * } $context
      * @return list<array{role: string, content: string}>
      */
@@ -45,6 +46,29 @@ final class PostVisitSummaryPrompt
             $questionLines[] = '- None available.';
         }
 
+        $acceptedInsights = is_array($context['accepted_insights'] ?? null) ? $context['accepted_insights'] : [];
+        $insightLines = [];
+        foreach ($acceptedInsights as $ins) {
+            $kind  = is_string($ins['kind'] ?? null) ? $ins['kind'] : '';
+            $text  = is_string($ins['text'] ?? null) ? trim($ins['text']) : '';
+            $quote = is_string($ins['quote'] ?? null) ? trim($ins['quote']) : '';
+            $status = is_string($ins['review_status'] ?? null) ? $ins['review_status'] : 'accepted';
+            $edited = is_string($ins['edited_text'] ?? null) && $ins['edited_text'] !== '' ? trim($ins['edited_text']) : null;
+            if ($text === '') {
+                continue;
+            }
+            $display = $edited !== null ? $edited : $text;
+            $line = "- [{$kind}] {$display}";
+            if ($quote !== '') {
+                $line .= "\n  Evidence: \"{$quote}\"";
+            }
+            if ($status === 'edited') {
+                $line .= " (doctor-edited)";
+            }
+            $insightLines[] = $line;
+        }
+        $insightSection = $insightLines !== [] ? implode("\n", $insightLines) : '- None.';
+
         $system = <<<'PROMPT'
 You are the OpenEMR post-visit proposal generator.
 
@@ -63,7 +87,8 @@ Rules you MUST follow:
 7. For vital proposals, fields may include only: bps, bpd, weight, temperature, pulse, measurement_at_utc.
 8. If transcript is short, unclear, or off-topic, return summary_text explaining no chart update and proposals as [].
 9. Do not invent facts. Use only chart context and transcript evidence.
-10. review_status must be "pending"; doctor_edited_fields, doctor_review_at_utc, chart_write_status, chart_write_external_id, chart_write_error must be null.
+10. Insights in [DOCTOR-ACCEPTED IN-VISIT INSIGHTS] were validated by the doctor during the visit — treat them as high-confidence evidence when generating proposals.
+11. review_status must be "pending"; doctor_edited_fields, doctor_review_at_utc, chart_write_status, chart_write_external_id, chart_write_error must be null.
 
 Output must be strict JSON only with no markdown, no code fences, and no extra text.
 PROMPT;
@@ -72,6 +97,9 @@ PROMPT;
             . $chartContext
             . "\n\n[BRIEFING SUGGESTED QUESTIONS]\n"
             . implode("\n", $questionLines)
+            . "\n\n[DOCTOR-ACCEPTED IN-VISIT INSIGHTS]\n"
+            . "The doctor confirmed these during the visit. Convert actionable ones into chart proposals.\n"
+            . $insightSection
             . "\n\n[VISIT TRANSCRIPT]\n"
             . $transcript
             . "\n\n[TODAY DATE]\n"
