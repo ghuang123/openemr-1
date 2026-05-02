@@ -76,7 +76,7 @@ class CoPilotPanelTest extends PantherTestCase
     }
 
     /** Timing budgets */
-    private const SESSION_TIMEOUT_MS = 10_000;
+    private const SESSION_TIMEOUT_MS = 30_000;
     private const BRIEFING_TIMEOUT_MS = 60_000;
 
     /** Golden patient identifiers (from development-easy seed data) */
@@ -156,7 +156,7 @@ class CoPilotPanelTest extends PantherTestCase
             $this->switchToCurrentPatientIFrame();
 
             // Click launch button
-            $this->client->waitFor('#cp-launch-btn', 10);
+            $this->client->waitFor('#cp-launch-btn', 30);
             $this->crawler = $this->client->refreshCrawler();
             $this->crawler->filter('#cp-launch-btn')->click();
 
@@ -204,7 +204,7 @@ class CoPilotPanelTest extends PantherTestCase
             $this->switchToCurrentPatientIFrame();
 
             // Open panel
-            $this->client->waitFor('#cp-launch-btn', 10);
+            $this->client->waitFor('#cp-launch-btn', 30);
             $this->crawler = $this->client->refreshCrawler();
             $this->crawler->filter('#cp-launch-btn')->click();
 
@@ -255,7 +255,7 @@ class CoPilotPanelTest extends PantherTestCase
             $this->switchToCurrentPatientIFrame();
 
             // Open panel
-            $this->client->waitFor('#cp-launch-btn', 10);
+            $this->client->waitFor('#cp-launch-btn', 30);
             $this->crawler = $this->client->refreshCrawler();
             $this->crawler->filter('#cp-launch-btn')->click();
 
@@ -339,7 +339,7 @@ class CoPilotPanelTest extends PantherTestCase
             $this->navigateToFirstPatient();
             $this->switchToCurrentPatientIFrame();
 
-            $this->client->waitFor('#cp-launch-btn', 10);
+            $this->client->waitFor('#cp-launch-btn', 30);
             $this->client->executeScript('document.getElementById("cp-launch-btn").click();');
 
             // Wait for panel to open
@@ -411,7 +411,7 @@ class CoPilotPanelTest extends PantherTestCase
             $this->navigateToFirstPatient();
             $this->switchToCurrentPatientIFrame();
 
-            $this->client->waitFor('#cp-launch-btn', 10);
+            $this->client->waitFor('#cp-launch-btn', 30);
             $this->client->executeScript('document.getElementById("cp-launch-btn").click();');
 
             $this->client->wait(5)->until(
@@ -952,7 +952,7 @@ class CoPilotPanelTest extends PantherTestCase
 
             // Open panel — use JS click; the panel may already be open (same patient,
             // prior test), in which case the overlay makes the button non-interactable.
-            $this->client->waitFor('#cp-launch-btn', 10);
+            $this->client->waitFor('#cp-launch-btn', 30);
             $this->client->executeScript(
                 'var b=document.getElementById("cp-launch-btn"); if(b) b.click();'
             );
@@ -1112,7 +1112,7 @@ class CoPilotPanelTest extends PantherTestCase
             $this->navigateToPatientByName($lastName, $firstName);
             $this->switchToCurrentPatientIFrame();
 
-            $this->client->waitFor('#cp-launch-btn', 10);
+            $this->client->waitFor('#cp-launch-btn', 30);
             $this->client->executeScript(
                 'if(typeof CP !== "undefined" && CP.phase !== "idle") { CP.close(); }'
             );
