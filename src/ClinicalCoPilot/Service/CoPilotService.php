@@ -35,6 +35,7 @@ use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
 use OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient;
 use OpenEMR\ClinicalCoPilot\Llm\PromptRegistry;
 use OpenEMR\ClinicalCoPilot\Observability\ObservabilityServiceInterface;
+use OpenEMR\ClinicalCoPilot\Render\BriefingTemplate;
 use OpenEMR\ClinicalCoPilot\Session\CoPilotSessionManager;
 use OpenEMR\ClinicalCoPilot\Validation\PostGenerationValidator;
 use OpenEMR\ClinicalCoPilot\Verification\VerificationLayer;
@@ -251,7 +252,7 @@ final class CoPilotService
                 );
                 $bundle = $this->observability->trace(
                     'clinical_copilot.verification.run',
-                    fn() => $this->verificationLayer->verify($evidence),
+                    fn() => $this->verificationLayer->verify($evidence, $pid),
                     ['openemr.copilot.request_type' => 'briefing'],
                     self::spanKind('KIND_INTERNAL'),
                 );
@@ -363,6 +364,9 @@ final class CoPilotService
                                     'cache_source_trace_id' => $cachedTraceId,
                                 ],
                             ),
+                            structured: is_array($cached['structured'] ?? null)
+                                ? $cached['structured']
+                                : null,
                         );
                     }
                     $this->addSafeEvent('clinical_copilot.cache_miss', [
@@ -376,38 +380,83 @@ final class CoPilotService
                 // exhaustion (routed to CannotAnswer below).
                 $bundle = $this->applyTokenBudget($bundle, 'briefing');
 
-                $chartBlock = PromptRegistry::buildChartDataBlock($bundle);
-                $messages   = [
-                    ['role' => 'system', 'content' => PromptRegistry::buildBriefingSystemPrompt()],
-                    ['role' => 'user', 'content' => $chartBlock],
-                ];
+                // S12: structured-output path is on by default for the
+                // hackathon. Set COPILOT_BRIEFING_JSON_SCHEMA_ENABLED=0 to opt
+                // back into the legacy free-prose path.
+                $jsonSchemaEnabled = $this->isJsonSchemaBriefingEnabled();
+                $structuredPayload = null;
+                if ($jsonSchemaEnabled) {
+                    $messages = PromptRegistry::buildBriefingMessages($bundle);
+                    $schema   = PromptRegistry::getBriefingSchema();
+                } else {
+                    $chartBlock = PromptRegistry::buildChartDataBlock($bundle);
+                    $messages   = [
+                        ['role' => 'system', 'content' => PromptRegistry::buildBriefingSystemPrompt()],
+                        ['role' => 'user', 'content' => $chartBlock],
+                    ];
+                    $schema = null;
+                }
 
                 $llmResponse = $this->observability->trace(
                     'clinical_copilot.llm.complete',
-                    fn() => $this->llmClient->complete($messages),
+                    fn() => $this->llmClient->complete($messages, $schema),
                     [
                         'openemr.copilot.request_type' => 'briefing',
                         'gen_ai.system' => self::LLM_PROVIDER_NAME,
                         self::semConvAttr('GEN_AI_OPERATION_NAME', 'gen_ai.operation.name') => self::semConvValue('GEN_AI_OPERATION_NAME_CHAT', 'chat'),
+                        'openemr.copilot.briefing_schema_enabled' => $jsonSchemaEnabled,
                     ],
                     self::spanKind('KIND_CLIENT'),
                 );
 
-                $violations = $this->observability->trace(
-                    'clinical_copilot.validation.post_generation',
-                    fn() => $this->validator->validate($llmResponse->text, $bundle),
-                    ['openemr.copilot.request_type' => 'briefing'],
-                    self::spanKind('KIND_INTERNAL'),
-                );
-                $usedFallback = count($violations) > 0;
-                $briefingText = $usedFallback
-                    ? $this->observability->trace(
-                        'clinical_copilot.fallback.build',
-                        fn() => $this->validator->buildSafeFallback($bundle),
+                if ($jsonSchemaEnabled) {
+                    $structuredPayload = $this->decodeStructuredPayload($llmResponse->text);
+                    $structuredViolations = $this->observability->trace(
+                        'clinical_copilot.validation.structured',
+                        fn() => $this->validator->validateStructured($structuredPayload, $bundle),
                         ['openemr.copilot.request_type' => 'briefing'],
                         self::spanKind('KIND_INTERNAL'),
-                    )
-                    : $llmResponse->text;
+                    );
+                    $structuredOk = count($structuredViolations) === 0 && is_array($structuredPayload);
+                    if (!$structuredOk) {
+                        $structuredPayload = $this->validator->buildSafeFallbackStructured($bundle);
+                    }
+                    $renderedText = (new BriefingTemplate())->render($structuredPayload);
+                    // Belt-and-suspenders: run the prose validator on the
+                    // RENDERED text. Tier-color and item bullets pass cleanly;
+                    // any leaked urgency phrasing is still caught.
+                    $violations = $this->observability->trace(
+                        'clinical_copilot.validation.post_generation',
+                        fn() => $this->validator->validate($renderedText, $bundle),
+                        ['openemr.copilot.request_type' => 'briefing'],
+                        self::spanKind('KIND_INTERNAL'),
+                    );
+                    $usedFallback = !$structuredOk || count($violations) > 0;
+                    if ($usedFallback && $structuredOk) {
+                        // Schema was good but rendered text tripped a prose
+                        // rule — rebuild structured from verifier so the doctor
+                        // sees the deterministic shape.
+                        $structuredPayload = $this->validator->buildSafeFallbackStructured($bundle);
+                        $renderedText = (new BriefingTemplate())->render($structuredPayload);
+                    }
+                    $briefingText = $renderedText;
+                } else {
+                    $violations = $this->observability->trace(
+                        'clinical_copilot.validation.post_generation',
+                        fn() => $this->validator->validate($llmResponse->text, $bundle),
+                        ['openemr.copilot.request_type' => 'briefing'],
+                        self::spanKind('KIND_INTERNAL'),
+                    );
+                    $usedFallback = count($violations) > 0;
+                    $briefingText = $usedFallback
+                        ? $this->observability->trace(
+                            'clinical_copilot.fallback.build',
+                            fn() => $this->validator->buildSafeFallback($bundle),
+                            ['openemr.copilot.request_type' => 'briefing'],
+                            self::spanKind('KIND_INTERNAL'),
+                        )
+                        : $llmResponse->text;
+                }
                 $clinicianActions = $this->extractClinicianActions($violations);
 
                 if ($usedFallback) {
@@ -509,6 +558,7 @@ final class CoPilotService
                         null,
                         0,
                     ),
+                    structured: $structuredPayload,
                 );
 
                 // Store in cache for next request.
@@ -554,7 +604,7 @@ final class CoPilotService
                 );
                 $bundle = $this->observability->trace(
                     'clinical_copilot.verification.run',
-                    fn() => $this->verificationLayer->verify($evidence),
+                    fn() => $this->verificationLayer->verify($evidence, $pid),
                     ['openemr.copilot.request_type' => 'clarify'],
                     self::spanKind('KIND_INTERNAL'),
                 );
@@ -894,6 +944,48 @@ final class CoPilotService
     private function newRequestId(): string
     {
         return bin2hex(random_bytes(8));
+    }
+
+    /**
+     * S12: feature flag for the JSON-schema briefing path. ON by default for
+     * the hackathon; opt out by setting COPILOT_BRIEFING_JSON_SCHEMA_ENABLED=0.
+     */
+    private function isJsonSchemaBriefingEnabled(): bool
+    {
+        $raw = getenv('COPILOT_BRIEFING_JSON_SCHEMA_ENABLED');
+        if (!is_string($raw) || $raw === '') {
+            return true;
+        }
+        return !in_array(strtolower(trim($raw)), ['0', 'false', 'no', 'off'], true);
+    }
+
+    /**
+     * S12: decode the LLM's structured-output text into a PHP array. Returns
+     * the decoded array on success; returns null on parse failure (caller
+     * routes to deterministic fallback).
+     *
+     * Tolerates a leading code-fence (```json ... ```) even though the prompt
+     * forbids it — defence in depth, not contract softening.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function decodeStructuredPayload(string $text): ?array
+    {
+        $trimmed = trim($text);
+        if ($trimmed === '') {
+            return null;
+        }
+        if (str_starts_with($trimmed, '```')) {
+            $stripped = preg_replace('/^```(?:json)?\s*|\s*```$/i', '', $trimmed);
+            if (is_string($stripped)) {
+                $trimmed = trim($stripped);
+            }
+        }
+        $decoded = json_decode($trimmed, true);
+        if (!is_array($decoded)) {
+            return null;
+        }
+        return $decoded;
     }
 
     private function buildWorkflowSessionId(string $token, int $userId, int $pid): string

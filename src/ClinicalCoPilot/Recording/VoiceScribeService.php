@@ -146,6 +146,33 @@ final class VoiceScribeService
                 $editDistance = levenshtein($a, $b);
             }
 
+            // R6 evidence-quote guard: when accepting (or editing) an insight,
+            // its evidence_quote must be a literal substring of the persisted
+            // final-transcript text for the same session. This prevents the
+            // pipeline from persisting a quote the patient never said. Only
+            // applied when the insight carries a non-empty quote (forward
+            // compat: insights without quotes are no-ops).
+            if ($reviewStatus !== 'dismissed') {
+                $insight = $this->getInsightPayload($insightEventId);
+                $quote     = $insight !== null ? trim($insight['quote']) : '';
+                $sessionId = $insight !== null ? $insight['session_id'] : '';
+                if ($quote !== '' && $sessionId !== '') {
+                    $transcript = $this->getConcatenatedTranscript($sessionId);
+                    if (!self::quoteIsSubstringOfTranscript($quote, $transcript)) {
+                        $this->logger->warning(
+                            'VoiceScribeService: rejecting review — evidence_quote not in transcript',
+                            ['insight_event_id' => $insightEventId],
+                        );
+                        return new VoiceScribeReviewResult(
+                            success: false,
+                            editDistance: null,
+                            originalText: $original ?? '',
+                            errorCode: VoiceScribeReviewResult::ERR_EVIDENCE_QUOTE_NOT_IN_TRANSCRIPT,
+                        );
+                    }
+                }
+            }
+
             $storedEdit = $editedText === null
                 ? null
                 : $this->encryptForStorage($this->truncate($editedText, self::MAX_EDITED_TEXT_CHARS));
@@ -167,6 +194,33 @@ final class VoiceScribeService
             $this->logger->error('VoiceScribeService: reviewInsight failed', ['exception' => $e]);
             return new VoiceScribeReviewResult(success: false, editDistance: null, originalText: '');
         }
+    }
+
+    /**
+     * Returns true when `$quote` is a literal substring of `$transcript`
+     * after light whitespace normalization (collapse internal runs of
+     * whitespace, trim ends). Comparison is case-sensitive — the model
+     * is instructed to copy the patient's wording verbatim, and a
+     * case-insensitive match would let "Yes" through when the transcript
+     * has "yes" but the model fabricated capitalization. Empty quote is
+     * treated as a no-op and returns true so the caller's "guard only
+     * fires when there is a quote" semantics live in one place.
+     *
+     * R6 finding: this is the substring check for evidence_quote
+     * enforcement. Pure function (no DB) so unit tests can exercise it
+     * without booting a session.
+     */
+    public static function quoteIsSubstringOfTranscript(string $quote, string $transcript): bool
+    {
+        $normalizedQuote = trim((string) preg_replace('/\s+/', ' ', $quote));
+        if ($normalizedQuote === '') {
+            return true;
+        }
+        $normalizedTranscript = trim((string) preg_replace('/\s+/', ' ', $transcript));
+        if ($normalizedTranscript === '') {
+            return false;
+        }
+        return str_contains($normalizedTranscript, $normalizedQuote);
     }
 
     /**
@@ -325,6 +379,42 @@ final class VoiceScribeService
             return $payload['text'];
         } catch (\Throwable $e) {
             $this->logger->warning('VoiceScribeService: getInsightText failed', ['exception' => $e]);
+            return null;
+        }
+    }
+
+    /**
+     * Returns the decoded insight payload plus the owning session id, or
+     * null if the row is missing or unparseable. Used by the evidence-quote
+     * substring guard at review time.
+     *
+     * @return array{kind: string, text: string, quote: string, confidence: float, session_id: string}|null
+     */
+    private function getInsightPayload(int $insightEventId): ?array
+    {
+        try {
+            $rows = QueryUtils::fetchRecords(
+                'SELECT content, session_id FROM copilot_transcript_event'
+                . ' WHERE id = ? AND event_type = ?',
+                [$insightEventId, 'insight_generated'],
+            );
+            if (!is_array($rows) || $rows === []) {
+                return null;
+            }
+            $raw = is_string($rows[0]['content'] ?? null) ? $rows[0]['content'] : '';
+            $payload = json_decode($raw, true);
+            if (!is_array($payload)) {
+                return null;
+            }
+            return [
+                'kind'       => is_string($payload['kind'] ?? null) ? $payload['kind'] : '',
+                'text'       => is_string($payload['text'] ?? null) ? $payload['text'] : '',
+                'quote'      => is_string($payload['quote'] ?? null) ? $payload['quote'] : '',
+                'confidence' => is_numeric($payload['confidence'] ?? null) ? (float) $payload['confidence'] : 0.0,
+                'session_id' => is_string($rows[0]['session_id'] ?? null) ? $rows[0]['session_id'] : '',
+            ];
+        } catch (\Throwable $e) {
+            $this->logger->warning('VoiceScribeService: getInsightPayload failed', ['exception' => $e]);
             return null;
         }
     }

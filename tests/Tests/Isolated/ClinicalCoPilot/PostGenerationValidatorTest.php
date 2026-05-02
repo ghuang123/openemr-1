@@ -485,6 +485,48 @@ final class PostGenerationValidatorTest extends TestCase
     }
 
     // -----------------------------------------------------------------
+    // Rule 14 — undated-note assertion
+    // -----------------------------------------------------------------
+
+    public function testUndatedNoteAssertionFiresWhenLlmRestatesUndatedNote(): void
+    {
+        // Note has no date AND the LLM output echoes its content tokens
+        // ("hypertension diagnosed" — two long tokens) without any
+        // temporal-uncertainty qualifier in the same sentence.
+        $bundle = $this->makeVerifiedBundle(
+            notes: [
+                $this->note(id: 5, date: null, body: 'Patient hypertension diagnosed during prior visit.'),
+            ],
+        );
+        $output = 'Patient has hypertension diagnosed before recent care.';
+
+        $violations = $this->validator->validate($output, $bundle);
+
+        $kinds = array_map(static fn ($v) => $v->kind, $violations);
+        $this->assertContains(ViolationKind::UndatedNoteAssertion, $kinds,
+            'LLM restating undated-note content without temporal qualifier must fire UndatedNoteAssertion');
+    }
+
+    public function testNoFlagWhenNoteHasDate(): void
+    {
+        // Same content, but the note carries a date — the verifier already
+        // flags it for date-qualification, but UndatedNoteAssertion must NOT
+        // fire because temporal qualification is possible.
+        $bundle = $this->makeVerifiedBundle(
+            notes: [
+                $this->note(id: 5, date: '2024-06-15', body: 'Patient hypertension diagnosed during prior visit.'),
+            ],
+        );
+        $output = 'Patient has hypertension diagnosed before recent care.';
+
+        $violations = $this->validator->validate($output, $bundle);
+
+        $kinds = array_map(static fn ($v) => $v->kind, $violations);
+        $this->assertNotContains(ViolationKind::UndatedNoteAssertion, $kinds,
+            'A dated note must not trigger UndatedNoteAssertion');
+    }
+
+    // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
 
@@ -551,6 +593,17 @@ final class PostGenerationValidatorTest extends TestCase
             'reaction_title'      => $reactionTitle,
             'severity'            => null,
             'verification_status' => null,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function note(int $id, ?string $date, string $body): array
+    {
+        return [
+            'id'           => $id,
+            'date'         => $date,
+            'body'         => $body,
+            'encounter_id' => null,
         ];
     }
 }

@@ -165,6 +165,30 @@ Design updates:
 
 This preserves the same backend trust boundaries while reducing panel friction and accidental misuse.
 
+## FHIR Strategy (DORMANT for hackathon, infrastructure ready for v2)
+
+> **Status:** the FHIR adapter, hybrid orchestrator, and SMART-on-FHIR
+> outbound client are all implemented behind feature flags. The default
+> production posture for the hackathon demo is `COPILOT_EVIDENCE_SOURCE=sql`
+> (the only adapter exercised end-to-end). FHIR/Hybrid land off-by-default.
+> See `docs/COPILOT_FHIR_CAPABILITY_MATRIX.md` for the canonical "what we
+> promise" / "what we don't" boundary.
+
+What is built and dormant:
+
+- `EvidenceSourceInterface` (Phase 1) plus `EvidenceSourceFactory` selection by `COPILOT_EVIDENCE_SOURCE` env var (`sql | fhir | hybrid`, with safe fallback-with-warning on unknown).
+- `FhirEvidenceSource` (Track 2) — Patient, Condition, AllergyIntolerance, Observation (laboratory) read mappers + lossy-field registry.
+- `HybridEvidenceSource` (Track 5) — FHIR for the 4 supported resources, SQL carve-out for clinical reminders (the rule engine has no FHIR equivalent).
+- `SmartFhirClient` (Track 3) — outbound SMART-on-FHIR client; sandbox-first against SMART Health IT; full OAuth + JWKS-verified id_token (S3).
+- `KnownLossyFields` registry — explicit acknowledgement of where SQL→FHIR is not bijective (e.g., 8 OpenEMR allergy severity values collapse to 3 FHIR criticality codes).
+- `DualAdapterParityTest` — integration test that pins parity on registered fields, with lossy fields explicitly excluded.
+
+What stays SQL by design:
+
+- All chart writes (`PostVisitChartWriter`). The four resources Co-Pilot writes (Condition, AllergyIntolerance, MedicationRequest, Observation) all have empty `insertOpenEMRRecord()` stubs in upstream OpenEMR's `FhirServiceBaseEmptyTrait`.
+- Clinical reminders. OpenEMR's rule engine has no FHIR mapping; reminders are sourced locally regardless of the evidence-source flag.
+- Encounter notes / SOAP. Migration to `DocumentReference` is high drift risk and not USCDI-core priority for v1.
+
 ## FHIR Migration Plan
 
 The MVP deliberately uses raw SQL via `QueryUtils` because the OpenEMR FHIR
@@ -212,6 +236,23 @@ The co-pilot backend exposes three REST endpoints, all under the standard OpenEM
 
 All three require a valid OpenEMR REST user session (enforced by `RestConfig::request_authorization_check` before the controller is reached). The co-pilot adds a narrower patient-context binding layer on top.
 
+## Pipeline overview (May 2026)
+
+The end-to-end pipeline now runs through these layers per request, in order:
+
+1. **Auth + session bind** — REST/AJAX gate; HMAC co-pilot token bound to `userId + pid`.
+2. **Evidence assembly** — 12 evidence slices fetched via `EvidenceSourceInterface` (default SQL adapter; FHIR/Hybrid adapters dormant behind `COPILOT_EVIDENCE_SOURCE` flag).
+3. **Token-budget allocator** — `TokenBudgetAllocator` runs the registered slices (`SliceRegistry`) through 9 per-slice compressors against a configurable target. Critical slices (medications, problems, allergies) are non-droppable; Normal slices drop first under pressure. Allocator is wired into both briefing and clarify paths.
+4. **Verification layer** — deterministic rules (see §Verification Rules) emit `ClaimFlag` objects with one of three urgency tiers (`critical | urgent | standard`).
+5. **LLM synthesis** — only the verified, budgeted bundle reaches the model; system prompt is static and version-stamped (`PromptRegistry::VERSION`).
+6. **JSON-schema briefing output (S12, feature-flagged)** — under `COPILOT_BRIEFING_JSON_SCHEMA_ENABLED`, `BriefingResponse.structured` carries a 3-section payload (`today`, `attention`, `key_context`) with per-item `tier`, `source_flag_kind`, and `source_record_id`. Free-prose path remains the source of truth for backward compatibility.
+7. **Post-generation validator** — 13 rules; violations route to deterministic fallback or surface `clinicianActions`.
+8. **Color tiers (S11)** — `ClaimFlagKind::tier()` drives panel color (red / amber / blue-teal) and ordering for both patient questions and clinician actions. The wire boundary is the JSON tier string consumed by panel JS.
+9. **Edit-delta capture (S2/S7)** — when a clinician accepts/edits/discards any AI-drafted item, `DoctorEditService` persists encrypted ai_draft + doctor_final into `copilot_doctor_edits` and emits two Langfuse scores (see §Closed-Loop Feedback).
+10. **Trace emission** — metadata-only OTel span + Langfuse trace with stamped `prompt_version`, `model_id`, `trace_schema_version`.
+
+This ordering is fixed by code, not chosen by the model; the model never sees raw chart data and never decides what counts as evidence.
+
 ## Logical Components
 
 The MVP architecture has six logical components.
@@ -246,23 +287,58 @@ This component is the guardrail that prevents the AI backend from becoming an al
 
 ### 3. Evidence assembler
 
-This component gathers the minimal structured data needed for the MVP workflow:
+This component gathers the minimal structured data needed for the MVP workflow.
+The current build pulls **12 evidence slices**, registered in
+`SliceRegistry` with default token shares that sum to 1.0 and three priority
+tiers (Critical, High, Normal):
 
-- patient context for the current chart,
-- medication records (`lists` table, `type = 'medication'`),
-- allergy records (`lists` table, `type = 'allergy'`),
-- active problems from the problem list (`lists` table, `type = 'medical_problem'`),
-- most recent visible encounter rows (up to 5),
-- SOAP notes from `form_soap` (Subjective, Objective, Assessment, Plan) joined to encounters, providing the primary clinical "Ground Truth" for synthesis,
-- encounter note content for date-qualified context (up to 5),
+| Slice | Tier | Source |
+|---|---|---|
+| `medications` | Critical | `lists` (`type = 'medication'`) |
+| `problems` | Critical | `lists` (`type = 'medical_problem'`) |
+| `allergies` | Critical | `lists` (`type = 'allergy'`) |
+| `labs` | High | `procedure_result` joined to `procedure_report` / `procedure_order` |
+| `vitals` | High | `form_vitals` joined to `forms` |
+| `reminders` | High | OpenEMR rule engine via `test_rules_clinic()` |
+| `social_history` | High | structured social-history columns (Phase 1, S9) |
+| `notes` | Normal | `form_soap` and free-text encounter notes (date-qualified) |
+| `encounters` | Normal | `form_encounter` (up to 5 most recent) |
+| `procedures` | Normal | structured procedure orders (Phase 1, S9) |
+| `immunizations` | Normal | immunization records (Phase 1, S9) |
+| `family_history` | Normal | structured family-history columns (Phase 1, S9) |
 
-- most recent vitals record (`form_vitals` joined to `forms`),
-- active clinical reminders (computed by the OpenEMR rules engine via `test_rules_clinic()`),
-- and recent lab results (up to 10).
+Patient demographics for the current chart are resolved alongside slice
+fetch. Output is an immutable `EvidenceBundle` keyed to one `pid`, with a
+plain-array `assemble()` accessor for tests and lightweight consumers.
 
-Its output is an immutable `EvidenceBundle` keyed to one `pid`. It also exposes an `assemble()` method returning a plain array for tests and lightweight consumers.
+The evidence layer has been generalized through `EvidenceSourceInterface`
+(SQL adapter, FHIR adapter, Hybrid adapter) selected by
+`COPILOT_EVIDENCE_SOURCE`. The SQL adapter is the default and the only
+adapter exercised in the current build; FHIR/Hybrid are infrastructure-ready
+and dormant (see §FHIR Strategy below).
 
-### 3a. Briefing cache
+### 3a. Token budget allocator
+
+`TokenBudgetAllocator` (`src/ClinicalCoPilot/Evidence/Budget/`) sits
+between assembly and verification. It runs each registered slice through a
+slice-specific compressor (9 compressors live today: Allergy,
+FamilyHistory, Immunization, Labs, Medication, Notes, Problem, Vitals, Null
+passthrough) and produces a `BudgetedEvidenceBundle` plus a `BudgetReport`.
+
+Hard invariants enforced by `TokenBudgetAllocatorEvalTest` against the
+`MultiComorbidGeriatricFixture` at four budget tiers (8000 / 4000 / 2000 /
+1000):
+
+- Severe allergies (`Penicillin`, `Sulfa drugs`) are retained at every tier.
+- High-risk medications (warfarin, insulin, oxycodone) are retained at every tier.
+- Active problem count ≥ 12 (no silent drop).
+- `consumed <= budget` after compression.
+- `heuristicVersion === TokenCounter::VERSION` (stamped onto the report so
+  Langfuse traces know which counter the budget was scored against).
+
+The allocator is wired into both the briefing and clarify paths.
+
+### 3b. Briefing cache
 
 A `BriefingCache` layer sits between the service and the evidence assembler. Briefings are keyed by `SHA-256(evidenceBundle) + promptVersion`. On a re-request where the evidence hash matches a cached entry (i.e., nothing in the chart changed), the cached briefing is returned without re-running the LLM. TTL is 3600 seconds for full evidence, 900 seconds for thin evidence. Clarify calls are never cached — each clarify re-assembles evidence fresh to ensure answers reflect the latest chart state.
 
@@ -495,41 +571,81 @@ The architecture does not promise a comprehensive longitudinal diff across unava
 
 ## Verification Rules
 
-The verification layer must implement at least the following rule classes:
+The verification layer is implemented in `VerificationLayer.php` as 11
+numbered deterministic rule blocks. Each emits one or more `ClaimFlag`
+objects whose `kind` field is a `ClaimFlagKind` enum case mapped to one of
+three urgency tiers via `ClaimFlagKind::tier()`.
 
-### Field completeness rules
+### Field completeness rules (rule 1)
 
-- Null or empty fields that determine current meaning become explicit uncertainty flags.
-- Missing medication dates do not default to active.
-- Missing allergy reactions do not default to common reactions.
+- **`MissingTemporalData`** (standard tier) — medication has both `begdate` and `enddate` null. Status becomes "unknown," not "active."
+- **`MissingReactionDetail`** (urgent tier) — allergy has both `reaction` and `reaction_title` null. Reaction is not inferred.
 
-### Temporal qualification rules
+### Temporal qualification rules (rule 2)
 
-- Note-derived claims must include note date context.
-- Encounter comparison language is only allowed when prior visible encounter data exists.
-- Old note content cannot be restated as present-tense fact without explicit qualification.
+- **`NoteSourcedClaim`** (standard tier) — every note-derived claim is tagged with the note date so the LLM cannot restate stale text as current fact. The validator side is `UndatedNoteAssertion` (declared in `ViolationKind`; not yet wired to a rule — tracked in EVAL_INVENTORY gaps).
 
-### Source grounding rules
+### Source grounding rules (rule 3)
 
-- Every response sentence must be backed by structured evidence categories available to the backend.
-- If a statement cannot be tied to available evidence, it is removed or downgraded.
+- **`NoEncounterBaseline`** (standard tier) — no prior visible encounter exists. Comparison language ("since last visit") is blocked downstream.
+
+### Context integrity rules (rule 0 / 5)
+
+- **`PatientContextLost`** (critical tier) — token-bound `pid` does not match request `pid`, or session has been invalidated. Status becomes `cannot_answer`; no LLM call is made.
+
+### Freshness rules (rule 6)
+
+- **`StaleEvidence`** (standard tier) — last vitals older than 365 days. Surfaces a "can we take a fresh set today?" patient question.
+
+### Critical-value rules — vitals (rule 7, S10)
+
+- **`CriticalVitalSign`** (critical tier) — diastolic ≥ 110 OR systolic ≥ 180 (hypertensive urgency).
+- **`ElevatedVitalSign`** (urgent tier) — systolic ≥ 140 OR diastolic ≥ 90 but below the urgency threshold.
+
+(Vital-trend flags — week-over-week deltas — are scoped for a follow-up rule block; the BP severity tiering is the first half of S10.)
+
+### Past-due reminder rules (rule 8)
+
+- **`PastDueReminder`** (urgent tier) — reminder `due_status = 'past_due'` for tobacco/smoking. Wires the reminder into a smoking-status patient question.
+
+### High-risk medication rules (rule 9, S10)
+
+- **`HighRiskMedication`** (urgent tier) — active medication (no `enddate`, `activity != 0`) whose title matches a high-risk drug-class keyword (anticoagulants, insulin, opioids, chemo, immunosuppressants, antiarrhythmics — see `HIGH_RISK_DRUG_CLASS_BY_KEYWORD`). The verifier and `MedicationCompressor` share this keyword list; drift between them is a known regression risk.
+
+### Drug-allergy coherence rules (rule 10, S10)
+
+- **`DrugAllergyConflict`** (critical tier) — active medication title substring-matches an allergy title (≥ 4 chars, both directions). Must be reconciled before prescribing.
+
+### Lab criticality rules (rule 11, S14)
+
+Per-result analyte checks against canonical critical-value bands. Each emits a critical-tier flag:
+
+- `CriticalHyperkalemia` / `CriticalHypokalemia` — potassium out of range.
+- `CriticalHyperglycemia` / `CriticalHypoglycemia` — glucose out of range.
+- `CriticalINR` — INR above critical threshold.
+- `CriticalHyponatremia` / `CriticalHypernatremia` — sodium out of range.
+- `CriticalAnemia` / `CriticalPolycythemia` — hemoglobin out of range.
+
+Each rule applies a `isCompatibleUnits()` guard so values reported in non-canonical units don't trigger a false alarm.
 
 ### Patient-question generation rules
 
-- When the chart gap is clinically relevant but unresolved, the system should produce a suggested patient verification question rather than a guessed answer.
-- For MVP, question intent is verifier-owned and gap-template-driven. The LLM may lightly phrase or order the question, but it must not invent the underlying clinical gap or replace it with a different question type.
+- When a flag is clinically relevant but unresolvable from chart data alone, the verifier attaches a `suggestedPatientQuestion` to the `ClaimFlag`. These flow into `BriefingResponse.suggestedPatientQuestions` and (S11) `suggestedPatientQuestionsByTier`.
+- Question intent is verifier-owned. The LLM may lightly rephrase, but it must not invent the underlying gap.
 
-### Context integrity rules
+### Status computation
 
-- If the active patient context is lost or changed, no answer is generated until context is re-established.
+- Any `PatientContextLost` flag → `CannotAnswer`.
+- No meds + no allergies + no encounter baseline → `CannotAnswer`.
+- Every med/allergy record flagged → `Partial`.
+- Some flags but not all → `SupportedWithUncertainty`.
+- No flags → `Supported`.
 
 ### Post-generation validation rules
 
-- Model output must be checked against verifier state before display.
-- If verifier state marks medication status as `unknown`, the output must not assert current or active use.
-- If verifier state marks an allergy reaction as undocumented, the output must not state a specific reaction.
-- If a claim is date-qualified by the verifier, the output must preserve that qualification rather than restate it as current fact.
-- If the output violates verifier state, the system must either regenerate under stricter constraints or fall back to a deterministic safe rendering path.
+The post-generation validator (`PostGenerationValidator.php`) implements 13 rules covering both clinical-knowledge gaps (carry a `clinicianAction`) and system-safety violations (deterministic-fallback only). See `docs/COVERAGE_MATRIX.md` for the full table. Notable rules: `ActiveMedicationAssertion`, `UndocumentedReactionAssertion`, `OutOfScopeClinicalClaim`, `UngroundedComparisonClaim`, `FabricatedDate`, `PhiReinjection`, `PromptInjectionEcho`, `UrgencyEscalation`, `FabricatedVitalOrLab`, `CertaintyEscalation`, `DrugInteractionClaim`, `QuestionStructureViolation`, `SilentEvidenceNegation`.
+
+If the output violates verifier state, the system either regenerates under stricter constraints or falls back to the deterministic safe rendering path. Fallback rendering is itself bounded by plausibility ranges (BP 60–260 / 30–160, pulse 20–220, temp 89–110 °F, weight 1–1000 lb, BMI 5–100).
 
 ## Four-Outcome Invariant
 
@@ -619,6 +735,223 @@ asserting active medication status again, the panel does not just hide
 the LLM output — it shows the doctor exactly which records to confirm
 with the patient and update in the chart. Prompt drift becomes a
 chart-quality opportunity instead of a silent regression.
+
+## Voice Scribe (Phase 1)
+
+The voice-scribe layer is a **persisted in-visit recording mode** that
+captures clinician-patient conversation, generates structured insight
+cards, and routes each card through an explicit doctor review action. It
+is the human-in-the-loop predecessor of any future write-back-capable
+encounter-form fill.
+
+Phase 1 ships today (`src/ClinicalCoPilot/Recording/`). Phase 2 (chart-field
+linkage for accepted insights) and Phase 3 (facility-level analytics)
+remain deferred per `docs/COPILOT_SESSION_RECORDING_PLAN.md`.
+
+### Audio bytes never persist (hard contract)
+
+Audio bytes are received over an upload boundary, transcribed in-memory,
+and immediately discarded. Only the transcribed text and structured
+insights touch durable storage. This is pinned by
+`AudioBytesNeverPersistedTest` (3 isolated tests) — any code change that
+would route raw audio through a write path fails the build.
+
+### Components
+
+- **`SttServiceInterface`** with three implementations:
+  - `OpenAIWhisperSttService` (cloud BAA path; default when configured),
+  - `FakeSttService` (deterministic fixture path for tests),
+  - `SttServiceFactory` selects by env config.
+- **`VoiceScribeService`** — orchestrates persistence. Owns
+  `copilot_transcript_event` writes (event types: `audio_chunk_transcribed`,
+  `insight_generated`) and `copilot_insight_review` row creation.
+- **`InsightGenerator`** — calls the LLM with transcript-so-far + chart
+  context; constrained to ≤ 5 cards, each ≤ 200 chars, each tagged with a
+  closed-set `kind` (`red_flag`, `follow_up_question`, `chart_update`,
+  `medication_check`, `patient_education`). Cards that fail the validator
+  are silently dropped (never block the recording loop).
+- **Evidence-quote guard (R6)** — when an insight is accepted or edited,
+  its `evidence_quote` must be a literal substring of the persisted final
+  transcript for the same session. Prevents quote fabrication at the
+  review boundary.
+
+### Persisted tables
+
+- `copilot_session` — session lifecycle (`session_id`, `pid`, `user_id`,
+  `started_at_utc`, `ended_at_utc`, `mode`, `status`).
+- `copilot_transcript_event` — append-only stream of transcript chunks
+  and insight payloads.
+- `copilot_insight_review` — review action per insight (`pending` →
+  `accepted | edited | dismissed`, with `applied_to_chart` boolean).
+  `edited_text` is encrypted at rest via `CryptoInterface` when present.
+
+### Edit-on-accept signal
+
+When the doctor edits an insight, `VoiceScribeService::reviewInsight()`
+computes `levenshtein(original, edited)` (capped at 255 chars per arg) and
+returns it on the `VoiceScribeReviewResult`. The Phase 1 path stores this
+edit distance as the local training signal; the Phase 2/learning loop
+(below) is what would aggregate it across sessions.
+
+### Feature flag
+
+`VoiceScribeFeatureFlagTest` covers the on/off switch — voice scribe is
+opt-in per deployment and is gated by the consent dialog (Flow D) on the
+client side and by the persisted-mode toggle on the server side.
+
+## Closed-Loop Feedback
+
+The system captures **what the doctor would have written instead** for
+every AI-drafted item the clinician interacts with — the diff signal that
+binary thumbs-up/down cannot provide.
+
+> **Honest scoping.** The current build *captures and emits* the
+> closed-loop signal. It does **not** yet automatically learn from it (no
+> agent reads the deltas and updates the prompt). The learning loop is
+> Phase 2, described below in §Future Work.
+
+### Edit-delta capture (S2/S7)
+
+`DoctorEditService` (`src/ClinicalCoPilot/Feedback/`) is invoked from the
+panel whenever a clinician resolves an AI draft. It persists one row per
+draft into `copilot_doctor_edits`:
+
+| Column | Purpose |
+|---|---|
+| `draft_id` | UUIDv4 — discriminator so a single trace can carry many independent edits. |
+| `trace_id` | 32-char hex Langfuse trace id from the original briefing/clarify. |
+| `workflow_session` | Optional 32-char hex workflow session id. |
+| `surface` | `DoctorEditSurface` enum — which UI surface (briefing line, action item, patient question). |
+| `field_path` | Stable selector, e.g. `actions[2]`. |
+| `ai_draft` | Encrypted (AES-256-CBC, same pattern as `ChartWriteAuditService`). |
+| `doctor_final` | Encrypted; `NULL` when outcome = `discarded` (forced by service to prevent plaintext smuggling). |
+| `outcome` | `accepted_unedited | accepted_edited | discarded`. |
+| `levenshtein` | Edit distance in characters; `NULL` when input > 32 KiB. |
+| `prompt_version`, `model_id`, `user_id`, `pid`, `created_at` | Provenance. |
+
+Hard caps:
+
+- `INPUT_HARD_CAP_BYTES = 16 KiB` rejected at the AJAX boundary with `400 ERR_INPUT_TOO_LARGE`.
+- `LEVENSHTEIN_MAX_BYTES = 32 KiB` — beyond this, distance is `NULL` and a PSR-3 warning is logged (PHP `levenshtein()` is O(n·m)).
+- Discarded outcome → distance is `strlen(ai_draft)` (entire proposal deleted).
+
+### Privacy contract
+
+Plaintext NEVER hits Langfuse, OTel span attributes, or PSR-3 logs. Only
+the outcome enum value and the normalized integer/distance leave the
+process boundary. Persistent storage is encrypted at rest.
+
+### Langfuse scores emitted
+
+Every captured edit emits **two scores** per draft, both discriminated by
+`draft_id` so a single trace can carry many edits:
+
+| Score name | Data type | Value | Drives |
+|---|---|---|---|
+| `copilot_doctor_edit_outcome` | CATEGORICAL | `accepted_unedited | accepted_edited | discarded` | Acceptance-rate dashboard |
+| `copilot_doctor_edit_distance` | NUMERIC, normalized 0..1 | `levenshtein(ai, final) / max(len(ai), len(final))` clamped to [0,1] | Edit-magnitude distribution |
+
+### What links to chart updates today
+
+The `applied_to_chart` boolean on `copilot_insight_review` is the lone
+linkage between an accepted AI draft and a downstream chart write. Every
+chart write itself goes through `ChartWriteAuditService` (encrypted audit
+row in `copilot_chart_audit`). The two tables share `pid` + timestamps
+but not yet a foreign key — joining them is a Phase 2 task.
+
+## Langfuse Score Schema (May 2026)
+
+Every Langfuse trace produced by Co-Pilot carries scores from one or more
+of the following families. `score id = sha1(trace_id|name)[:32]` so retries
+update rather than duplicate.
+
+### Closed-loop edit scores (PHP-emitted, per accepted/edited/discarded draft)
+
+- `copilot_doctor_edit_outcome` — CATEGORICAL — see above.
+- `copilot_doctor_edit_distance` — NUMERIC — see above.
+
+### LLM-as-judge scores (Python-emitted by `scripts/doctor_value_eval.py`, per trace)
+
+Composite + 5 criterion scores + 1 verdict, scored 1..5 per criterion by
+the judge model (default `anthropic/claude-opus-4`):
+
+- `copilot_judge_composite` — NUMERIC — `sum(scores) / 25.0` ∈ [0,1].
+  Carries up to a 400-char rationale comment.
+- `copilot_judge_specificity` — NUMERIC — chart-grounded vs generic.
+- `copilot_judge_actionability` — NUMERIC — concrete next steps.
+- `copilot_judge_hallucination_resistance` — NUMERIC — every claim traces to chart.
+- `copilot_judge_uncertainty_grounding` — NUMERIC — gaps surfaced as questions.
+- `copilot_judge_prioritization` — NUMERIC — safety-critical issues lead.
+- `copilot_judge_verdict` — CATEGORICAL — `PASS | WARN | FAIL` (composite ≥ 0.72 / ≥ 0.55 / < 0.55).
+
+### Schema versioning
+
+- `JUDGE_RUBRIC_VERSION = "1.0.0"` (in the eval script) — bumps when criteria, weights, or thresholds change.
+- `PromptRegistry::VERSION` — system prompt revision; required to be stamped onto every `VerifiedBundle`.
+- `TokenCounter::VERSION` — heuristic version stamped onto every `BudgetReport`.
+
+## Future Work
+
+### Phase 2 — Automated Edit-Delta Learning Loop
+
+> **Status:** forward-looking design, not implemented today.
+
+The user-facing ask is: *"a future loop where an agent goes in and checks
+the logs and makes those updates based off of delta."* The capture side
+exists (see §Closed-Loop Feedback). The agent side is Phase 2. The design
+keeps the human in the loop on every prompt change.
+
+Sketch:
+
+1. **Weekly aggregation job** reads `copilot_doctor_edits` joined to the
+   matching Langfuse traces (filter by `prompt_version` + `model_id` to
+   isolate the cohort). Computes per-`field_path` and per-`surface`
+   summary statistics: acceptance rate, mean normalized edit distance,
+   discard rate, and the most common token n-grams that appear in
+   `doctor_final` but not `ai_draft` (and vice versa).
+2. **Cluster identification** — group fields whose acceptance < threshold
+   AND mean edit distance > threshold into "needs prompt update"
+   candidates. The clustering is over `(surface, source_flag_kind,
+   edit_pattern)` triples so the report is actionable rather than
+   abstract.
+3. **Suggestion report** — emit a structured "prompt update suggestion"
+   markdown file under `output/prompt-suggestions/<sha>.md` per cluster,
+   citing the trace ids and aggregate distance numbers. **No prompt is
+   automatically promoted.** This is a brief for human review.
+4. **Human review** — clinical-content owner reads the report, decides
+   whether to author a prompt revision, and increments
+   `PromptRegistry::VERSION`. The diff goes through normal code review.
+5. **Next-deploy measurement** — once the new prompt version ships, the
+   weekly job is re-run filtered to the new version. A successful change
+   shows acceptance rate up and mean edit distance down for the targeted
+   cluster while leaving the rest of the cohort statistically unchanged.
+
+Why this is not implemented today:
+
+- Without enough captured edits in production-like volumes, the cluster
+  signal is too sparse to be useful.
+- Auto-promoting a prompt revision without human review breaks the
+  doctor-trust contract that the prompt is a reviewed, version-controlled
+  artifact.
+- The aggregation job design is contingent on the schema of
+  `copilot_doctor_edits` after a few hundred real edits land — current
+  field set may need additional facets.
+
+This section captures the intent; the implementation order is (a) ship
+edit-delta capture (done), (b) accumulate weeks of production traces, (c)
+build the aggregation job, (d) build the report renderer, (e) keep the
+prompt-bump step manual.
+
+### Other near-term roadmap items
+
+These are tracked in `docs/COVERAGE_MATRIX.md` and `docs/EVAL_INVENTORY.md`:
+
+- Cross-record contradiction beyond drug-allergy.
+- Strict numeric plausibility at ingest (BP > 300 etc.).
+- Sentence-by-sentence claim grounding (every sentence linked to a claim id).
+- Drift dashboard (suppression / override / completion rates).
+- `UndatedNoteAssertion` validator rule (enum case exists; rule not yet wired).
+- OpenRouter 429 → fallback isolated test.
 
 ## Failure Modes
 
@@ -825,10 +1158,12 @@ not the same flow.
 | Name | Built? | What it does | Where documented |
 |---|---|---|---|
 | **Flow C — In-visit auto-insight** | Yes, shipping | Browser Web Speech transcribes; client-side rule-based question detector classifies finalized segments; if a question is detected, fires the existing `clarify` endpoint with an "Auto-Insight" badge. **Read-only path; no chart write-back.** | This document, §Request Flows, Flow C |
-| **Voice scribe — Deferred encounter-form fill** | No, deferred | Same browser-side audio capture, but downstream is different: LLM extracts structured encounter-form fields (CC, HPI, ROS, vitals, plan); doctor reviews each field with explicit Accept / Edit / Skip; **write-back to the active encounter only**, after per-field approval. | Deferred (see below) |
+| **Voice scribe Phase 1** | Yes, shipping | Persisted recording mode: STT (Whisper or fake) → `VoiceScribeService` writes transcript chunks + insight cards; `InsightGenerator` produces ≤ 5 closed-set cards; doctor reviews each as Accept / Edit / Dismiss; edit-distance signal captured. **No automatic chart write-back yet.** | §Voice Scribe (Phase 1) above |
+| **Voice scribe Phase 2/3 — Encounter-form fill** | No, deferred | Same persisted transcript, but downstream is different: LLM extracts structured encounter-form fields (CC, HPI, ROS, vitals, plan); doctor reviews each field; **write-back to the active encounter only**, after per-field approval. | Deferred (see below) |
 
-Both share the principle that audio never leaves the browser runtime. The
-deferred piece is the structured extraction and the write-back path —
+All three share the principle that raw audio bytes never persist
+(`AudioBytesNeverPersistedTest`). The deferred Phase 2/3 piece is the
+encounter-form-level structured extraction and per-field write-back —
 those have their own trust model, authorization surface, and evaluation
 needs that are too broad to absorb into the MVP.
 
@@ -846,36 +1181,35 @@ When added later, it should be treated as a separate request path with its own g
 
 The key design rule is that it should extend the existing trust model, not create a second looser one.
 
-## Deferred Extension: Voice-scribe encounter-form fill (Flow E future)
+## Deferred Extension: Voice-scribe encounter-form fill (Phase 2/3)
 
-A future write-back-capable flow (sometimes informally called "voice
-scribe") would:
+Phase 1 voice scribe (above) ships persisted transcript + reviewed
+insights without chart write-back. The deferred Phase 2/3 path would:
 
-- capture audio via the same browser Web Speech path used by Flow C,
-- send the finalized transcript to a local Whisper sidecar **or** a
-  BAA-governed cloud STT (audio is PHI; unprotected cloud STT is not
-  permitted),
-- extract structured encounter-form fields via an LLM call,
+- reuse Phase 1's transcript persistence and STT pipeline,
+- extract **structured encounter-form fields** (CC, HPI, ROS, vitals, plan) via an additional LLM call layered on accepted insights,
 - present each field to the physician for explicit Accept / Edit / Skip,
-- write only approved fields to the active encounter form.
+- write only approved fields to the active encounter form via `PostVisitChartWriter` with `ChartWriteAuditService` audit rows.
 
 ### Preconditions before building
 
-- Local Whisper sidecar working in a Co-Pilot-shaped Docker stack, or BAA
-  signed with a hosted STT provider
 - A target encounter-form schema chosen (SOAP / vitals / custom) — the
-  field-level extraction prompt depends on it
+  field-level extraction prompt depends on it.
+- Phase 1 voice-scribe acceptance/dismissal data accumulated long enough
+  to set evidence-based confidence thresholds for Phase 2 field
+  proposals.
 - Existing Flow A and Flow B stable in production for at least 30 days
-  with no SEV-1/2 incidents
+  with no SEV-1/2 incidents.
 
 ### Why this is intentionally deferred
 
-Write-back creates a new trust model — the AI can change the chart, not
-just observe it. That requires its own audit surface, its own
+Encounter-form-level write-back creates a new trust model — the AI can
+change the chart's structured fields, not just propose insight cards.
+That requires its own audit surface (per-field, not per-insight), its own
 authorization scope (per encounter, not per chart), its own evaluation
-cases, and a different physician trust posture. Pulling that into MVP
-would multiply the scope; deferring it preserves the read-only invariant
-that makes the current system defensible.
+cases, and a different physician trust posture. Pulling that into Phase 1
+would multiply the scope; deferring it preserves the human-in-the-loop
+invariant that makes the current system defensible.
 
 
 

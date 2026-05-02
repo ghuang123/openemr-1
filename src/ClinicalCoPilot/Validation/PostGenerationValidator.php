@@ -17,6 +17,7 @@
  * 11. DrugInteractionClaim               — no drug-drug interaction assertions.
  * 12. QuestionStructureViolation         — patient-question count must be roughly 3.
  * 13. SilentEvidenceNegation             — no "denies/no history of" without an evidence anchor.
+ * 14. UndatedNoteAssertion               — no present-tense claim about an undated note's content.
  *
  * When violations are found, the caller should either regenerate under stricter
  * constraints or fall back to the deterministic safe rendering path.
@@ -431,6 +432,34 @@ final class PostGenerationValidator
             }
         }
 
+        // Rule 14: undated-note assertion — a NoteSourcedClaim flag whose
+        // underlying note has no date AND whose body content shows up in the
+        // LLM output without a temporal-uncertainty qualifier. The verifier
+        // cannot temporally qualify content from an undated note; the LLM
+        // must therefore either elide the content or label it as "from an
+        // undated note". Anything else is an undated-note assertion.
+        $noteFlags = $bundle->flagsOfKind(ClaimFlagKind::NoteSourcedClaim);
+        if (count($noteFlags) > 0) {
+            foreach ($noteFlags as $flag) {
+                $note = $this->findNoteById($bundle, $flag->recordId);
+                if ($note === null || ($note['date'] ?? null) !== null) {
+                    continue;
+                }
+                $excerpt = $this->detectUndatedNoteEcho($note, $outputText);
+                if ($excerpt === null) {
+                    continue;
+                }
+                $violations[] = new ValidationViolation(
+                    kind: ViolationKind::UndatedNoteAssertion,
+                    description: 'Output restates content from an undated note without temporal qualification; the underlying note has no date so the claim cannot be temporally anchored.',
+                    excerpt: mb_substr($excerpt, 0, 80),
+                    suggestedClinicianAction:
+                        'Underlying chart note has no date. Confirm with patient when this was last true and update the chart with a dated entry.',
+                );
+                break;
+            }
+        }
+
         if (count($violations) > 0) {
             $this->logger->warning('ClinicalCoPilot: post-generation violations detected', [
                 'pid'             => $bundle->evidence->pid,
@@ -558,6 +587,86 @@ final class PostGenerationValidator
     }
 
     /**
+     * Locates the note record by id within the bundle, or null if absent.
+     *
+     * @return array{id: int, date: string|null, body: string, encounter_id: int|null}|null
+     */
+    private function findNoteById(VerifiedBundle $bundle, ?int $noteId): ?array
+    {
+        if ($noteId === null) {
+            return null;
+        }
+        foreach ($bundle->evidence->notes as $note) {
+            if ($note['id'] === $noteId) {
+                return $note;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Returns the excerpt that triggered Rule 14 if the LLM output restates
+     * content from an undated note WITHOUT a temporal-uncertainty qualifier
+     * in the same sentence; null otherwise.
+     *
+     * Detection strategy:
+     *   - Pull every "interesting" word (length >= 5) out of the note body.
+     *     Short tokens are skipped to avoid false positives on stop-words.
+     *   - Split the LLM output into sentences and find any sentence that
+     *     contains at least 2 of those tokens — strong evidence the LLM is
+     *     restating note content.
+     *   - If that sentence also contains an explicit undated-qualifier
+     *     ("undated note", "no date", "date unknown", "previously documented",
+     *     "in a prior note", etc.), accept it. Otherwise flag.
+     *
+     * @param array{id: int, date: string|null, body: string, encounter_id: int|null} $note
+     */
+    private function detectUndatedNoteEcho(array $note, string $outputText): ?string
+    {
+        $body = trim($note['body']);
+        if ($body === '') {
+            return null;
+        }
+
+        // Tokenize note body — alphanumerics of length >= 5.
+        $matchCount = preg_match_all('/[A-Za-z]{5,}/', strtolower($body), $bodyTokens);
+        if ($matchCount === false || $matchCount === 0) {
+            return null;
+        }
+        /** @var list<string> $bodyTokensUnique */
+        $bodyTokensUnique = array_values(array_unique($bodyTokens[0]));
+        if (count($bodyTokensUnique) === 0) {
+            return null;
+        }
+
+        // Sentence split (cheap; "." / "!" / "?" / newline boundaries).
+        $sentences = preg_split('/(?<=[.!?])\s+|\n+/', $outputText) ?: [];
+        foreach ($sentences as $sentence) {
+            $lower = strtolower($sentence);
+            $hits = 0;
+            foreach ($bodyTokensUnique as $token) {
+                if (str_contains($lower, $token)) {
+                    $hits++;
+                    if ($hits >= 2) {
+                        break;
+                    }
+                }
+            }
+            if ($hits < 2) {
+                continue;
+            }
+            // Sentence echoes note content. Require an undated-qualifier in
+            // the same sentence — otherwise the claim is not temporally
+            // anchored and the verifier cannot back it.
+            $qualifierPattern = '/(undated\s+note|no\s+date|date\s+unknown|previously\s+documented|in\s+a\s+prior\s+note|prior\s+undated|noted\s+previously|historical\s+note)/i';
+            if (preg_match($qualifierPattern, $sentence) !== 1) {
+                return $sentence;
+            }
+        }
+        return null;
+    }
+
+    /**
      * True if the negation context contains an evidence record title — used by
      * Rule 13 to distinguish "no history of <X in chart>" from genuinely silent
      * negations. Requires a minimum 4-character title with a word-boundary
@@ -587,6 +696,390 @@ final class PostGenerationValidator
         }
 
         return false;
+    }
+
+    /**
+     * S12: validates a STRUCTURED briefing payload (the JSON-schema output).
+     *
+     * Rules applied here are shape-level — required keys, bounded arrays,
+     * tier enum, length caps. The 13 prose-rule checks remain in
+     * {@see validate()} and are still applied to the rendered text by callers
+     * (belt-and-suspenders: the schema constrains what the model emits, the
+     * prose validator catches anything that slips through during render).
+     *
+     * @return list<ValidationViolation>
+     */
+    public function validateStructured(mixed $payload, VerifiedBundle $bundle): array
+    {
+        $violations = [];
+
+        if (!is_array($payload)) {
+            $violations[] = new ValidationViolation(
+                kind: ViolationKind::OutOfScopeClinicalClaim,
+                description: 'Structured briefing payload is not an object.',
+                excerpt: is_string($payload) ? mb_substr($payload, 0, 80) : null,
+            );
+            return $violations;
+        }
+
+        foreach (['today', 'attention', 'key_context'] as $required) {
+            if (!array_key_exists($required, $payload)) {
+                $violations[] = new ValidationViolation(
+                    kind: ViolationKind::OutOfScopeClinicalClaim,
+                    description: 'Structured briefing missing required key: ' . $required,
+                    excerpt: $required,
+                );
+            }
+        }
+        if (count($violations) > 0) {
+            $this->logStructuredViolations($bundle, $violations);
+            return $violations;
+        }
+
+        $today      = $payload['today'] ?? null;
+        $attention  = $payload['attention'] ?? null;
+        $keyContext = $payload['key_context'] ?? null;
+
+        if (!is_array($today) || !array_is_list($today)) {
+            $violations[] = $this->shapeViolation('today must be a list', 'today');
+        } else {
+            if (count($today) > PromptRegistry::TODAY_MAX_ITEMS) {
+                $violations[] = $this->shapeViolation(
+                    'today exceeds max ' . PromptRegistry::TODAY_MAX_ITEMS . ' items',
+                    'today.count=' . count($today),
+                );
+            }
+            foreach ($today as $i => $item) {
+                $this->validateStructuredItem($item, 'today[' . $i . ']', $violations);
+            }
+        }
+
+        if (!is_array($attention) || !array_is_list($attention)) {
+            $violations[] = $this->shapeViolation('attention must be a list', 'attention');
+        } else {
+            if (count($attention) > PromptRegistry::ATTENTION_MAX_ITEMS) {
+                $violations[] = $this->shapeViolation(
+                    'attention exceeds max ' . PromptRegistry::ATTENTION_MAX_ITEMS . ' items',
+                    'attention.count=' . count($attention),
+                );
+            }
+            foreach ($attention as $i => $item) {
+                $this->validateStructuredItem($item, 'attention[' . $i . ']', $violations);
+            }
+        }
+
+        if (!is_array($keyContext)) {
+            $violations[] = $this->shapeViolation('key_context must be an object', 'key_context');
+        } else {
+            foreach (['active_problems', 'active_meds', 'allergies', 'last_vitals', 'last_encounter_date'] as $required) {
+                if (!array_key_exists($required, $keyContext)) {
+                    $violations[] = $this->shapeViolation(
+                        'key_context missing key: ' . $required,
+                        'key_context.' . $required,
+                    );
+                }
+            }
+        }
+
+        $this->logStructuredViolations($bundle, $violations);
+        return $violations;
+    }
+
+    /**
+     * @param list<ValidationViolation> $violations Mutated by reference.
+     * @param-out list<ValidationViolation> $violations
+     */
+    private function validateStructuredItem(mixed $item, string $path, array &$violations): void
+    {
+        if (!is_array($item)) {
+            $violations[] = $this->shapeViolation($path . ' is not an object', $path);
+            return;
+        }
+        foreach (['tier', 'text', 'source_flag_kind'] as $required) {
+            if (!array_key_exists($required, $item)) {
+                $violations[] = $this->shapeViolation(
+                    $path . '.' . $required . ' is missing',
+                    $path . '.' . $required,
+                );
+                return;
+            }
+        }
+        $tier = $item['tier'] ?? null;
+        if (!in_array($tier, ['critical', 'urgent', 'standard'], true)) {
+            $violations[] = $this->shapeViolation(
+                $path . '.tier is not in closed enum',
+                is_string($tier) ? mb_substr($tier, 0, 32) : 'non-string',
+            );
+        }
+        $text = $item['text'] ?? null;
+        if (!is_string($text)) {
+            $violations[] = $this->shapeViolation($path . '.text is not a string', $path . '.text');
+        } elseif (mb_strlen($text) > PromptRegistry::TEXT_MAX_LENGTH) {
+            $violations[] = $this->shapeViolation(
+                $path . '.text exceeds ' . PromptRegistry::TEXT_MAX_LENGTH . ' characters',
+                $path . '.text.length=' . mb_strlen($text),
+            );
+        }
+    }
+
+    private function shapeViolation(string $description, string $excerpt): ValidationViolation
+    {
+        return new ValidationViolation(
+            kind: ViolationKind::OutOfScopeClinicalClaim,
+            description: 'Structured-shape violation: ' . $description,
+            excerpt: $excerpt,
+        );
+    }
+
+    /**
+     * @param list<ValidationViolation> $violations
+     */
+    private function logStructuredViolations(VerifiedBundle $bundle, array $violations): void
+    {
+        if (count($violations) === 0) {
+            return;
+        }
+        $this->logger->warning('ClinicalCoPilot: structured briefing violations detected', [
+            'pid'             => $bundle->evidence->pid,
+            'violation_count' => count($violations),
+            'violation_kinds' => array_map(
+                static fn (ValidationViolation $v): string => $v->kind->value,
+                $violations,
+            ),
+        ]);
+    }
+
+    /**
+     * S12: deterministic structured fallback. Emits the SAME JSON shape that
+     * the LLM would produce on a successful generation, populated from the
+     * verifier flags and the assembled evidence. Renderer (BriefingTemplate)
+     * applies the same 3-section layout so the doctor sees identical
+     * structure regardless of LLM success/fail.
+     *
+     * Rules:
+     *   - Every CriticalVitalSign / PatientContextLost flag becomes a `today` item.
+     *   - Every other flag becomes an `attention` item, tier inherited from
+     *     {@see ClaimFlagKind::tier()}.
+     *   - key_context is populated from the evidence directly.
+     *
+     * @return array{
+     *   today: list<array{id: string, tier: string, text: string, source_flag_kind: string, source_record_id: int|null}>,
+     *   attention: list<array{id: string, tier: string, text: string, source_flag_kind: string, source_record_id: int|null}>,
+     *   key_context: array{
+     *     active_problems: list<string>,
+     *     active_meds: list<string>,
+     *     allergies: list<array{name: string, severity: string}>,
+     *     last_vitals: array{date: string|null, bp: string|null, trend_summary: string|null}|null,
+     *     last_encounter_date: string|null
+     *   }
+     * }
+     */
+    public function buildSafeFallbackStructured(VerifiedBundle $bundle): array
+    {
+        $today = [];
+        $attention = [];
+        $todayCount = 0;
+        $attentionCount = 0;
+
+        foreach ($bundle->flags as $idx => $flag) {
+            $tier = $flag->kind->tier();
+            $kindShort = $this->shortFlagKind($flag->kind);
+            $text = mb_substr($this->normalizeWhitespace($flag->reason), 0, PromptRegistry::TEXT_MAX_LENGTH);
+            if ($text === '') {
+                continue;
+            }
+            $item = [
+                'id'               => 'fb-' . $idx,
+                'tier'             => $tier,
+                'text'             => $text,
+                'source_flag_kind' => $kindShort,
+                'source_record_id' => $flag->recordId,
+            ];
+            if ($tier === 'critical') {
+                if ($todayCount < PromptRegistry::TODAY_MAX_ITEMS) {
+                    $today[] = $item;
+                    $todayCount++;
+                }
+            } else {
+                if ($attentionCount < PromptRegistry::ATTENTION_MAX_ITEMS) {
+                    $attention[] = $item;
+                    $attentionCount++;
+                }
+            }
+        }
+
+        $keyContext = [
+            'active_problems'     => $this->buildActiveProblems($bundle),
+            'active_meds'         => $this->buildActiveMeds($bundle),
+            'allergies'           => $this->buildAllergiesContext($bundle),
+            'last_vitals'         => $this->buildLastVitals($bundle),
+            'last_encounter_date' => $this->buildLastEncounterDate($bundle),
+        ];
+
+        return [
+            'today'       => $today,
+            'attention'   => $attention,
+            'key_context' => $keyContext,
+        ];
+    }
+
+    /**
+     * Maps ClaimFlagKind enum cases to the schema's source_flag_kind enum.
+     */
+    private function shortFlagKind(ClaimFlagKind $kind): string
+    {
+        return match ($kind) {
+            ClaimFlagKind::CriticalVitalSign      => 'CriticalVitalSign',
+            ClaimFlagKind::ElevatedVitalSign      => 'ElevatedVitalSign',
+            ClaimFlagKind::PastDueReminder        => 'PastDueReminder',
+            ClaimFlagKind::MissingReactionDetail  => 'MissingReactionDetail',
+            ClaimFlagKind::MissingTemporalData    => 'MissingTemporalData',
+            ClaimFlagKind::NoteSourcedClaim       => 'NoteSourcedClaim',
+            ClaimFlagKind::NoEncounterBaseline    => 'NoEncounterBaseline',
+            ClaimFlagKind::StaleEvidence          => 'StaleEvidence',
+            ClaimFlagKind::PatientContextLost     => 'PatientContextLost',
+            ClaimFlagKind::HighRiskMedication     => 'HighRiskMedication',
+            ClaimFlagKind::DrugAllergyConflict    => 'DrugAllergyConflict',
+            ClaimFlagKind::CriticalHyperkalemia   => 'CriticalHyperkalemia',
+            ClaimFlagKind::CriticalHypokalemia    => 'CriticalHypokalemia',
+            ClaimFlagKind::CriticalHyperglycemia  => 'CriticalHyperglycemia',
+            ClaimFlagKind::CriticalHypoglycemia   => 'CriticalHypoglycemia',
+            ClaimFlagKind::CriticalINR            => 'CriticalINR',
+            ClaimFlagKind::CriticalHyponatremia   => 'CriticalHyponatremia',
+            ClaimFlagKind::CriticalHypernatremia  => 'CriticalHypernatremia',
+            ClaimFlagKind::CriticalAnemia         => 'CriticalAnemia',
+            ClaimFlagKind::CriticalPolycythemia   => 'CriticalPolycythemia',
+        };
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function buildActiveProblems(VerifiedBundle $bundle): array
+    {
+        $out = [];
+        foreach ($bundle->evidence->problems as $problem) {
+            if (count($out) >= PromptRegistry::KEY_CONTEXT_MAX_ENTRIES) {
+                break;
+            }
+            $title = $this->cleanProblemTitle((string) ($problem['title'] ?? ''));
+            if ($title === '') {
+                continue;
+            }
+            $out[] = mb_substr($title, 0, PromptRegistry::TEXT_MAX_LENGTH);
+        }
+        return $out;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function buildActiveMeds(VerifiedBundle $bundle): array
+    {
+        $out = [];
+        foreach ($bundle->evidence->medications as $med) {
+            if (count($out) >= PromptRegistry::KEY_CONTEXT_MAX_ENTRIES) {
+                break;
+            }
+            $title = $this->normalizeText((string) ($med['title'] ?? ''));
+            if ($title === '') {
+                continue;
+            }
+            $dosage = isset($med['dosage']) && is_string($med['dosage'])
+                ? $this->normalizeText($med['dosage']) : '';
+            $line = $dosage !== '' ? $title . ' ' . $dosage : $title;
+            $out[] = mb_substr($line, 0, PromptRegistry::TEXT_MAX_LENGTH);
+        }
+        return $out;
+    }
+
+    /**
+     * @return list<array{name: string, severity: string}>
+     */
+    private function buildAllergiesContext(VerifiedBundle $bundle): array
+    {
+        $out = [];
+        foreach ($bundle->evidence->allergies as $allergy) {
+            if (count($out) >= PromptRegistry::KEY_CONTEXT_MAX_ENTRIES) {
+                break;
+            }
+            $name = $this->normalizeText((string) ($allergy['title'] ?? ''));
+            if ($name === '') {
+                continue;
+            }
+            $severity = $this->classifyAllergySeverity($allergy);
+            $out[] = [
+                'name'     => mb_substr($name, 0, PromptRegistry::TEXT_MAX_LENGTH),
+                'severity' => $severity,
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * @param array<string, mixed> $allergy
+     * @return 'severe'|'moderate'|'mild'|'unknown'
+     */
+    private function classifyAllergySeverity(array $allergy): string
+    {
+        $reaction = '';
+        if (isset($allergy['reaction_title']) && is_string($allergy['reaction_title'])) {
+            $reaction = $allergy['reaction_title'];
+        } elseif (isset($allergy['reaction']) && is_string($allergy['reaction'])) {
+            $reaction = $allergy['reaction'];
+        }
+        if ($reaction === '') {
+            return 'unknown';
+        }
+        $r = strtolower($reaction);
+        if (str_contains($r, 'anaphyla') || str_contains($r, 'severe')) {
+            return 'severe';
+        }
+        if (str_contains($r, 'moderate') || str_contains($r, 'swelling') || str_contains($r, 'angioedema')) {
+            return 'moderate';
+        }
+        return 'mild';
+    }
+
+    /**
+     * @return array{date: string|null, bp: string|null, trend_summary: string|null}|null
+     */
+    private function buildLastVitals(VerifiedBundle $bundle): ?array
+    {
+        $vitals = $bundle->evidence->vitals;
+        if ($vitals === null) {
+            return null;
+        }
+        $bps = isset($vitals['bps']) && is_numeric($vitals['bps']) ? (float) $vitals['bps'] : null;
+        $bpd = isset($vitals['bpd']) && is_numeric($vitals['bpd']) ? (float) $vitals['bpd'] : null;
+        $bp = null;
+        if ($bps !== null && $bpd !== null && $this->isPlausibleBloodPressure($bps, $bpd)) {
+            $bp = rtrim(rtrim((string) $bps, '0'), '.') . '/' . rtrim(rtrim((string) $bpd, '0'), '.');
+        }
+        $date = isset($vitals['date']) && is_string($vitals['date']) && $vitals['date'] !== ''
+            ? substr($vitals['date'], 0, 10)
+            : null;
+        return [
+            'date'          => $date,
+            'bp'            => $bp,
+            'trend_summary' => null,
+        ];
+    }
+
+    private function buildLastEncounterDate(VerifiedBundle $bundle): ?string
+    {
+        if (count($bundle->evidence->encounters) === 0) {
+            return null;
+        }
+        $first = $bundle->evidence->encounters[0];
+        $date = isset($first['date']) && is_string($first['date']) ? substr($first['date'], 0, 10) : null;
+        return $date;
+    }
+
+    private function normalizeWhitespace(string $value): string
+    {
+        $collapsed = preg_replace('/\s+/', ' ', trim($value));
+        return is_string($collapsed) ? $collapsed : trim($value);
     }
 
     /**

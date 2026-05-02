@@ -638,7 +638,7 @@ $ignoreErrors[] = [
 ];
 $ignoreErrors[] = [
     'message' => '#^catch \\(Throwable\\) would suppress Error, which is forbidden\\.$#',
-    'count' => 9,
+    'count' => 10,
     'path' => __DIR__ . '/../../src/ClinicalCoPilot/Recording/VoiceScribeService.php',
 ];
 $ignoreErrors[] = [

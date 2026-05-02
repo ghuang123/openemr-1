@@ -94,13 +94,36 @@ final class VerificationLayer
     /**
      * Runs all verification rules against the evidence bundle and returns
      * an annotated VerifiedBundle that the LLM synthesis layer can consume.
+     *
+     * @param int|null $expectedPid Optional pid the caller expects this bundle
+     *     to belong to. When provided, a mismatch fires PatientContextLost and
+     *     the status is hardened to CannotAnswer before any LLM sees the
+     *     bundle. Default null preserves backward compatibility for callers
+     *     that do not yet wire the expected pid.
      */
-    public function verify(EvidenceBundle $evidence): VerifiedBundle
+    public function verify(EvidenceBundle $evidence, ?int $expectedPid = null): VerifiedBundle
     {
         $this->logger->info('ClinicalCoPilot: running verification rules', ['pid' => $evidence->pid]);
 
         /** @var list<ClaimFlag> $flags */
         $flags = [];
+
+        // --- 0. Context integrity: pid match ---
+        // R6 finding: a switched chart context (session expected pid=7 but
+        // bundle assembled for pid=42) must be caught BEFORE the LLM ever
+        // sees mismatched data. This is the highest-severity gate; the
+        // computeStatus() layer already converts any PatientContextLost flag
+        // into VerificationStatus::CannotAnswer.
+        if ($expectedPid !== null && $expectedPid !== $evidence->pid) {
+            $flags[] = new ClaimFlag(
+                kind: ClaimFlagKind::PatientContextLost,
+                domain: ClaimFlagDomain::Session,
+                recordId: null,
+                reason: 'Patient context lost: bundle assembled for pid='
+                    . $evidence->pid . ' but the request was scoped to pid='
+                    . $expectedPid . '. Briefing cannot be produced.',
+            );
+        }
 
         // --- 1. Field completeness rules: medications ---
         foreach ($evidence->medications as $med) {
@@ -329,6 +352,16 @@ final class VerificationLayer
             }
         }
 
+        // --- 11. Lab criticality rules ---
+        // R6 finding: chart-grounded labs that hit life-threatening thresholds
+        // must surface as critical-tier flags so the briefing cannot quietly
+        // present them as routine. Each rule is a single threshold against the
+        // labs slice; the verifier owns parsing + clamping so the LLM never
+        // gets a chance to normalize the value.
+        foreach ($evidence->labs as $lab) {
+            $this->applyLabCriticalityRules($lab, $flags);
+        }
+
         // --- Determine overall verification status ---
         $status = $this->computeStatus($evidence, $flags);
 
@@ -344,6 +377,132 @@ final class VerificationLayer
             flags: $flags,
             promptVersion: self::PROMPT_VERSION,
         );
+    }
+
+    /**
+     * Applies all lab-criticality threshold rules to a single lab row and
+     * appends any fired flags to `$flags`. Each lab name is matched via a
+     * lowercased substring check so the rule tolerates label variants
+     * ("Potassium, Serum", "K+", "POTASSIUM").
+     *
+     * @param array{name: string, value: string, units: string, range: string|null, abnormal: string|null, date: string|null} $lab
+     * @param list<ClaimFlag> $flags Mutated by reference.
+     * @param-out list<ClaimFlag> $flags
+     */
+    private function applyLabCriticalityRules(array $lab, array &$flags): void
+    {
+        $name = strtolower(trim($lab['name']));
+        if ($name === '') {
+            return;
+        }
+
+        // Numeric parse: lab values are strings on the wire; only the leading
+        // numeric portion is interpreted (e.g. "5.2" out of "5.2 (high)").
+        $rawValue = trim($lab['value']);
+        if ($rawValue === '' || !is_numeric($rawValue)) {
+            // Try to extract the leading numeric token if the value carries
+            // trailing qualifiers ("5.2 H", "<3.0").
+            if (preg_match('/-?\d+(?:\.\d+)?/', $rawValue, $m) !== 1) {
+                return;
+            }
+            $rawValue = $m[0];
+        }
+        $value = (float) $rawValue;
+        $units = trim($lab['units']);
+        $date  = $lab['date'];
+        $dateLabel = $date !== null && $date !== '' ? $date : 'date unknown';
+
+        $emit = function (
+            ClaimFlagKind $kind,
+            string $abnormal,
+        ) use ($lab, $value, $units, $dateLabel, &$flags): void {
+            $unitsSuffix = $units !== '' ? ' ' . $units : '';
+            $flags[] = new ClaimFlag(
+                kind: $kind,
+                domain: ClaimFlagDomain::Lab,
+                recordId: null,
+                reason: 'Critical lab: ' . $lab['name'] . ' = ' . $value . $unitsSuffix
+                    . ' on ' . $dateLabel . '. Same-day attention required.',
+                suggestedPatientQuestion: 'Has anyone discussed ' . $abnormal
+                    . ' with you recently?',
+            );
+        };
+
+        // Potassium — rule applies when units are mmol/L or mEq/L (interchangeable
+        // for K+) or units are absent (legacy import). Reject other unit strings
+        // to avoid mistaking a different analyte's "potassium foo" cell.
+        if (str_contains($name, 'potassium') || preg_match('/\bk\+?\b/', $name) === 1) {
+            if ($this->isCompatibleUnits($units, ['mmol/l', 'meq/l', ''])) {
+                if ($value >= 6.0) {
+                    $emit(ClaimFlagKind::CriticalHyperkalemia, 'high potassium (hyperkalemia)');
+                } elseif ($value < 3.0) {
+                    $emit(ClaimFlagKind::CriticalHypokalemia, 'low potassium (hypokalemia)');
+                }
+            }
+            return;
+        }
+
+        // Glucose — accept mg/dL or absent units. Skip mmol/L (different scale).
+        if (str_contains($name, 'glucose')) {
+            if ($this->isCompatibleUnits($units, ['mg/dl', ''])) {
+                if ($value > 400.0) {
+                    $emit(ClaimFlagKind::CriticalHyperglycemia, 'high blood sugar (hyperglycemia)');
+                } elseif ($value < 50.0) {
+                    $emit(ClaimFlagKind::CriticalHypoglycemia, 'low blood sugar (hypoglycemia)');
+                }
+            }
+            return;
+        }
+
+        // INR is unitless (or "ratio").
+        if (str_contains($name, 'inr')) {
+            if ($value > 5.0) {
+                $emit(ClaimFlagKind::CriticalINR, 'a high INR');
+            }
+            return;
+        }
+
+        // Sodium — accept mEq/L or mmol/L (interchangeable).
+        if (str_contains($name, 'sodium') || preg_match('/\bna\+?\b/', $name) === 1) {
+            if ($this->isCompatibleUnits($units, ['mmol/l', 'meq/l', ''])) {
+                if ($value < 130.0) {
+                    $emit(ClaimFlagKind::CriticalHyponatremia, 'low sodium (hyponatremia)');
+                } elseif ($value > 150.0) {
+                    $emit(ClaimFlagKind::CriticalHypernatremia, 'high sodium (hypernatremia)');
+                }
+            }
+            return;
+        }
+
+        // Hemoglobin — accept g/dL or absent units.
+        if (str_contains($name, 'hemoglobin') || str_contains($name, 'haemoglobin') || preg_match('/\bhgb\b|\bhb\b/', $name) === 1) {
+            if ($this->isCompatibleUnits($units, ['g/dl', ''])) {
+                if ($value < 8.0) {
+                    $emit(ClaimFlagKind::CriticalAnemia, 'low hemoglobin (anemia)');
+                } elseif ($value > 20.0) {
+                    $emit(ClaimFlagKind::CriticalPolycythemia, 'high hemoglobin (polycythemia)');
+                }
+            }
+            return;
+        }
+    }
+
+    /**
+     * True if `$units` (case- and whitespace-normalized) matches any of the
+     * acceptable unit strings. Empty string in the allow-list permits
+     * unit-less rows (legacy imports).
+     *
+     * @param list<string> $allowed
+     */
+    private function isCompatibleUnits(string $units, array $allowed): bool
+    {
+        $normalized = strtolower(preg_replace('/\s+/', '', $units) ?? '');
+        foreach ($allowed as $a) {
+            if ($normalized === $a) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

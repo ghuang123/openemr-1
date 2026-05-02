@@ -140,4 +140,52 @@ final class VoiceScribeServiceTest extends TestCase
             VoiceScribeService::VALID_REVIEW_STATUSES,
         );
     }
+
+    public function testEvidenceQuoteSubstringEnforcement(): void
+    {
+        // R6 finding: an insight's evidence_quote MUST be a literal substring
+        // of the persisted final-transcript text. quoteIsSubstringOfTranscript
+        // is the pure helper that drives the reject path in reviewInsight().
+        $transcript = "Doctor: How have you been feeling?\nPatient: I have been having chest pain since Tuesday.";
+
+        // Happy path: literal substring → accepted.
+        self::assertTrue(VoiceScribeService::quoteIsSubstringOfTranscript(
+            'chest pain since Tuesday',
+            $transcript,
+        ));
+
+        // Whitespace-tolerant: collapse runs of internal whitespace before
+        // matching so a model-emitted single-space quote matches a transcript
+        // line that broke at a newline.
+        self::assertTrue(VoiceScribeService::quoteIsSubstringOfTranscript(
+            'How have you been feeling?  Patient: I have been having',
+            $transcript,
+        ));
+
+        // Sad path: invented quote → rejected.
+        self::assertFalse(VoiceScribeService::quoteIsSubstringOfTranscript(
+            'I have been taking warfarin for years',
+            $transcript,
+        ));
+
+        // Empty quote is a no-op (the rule only applies when the insight
+        // actually carries a quote — forward compat with pre-quote insights).
+        self::assertTrue(VoiceScribeService::quoteIsSubstringOfTranscript(
+            '',
+            $transcript,
+        ));
+
+        // Empty transcript with non-empty quote → rejected.
+        self::assertFalse(VoiceScribeService::quoteIsSubstringOfTranscript(
+            'something the patient supposedly said',
+            '',
+        ));
+
+        // Result error code constant is the single source of truth for the
+        // ERR_EVIDENCE_QUOTE_NOT_IN_TRANSCRIPT marker the AJAX handler echoes.
+        self::assertSame(
+            'ERR_EVIDENCE_QUOTE_NOT_IN_TRANSCRIPT',
+            VoiceScribeReviewResult::ERR_EVIDENCE_QUOTE_NOT_IN_TRANSCRIPT,
+        );
+    }
 }

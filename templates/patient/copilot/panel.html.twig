@@ -2593,8 +2593,16 @@
             CP.$fallbackBadge.prop('hidden', true);
         }
 
-        /* Briefing text */
-        CP._renderBriefingUi(CP._normalizeBriefingText(data.briefing || ''));
+        /* Briefing text — prefer structured payload (S12) when present;
+         * fall back to free-prose section-deriver otherwise. The structured
+         * path is byte-identical across runs for the same input, so the
+         * doctor sees the same 3-card layout regardless of LLM success/fail.
+         */
+        if (data.structured && typeof data.structured === 'object') {
+            CP._renderStructuredBriefing(data.structured);
+        } else {
+            CP._renderBriefingUi(CP._normalizeBriefingText(data.briefing || ''));
+        }
         CP._renderActionLists(data);
         CP._renderFreshness(data.generated_at_utc || '');
         CP._renderConfidence(data.confidence_signal || null, CP.$confidenceBadge, status, !!data.used_fallback);
@@ -3586,6 +3594,109 @@
                 });
             }
         });
+    };
+
+    /*
+     * S12: structured-briefing renderer. Consumes the JSON payload directly
+     * from BriefingResponse.structured and produces three deterministic cards
+     * (TODAY / ATTENTION / KEY CONTEXT). Tier-color borders reuse the S1 CSS
+     * (cp-tier-{critical|urgent|standard}). Empty sections still render with
+     * a "no items" line so the layout is identical across LLM-success and
+     * deterministic-fallback paths — that's the structural-determinism
+     * guarantee.
+     */
+    CP._renderStructuredBriefing = function (structured) {
+        CP.$briefingText.empty();
+
+        var today      = Array.isArray(structured.today) ? structured.today : [];
+        var attention  = Array.isArray(structured.attention) ? structured.attention : [];
+        var keyContext = (structured.key_context && typeof structured.key_context === 'object')
+            ? structured.key_context
+            : {};
+
+        CP._renderStructuredCard('TODAY', today, 'No same-day attention items flagged from chart data.');
+        CP._renderStructuredCard('ATTENTION', attention, 'No visit-day attention items flagged from chart data.');
+        CP._renderStructuredKeyContextCard(keyContext);
+    };
+
+    CP._renderStructuredCard = function (title, items, emptyMessage) {
+        var $card = $('<section class="cp-briefing-card">').appendTo(CP.$briefingText);
+        $('<h4 class="cp-briefing-card-header">').text(title).appendTo($card);
+        var $body = $('<div class="cp-briefing-card-body">').appendTo($card);
+
+        if (!items || items.length === 0) {
+            $('<p>').text(emptyMessage).appendTo($body);
+            return;
+        }
+        var $list = $('<ul class="cp-action-list">').appendTo($body);
+        items.forEach(function (item) {
+            if (!item || typeof item !== 'object') { return; }
+            var tier = (typeof item.tier === 'string') ? item.tier : 'standard';
+            if (tier !== 'critical' && tier !== 'urgent' && tier !== 'standard') {
+                tier = 'standard';
+            }
+            var text = (typeof item.text === 'string') ? item.text : '';
+            $('<li>').addClass('cp-tier-' + tier).text(text).appendTo($list);
+        });
+    };
+
+    CP._renderStructuredKeyContextCard = function (keyContext) {
+        var $card = $('<section class="cp-briefing-card">').appendTo(CP.$briefingText);
+        $('<h4 class="cp-briefing-card-header">').text('KEY CONTEXT').appendTo($card);
+        var $body = $('<div class="cp-briefing-card-body">').appendTo($card);
+
+        var anything = false;
+        var $list = $('<ul>').appendTo($body);
+
+        function addLine(label, value) {
+            if (!value) { return; }
+            anything = true;
+            var $li = $('<li>');
+            $('<strong>').text(label + ': ').appendTo($li);
+            $li.append(document.createTextNode(value));
+            $list.append($li);
+        }
+
+        var problems = Array.isArray(keyContext.active_problems) ? keyContext.active_problems : [];
+        if (problems.length > 0) {
+            addLine('Active problems', problems.join('; '));
+        }
+        var meds = Array.isArray(keyContext.active_meds) ? keyContext.active_meds : [];
+        if (meds.length > 0) {
+            addLine('Active medications', meds.join('; '));
+        }
+        var allergies = Array.isArray(keyContext.allergies) ? keyContext.allergies : [];
+        if (allergies.length > 0) {
+            var rendered = [];
+            allergies.forEach(function (a) {
+                if (a && typeof a.name === 'string' && a.name.length > 0) {
+                    var sev = (typeof a.severity === 'string') ? a.severity : 'unknown';
+                    rendered.push(a.name + ' (' + sev + ')');
+                }
+            });
+            if (rendered.length > 0) {
+                addLine('Allergies', rendered.join('; '));
+            }
+        }
+        if (keyContext.last_vitals && typeof keyContext.last_vitals === 'object') {
+            var v = keyContext.last_vitals;
+            var parts = [];
+            if (typeof v.bp === 'string' && v.bp.length > 0) { parts.push('BP ' + v.bp); }
+            if (typeof v.date === 'string' && v.date.length > 0) { parts.push('on ' + v.date); }
+            var line = parts.join(' ');
+            if (typeof v.trend_summary === 'string' && v.trend_summary.length > 0) {
+                line = (line.length > 0 ? line + ' — ' : '') + v.trend_summary;
+            }
+            if (line.length > 0) { addLine('Last vitals', line); }
+        }
+        if (typeof keyContext.last_encounter_date === 'string' && keyContext.last_encounter_date.length > 0) {
+            addLine('Last encounter', keyContext.last_encounter_date);
+        }
+
+        if (!anything) {
+            $list.remove();
+            $('<p>').text('No additional context recorded.').appendTo($body);
+        }
     };
 
     CP._deriveBriefingSections = function (text) {

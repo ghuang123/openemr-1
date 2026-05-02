@@ -570,6 +570,24 @@ try {
                 $ok          = $result->success;
                 $editDistance = $result->editDistance;
 
+                // R6 evidence-quote guard: the service returns a structured
+                // error code when the insight's quote is not a substring of
+                // the persisted transcript. Surface that to the caller so
+                // the panel can show a "rejected — quote does not match
+                // transcript" message and the doctor can edit before retry.
+                if (
+                    !$ok
+                    && $result->errorCode
+                        === \OpenEMR\ClinicalCoPilot\Recording\VoiceScribeReviewResult::ERR_EVIDENCE_QUOTE_NOT_IN_TRANSCRIPT
+                ) {
+                    echo json_encode([
+                        'ok'         => false,
+                        'error_code' => 'ERR_EVIDENCE_QUOTE_NOT_IN_TRANSCRIPT',
+                        'error'      => 'Insight evidence_quote is not a substring of the persisted transcript.',
+                    ]);
+                    break;
+                }
+
                 // Edit-delta telemetry — Langfuse scores. PHI-clean: only the
                 // distance and outcome leave; raw text stays in MySQL.
                 try {

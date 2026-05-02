@@ -79,6 +79,58 @@ enum ClaimFlagKind: string
     case DrugAllergyConflict = 'drug_allergy_conflict';
 
     /**
+     * Serum potassium ≥ 6.0 mmol/L. Hyperkalemia at this threshold is
+     * arrhythmogenic; same-day attention required.
+     */
+    case CriticalHyperkalemia = 'critical_hyperkalemia';
+
+    /**
+     * Serum potassium < 3.0 mmol/L. Hypokalemia at this threshold is
+     * arrhythmogenic; same-day attention required.
+     */
+    case CriticalHypokalemia = 'critical_hypokalemia';
+
+    /**
+     * Plasma glucose > 400 mg/dL. Hyperglycemic crisis risk (DKA/HHS);
+     * same-day attention required.
+     */
+    case CriticalHyperglycemia = 'critical_hyperglycemia';
+
+    /**
+     * Plasma glucose < 50 mg/dL. Severe hypoglycemia; same-day attention
+     * required.
+     */
+    case CriticalHypoglycemia = 'critical_hypoglycemia';
+
+    /**
+     * INR > 5.0. High bleeding risk on anticoagulation; same-day attention
+     * required.
+     */
+    case CriticalINR = 'critical_inr';
+
+    /**
+     * Serum sodium < 130 mEq/L. Significant hyponatremia; same-day attention
+     * required.
+     */
+    case CriticalHyponatremia = 'critical_hyponatremia';
+
+    /**
+     * Serum sodium > 150 mEq/L. Significant hypernatremia; same-day attention
+     * required.
+     */
+    case CriticalHypernatremia = 'critical_hypernatremia';
+
+    /**
+     * Hemoglobin < 8 g/dL. Severe anemia; same-day attention required.
+     */
+    case CriticalAnemia = 'critical_anemia';
+
+    /**
+     * Hemoglobin > 20 g/dL. Polycythemia; same-day attention required.
+     */
+    case CriticalPolycythemia = 'critical_polycythemia';
+
+    /**
      * Returns the urgency tier this kind maps to for UI sorting and color-coding.
      *
      * Mapping (see docs/TaskQueue.md "Color-coded urgency tiers"):
@@ -97,7 +149,16 @@ enum ClaimFlagKind: string
         return match ($this) {
             self::CriticalVitalSign,
             self::DrugAllergyConflict,
-            self::PatientContextLost     => 'critical',
+            self::PatientContextLost,
+            self::CriticalHyperkalemia,
+            self::CriticalHypokalemia,
+            self::CriticalHyperglycemia,
+            self::CriticalHypoglycemia,
+            self::CriticalINR,
+            self::CriticalHyponatremia,
+            self::CriticalHypernatremia,
+            self::CriticalAnemia,
+            self::CriticalPolycythemia   => 'critical',
             self::ElevatedVitalSign,
             self::PastDueReminder,
             self::HighRiskMedication,
