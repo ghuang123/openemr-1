@@ -406,7 +406,7 @@ final class CoPilotService
                         // classifies it as a GENERATION and infers cost correctly.
                         // Must be inside the callback — the span is closed when trace() returns.
                         $langfuseModel = str_replace('.', '-', $resp->modelId);
-                        $this->observability->setCurrentSpanAttributes([
+                        $attrs = [
                             self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $langfuseModel,
                             self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $langfuseModel,
                             self::semConvAttr('GEN_AI_USAGE_INPUT_TOKENS', 'gen_ai.usage.input_tokens') => $resp->inputTokens,
@@ -414,7 +414,11 @@ final class CoPilotService
                             self::semConvAttr('GEN_AI_USAGE_PROMPT_TOKENS', 'gen_ai.usage.prompt_tokens') => $resp->inputTokens,
                             self::semConvAttr('GEN_AI_USAGE_COMPLETION_TOKENS', 'gen_ai.usage.completion_tokens') => $resp->outputTokens,
                             self::semConvAttr('GEN_AI_USAGE_TOTAL_TOKENS', 'gen_ai.usage.total_tokens') => $resp->inputTokens + $resp->outputTokens,
-                        ]);
+                        ];
+                        if ($resp->costUsd !== null) {
+                            $attrs['openemr.copilot.estimated_cost_usd'] = $resp->costUsd;
+                        }
+                        $this->observability->setCurrentSpanAttributes($attrs);
                         return $resp;
                     },
                     [
@@ -760,7 +764,7 @@ final class CoPilotService
                     function () use ($messages): LlmResponse {
                         $resp = $this->llmClient->complete($messages);
                         $langfuseModel = str_replace('.', '-', $resp->modelId);
-                        $this->observability->setCurrentSpanAttributes([
+                        $clarifyAttrs = [
                             self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $langfuseModel,
                             self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $langfuseModel,
                             self::semConvAttr('GEN_AI_USAGE_INPUT_TOKENS', 'gen_ai.usage.input_tokens') => $resp->inputTokens,
@@ -768,7 +772,11 @@ final class CoPilotService
                             self::semConvAttr('GEN_AI_USAGE_PROMPT_TOKENS', 'gen_ai.usage.prompt_tokens') => $resp->inputTokens,
                             self::semConvAttr('GEN_AI_USAGE_COMPLETION_TOKENS', 'gen_ai.usage.completion_tokens') => $resp->outputTokens,
                             self::semConvAttr('GEN_AI_USAGE_TOTAL_TOKENS', 'gen_ai.usage.total_tokens') => $resp->inputTokens + $resp->outputTokens,
-                        ]);
+                        ];
+                        if ($resp->costUsd !== null) {
+                            $clarifyAttrs['openemr.copilot.estimated_cost_usd'] = $resp->costUsd;
+                        }
+                        $this->observability->setCurrentSpanAttributes($clarifyAttrs);
                         return $resp;
                     },
                     [

@@ -233,6 +233,10 @@ final class OpenRouterClient
         $inputTokens  = $this->extractInt($decoded, ['usage', 'prompt_tokens']);
         $outputTokens = $this->extractInt($decoded, ['usage', 'completion_tokens']);
         $modelId      = is_string($decoded['model'] ?? null) ? (string) $decoded['model'] : $model;
+        // OpenRouter returns the actual per-call cost in usage.cost (USD float).
+        // Read it directly so LangFuse gets accurate cost without per-model pricing tables.
+        $costRaw = $decoded['usage']['cost'] ?? null;
+        $costUsd = is_numeric($costRaw) ? (float) $costRaw : null;
 
         $this->logger->info('ClinicalCoPilot: LLM call completed', [
             'model'         => $modelId,
@@ -240,6 +244,7 @@ final class OpenRouterClient
             'output_tokens' => $outputTokens,
             'latency_ms'    => round($latencyMs, 1),
             'http_code'     => $httpCode,
+            'cost_usd'      => $costUsd,
         ]);
 
         return new LlmResponse(
@@ -248,6 +253,7 @@ final class OpenRouterClient
             outputTokens: $outputTokens,
             modelId: $modelId,
             latencyMs: $latencyMs,
+            costUsd: $costUsd,
         );
     }
 

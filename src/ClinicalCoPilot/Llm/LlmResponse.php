@@ -20,11 +20,13 @@ namespace OpenEMR\ClinicalCoPilot\Llm;
 final readonly class LlmResponse
 {
     /**
-     * @param string $text        Raw text output from the model.
-     * @param int    $inputTokens Approximate input token count (for observability metadata).
-     * @param int    $outputTokens Approximate output token count.
-     * @param string $modelId     Model identifier used (e.g. "claude-3-5-haiku-latest").
-     * @param float  $latencyMs   End-to-end generation latency in milliseconds.
+     * @param string     $text        Raw text output from the model.
+     * @param int        $inputTokens Approximate input token count (for observability metadata).
+     * @param int        $outputTokens Approximate output token count.
+     * @param string     $modelId     Model identifier used (e.g. "claude-3-5-haiku-latest").
+     * @param float      $latencyMs   End-to-end generation latency in milliseconds.
+     * @param float|null $costUsd     Actual cost in USD if reported by the provider (OpenRouter
+     *                                returns this directly in usage.cost); null if unknown.
      */
     public function __construct(
         public string $text,
@@ -32,5 +34,6 @@ final readonly class LlmResponse
         public int $outputTokens,
         public string $modelId,
         public float $latencyMs,
+        public ?float $costUsd = null,
     ) {}
 }

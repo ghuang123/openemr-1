@@ -25,7 +25,6 @@ use OpenTelemetry\Contrib\Otlp\SpanExporter;
 use OpenTelemetry\SDK\Common\Attribute\Attributes;
 use OpenTelemetry\SDK\Resource\ResourceInfo;
 use OpenTelemetry\SDK\Resource\ResourceInfoFactory;
-use OpenTelemetry\SDK\Trace\SpanProcessor\BatchSpanProcessor;
 use OpenTelemetry\SDK\Trace\SpanProcessor\SimpleSpanProcessor;
 use OpenTelemetry\SDK\Trace\TracerProvider;
 use OpenTelemetry\SemConv\ResourceAttributes;
@@ -36,10 +35,6 @@ final class LangfuseObservabilityFactory
     private const DEFAULT_LANGFUSE_HOST = 'https://cloud.langfuse.com';
     private const DEFAULT_SERVICE_NAME = 'openemr-clinical-copilot';
     private const DEFAULT_TIMEOUT_SECONDS = 5.0;
-    private const DEFAULT_BATCH_SCHEDULE_DELAY_MS = 500;
-    private const DEFAULT_BATCH_MAX_QUEUE_SIZE = 2048;
-    private const DEFAULT_BATCH_MAX_EXPORT_BATCH_SIZE = 512;
-    private const DEFAULT_BATCH_EXPORT_TIMEOUT_MS = 30000;
 
     private ?TracerProvider $tracerProvider = null;
     private string $resolvedExporterClass = '';
@@ -91,9 +86,12 @@ final class LangfuseObservabilityFactory
                 'x-langfuse-ingestion-version'  => '4',
             ];
 
+            // Use JSON transport: the protobuf path triggers GPBDecodeException on
+            // some installations due to php-protobuf library version mismatches;
+            // JSON is equally supported by LangFuse and avoids the binary codec entirely.
             $transport = (new OtlpHttpTransportFactory())->create(
                 $endpoint,
-                ContentTypes::PROTOBUF,
+                ContentTypes::JSON,
                 $headers,
                 'none',
                 self::resolveTimeoutSeconds(),
@@ -246,24 +244,12 @@ final class LangfuseObservabilityFactory
         }
     }
 
-    private static function buildSpanProcessor(SpanExporter $exporter, LoggerInterface $logger): object
+    private static function buildSpanProcessor(SpanExporter $exporter, LoggerInterface $logger): SimpleSpanProcessor
     {
-        try {
-            if (class_exists(BatchSpanProcessor::class)) {
-                return new BatchSpanProcessor(
-                    $exporter,
-                    self::readPositiveIntEnv('COPILOT_OTEL_BATCH_SCHEDULE_DELAY_MS', self::DEFAULT_BATCH_SCHEDULE_DELAY_MS),
-                    self::readPositiveIntEnv('COPILOT_OTEL_BATCH_MAX_QUEUE_SIZE', self::DEFAULT_BATCH_MAX_QUEUE_SIZE),
-                    self::readPositiveIntEnv('COPILOT_OTEL_BATCH_MAX_EXPORT_BATCH_SIZE', self::DEFAULT_BATCH_MAX_EXPORT_BATCH_SIZE),
-                    self::readPositiveIntEnv('COPILOT_OTEL_BATCH_EXPORT_TIMEOUT_MS', self::DEFAULT_BATCH_EXPORT_TIMEOUT_MS),
-                );
-            }
-        } catch (\Throwable $exception) {
-            $logger->warning('ClinicalCoPilot: failed to initialize BatchSpanProcessor, falling back to SimpleSpanProcessor', [
-                'error' => $exception->getMessage(),
-            ]);
-        }
-
+        // PHP-FPM tears down each worker at request end, making BatchSpanProcessor
+        // counterproductive — the batch window never fires before shutdown. Use
+        // SimpleSpanProcessor which exports synchronously at span-end; the
+        // register_shutdown_function flush below is a belt-and-suspenders guard.
         return new SimpleSpanProcessor($exporter);
     }
 
