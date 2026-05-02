@@ -23,4 +23,5 @@ enum ClaimFlagDomain: string
     case Note = 'note';
     case Session = 'session';
     case Vitals = 'vitals';
+    case Reminder = 'reminder';
 }

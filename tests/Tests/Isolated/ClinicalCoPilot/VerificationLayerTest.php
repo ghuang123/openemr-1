@@ -350,6 +350,64 @@ final class VerificationLayerTest extends TestCase
     }
 
     // -----------------------------------------------------------------
+    // Rule 8: Past-due reminders → patient questions (tobacco-only in v1)
+    // -----------------------------------------------------------------
+
+    public function testPastDueTobaccoReminderFiresSmokingQuestion(): void
+    {
+        // Lekisha Bosco (2026-05-02): "[PAST_DUE] Assessment: Tobacco" was in the
+        // reminders block but no smoking question in the patient questions list.
+        $bundle = $this->makeBundleWithReminders([
+            ['category' => 'Assessment', 'item' => 'Tobacco', 'due_status' => 'past_due'],
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $reminderFlags = $result->flagsOfKind(ClaimFlagKind::PastDueReminder);
+        $this->assertCount(1, $reminderFlags, 'Past-due tobacco reminder must fire PastDueReminder flag');
+        $this->assertSame(ClaimFlagDomain::Reminder, $reminderFlags[0]->domain);
+        $this->assertNotNull($reminderFlags[0]->suggestedPatientQuestion);
+        $this->assertStringContainsString('smoke', $reminderFlags[0]->suggestedPatientQuestion ?? '');
+    }
+
+    public function testPastDueTobaccoReminderHandlesBracketedDueStatus(): void
+    {
+        // The legacy reminders display formats due_status as "[PAST_DUE]" in some
+        // call paths. Rule must accept both bare and bracketed forms.
+        $bundle = $this->makeBundleWithReminders([
+            ['category' => 'Assessment', 'item' => 'Tobacco', 'due_status' => '[past_due]'],
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $reminderFlags = $result->flagsOfKind(ClaimFlagKind::PastDueReminder);
+        $this->assertCount(1, $reminderFlags);
+    }
+
+    public function testNonTobaccoReminderDoesNotFireFlag(): void
+    {
+        // Pap smear is past-due but not currently mapped to a question template.
+        $bundle = $this->makeBundleWithReminders([
+            ['category' => 'Examination', 'item' => 'Pap Smear', 'due_status' => 'past_due'],
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::PastDueReminder));
+    }
+
+    public function testFutureDueTobaccoReminderDoesNotFireFlag(): void
+    {
+        $bundle = $this->makeBundleWithReminders([
+            ['category' => 'Assessment', 'item' => 'Tobacco', 'due_status' => 'due'],
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::PastDueReminder));
+    }
+
+    // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
 
@@ -379,6 +437,25 @@ final class VerificationLayerTest extends TestCase
             reminders: [],
             labs: [],
             assembledAt: $assembledAt ?? new \DateTimeImmutable('2026-01-01T00:00:00Z'),
+        );
+    }
+
+    /**
+     * @param list<array{category: string, item: string, due_status: string}> $reminders
+     */
+    private function makeBundleWithReminders(array $reminders): EvidenceBundle
+    {
+        return new EvidenceBundle(
+            pid: 1,
+            medications: [],
+            allergies: [],
+            encounters: [],
+            notes: [],
+            problems: [],
+            vitals: null,
+            reminders: $reminders,
+            labs: [],
+            assembledAt: new \DateTimeImmutable('2026-01-01T00:00:00Z'),
         );
     }
 

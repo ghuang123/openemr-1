@@ -52,4 +52,11 @@ enum ClaimFlagKind: string
      * not be silently presented as routine.
      */
     case ElevatedVitalSign = 'elevated_vital_sign';
+
+    /**
+     * A clinical reminder is past due. Currently scoped to high-leverage items
+     * that map cleanly to a patient question (e.g. tobacco assessment).
+     * Generalizes over time as more reminder types acquire question templates.
+     */
+    case PastDueReminder = 'past_due_reminder';
 }

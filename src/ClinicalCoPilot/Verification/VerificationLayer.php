@@ -178,6 +178,36 @@ final class VerificationLayer
             }
         }
 
+        // --- 8. Past-due reminder rules: turn high-leverage reminders into questions ---
+        // The reminders engine produces past-due alerts but the briefing previously
+        // displayed them as raw text without surfacing them as actionable patient
+        // questions. Lekisha Bosco (2026-05-02) showed "Assessment: Tobacco" in the
+        // reminders list with no smoking-status question in the patient questions
+        // block. This rule converts high-leverage past-due reminders into a
+        // verifier flag with a clinical question template.
+        foreach ($evidence->reminders as $reminder) {
+            $dueStatus = strtolower((string) ($reminder['due_status'] ?? ''));
+            $item      = (string) ($reminder['item'] ?? '');
+
+            if ($dueStatus !== 'past_due' && $dueStatus !== '[past_due]') {
+                continue;
+            }
+
+            // Tobacco / smoking → smoking-status question.
+            if (stripos($item, 'tobacco') !== false || stripos($item, 'smoking') !== false) {
+                $flags[] = new ClaimFlag(
+                    kind: ClaimFlagKind::PastDueReminder,
+                    domain: ClaimFlagDomain::Reminder,
+                    recordId: null,
+                    reason: 'Tobacco/smoking assessment past due — smoking status must be verified at this visit.',
+                    suggestedPatientQuestion: 'Do you currently smoke or use tobacco? When did you last use tobacco?',
+                );
+            }
+            // Add other high-leverage reminder → question mappings here as needed
+            // (e.g. alcohol, depression screening). Default behavior: no flag,
+            // reminder stays in the evidence display only.
+        }
+
         // --- Determine overall verification status ---
         $status = $this->computeStatus($evidence, $flags);
 
