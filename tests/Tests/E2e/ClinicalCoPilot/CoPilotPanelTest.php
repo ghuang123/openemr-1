@@ -349,6 +349,20 @@ class CoPilotPanelTest extends PantherTestCase
                 ) === true
             );
 
+            // Wait for session to settle (generate button enabled = ready state)
+            // before injecting the test state — otherwise the in-flight session
+            // AJAX response overrides our injection back to 'ready'.
+            try {
+                $this->client->wait(self::SESSION_TIMEOUT_MS / 1000)->until(
+                    fn($d) => $d->executeScript(
+                        'var b=document.getElementById("cp-generate-btn"); return b && !b.disabled;'
+                    ) === true
+                );
+            } catch (TimeoutException) {
+                // Session may have failed — proceed anyway; error state tests
+                // are checking UI mechanics, not session success.
+            }
+
             // Inject error state via JS state machine
             $this->client->executeScript(
                 'if(typeof CP !== "undefined") {'
@@ -357,16 +371,11 @@ class CoPilotPanelTest extends PantherTestCase
                 . '}'
             );
 
-            // Error state must become visible
-            $this->client->wait(3)->until(
-                fn($d) => !$d->executeScript(
-                    'return document.getElementById("cp-state-error").hidden;'
-                )
-            );
-
+            // _transitionTo is synchronous — check immediately (no polling needed)
             $errorHidden = $this->client->executeScript(
                 'return document.getElementById("cp-state-error").hidden;'
             );
+
             $this->assertFalse((bool) $errorHidden, '#cp-state-error should be visible after error transition');
 
             $errorText = $this->client->executeScript(
@@ -412,17 +421,24 @@ class CoPilotPanelTest extends PantherTestCase
                 ) === true
             );
 
+            // Wait for session to settle before injecting test state (same
+            // reason as testCoPilotErrorStateExists — avoid race with AJAX).
+            try {
+                $this->client->wait(self::SESSION_TIMEOUT_MS / 1000)->until(
+                    fn($d) => $d->executeScript(
+                        'var b=document.getElementById("cp-generate-btn"); return b && !b.disabled;'
+                    ) === true
+                );
+            } catch (TimeoutException) {
+                // Session may have failed — proceed anyway.
+            }
+
             // Inject expired state via JS state machine
             $this->client->executeScript(
                 'if(typeof CP !== "undefined") { CP._transitionTo("expired"); }'
             );
 
-            $this->client->wait(3)->until(
-                fn($d) => !$d->executeScript(
-                    'return document.getElementById("cp-state-expired").hidden;'
-                )
-            );
-
+            // _transitionTo is synchronous — check immediately
             $expiredHidden = $this->client->executeScript(
                 'return document.getElementById("cp-state-expired").hidden;'
             );
