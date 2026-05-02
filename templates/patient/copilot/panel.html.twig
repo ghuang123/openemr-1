@@ -562,6 +562,74 @@
 .cp-action-card--clinician .cp-action-list li::before { background: var(--cp-amber); }
 .cp-action-list li.cp-action-item--collapsed { display: none; }
 
+/* ── Urgency tier overrides (color-coded skim cues) ──────────────────── */
+/*
+ * Three tiers map to ClaimFlagKind::tier() in the verifier. Color carries
+ * the primary signal; the icon prefix is required for color-blind
+ * discrimination (≈8% of male users). Left-border accent makes the tier
+ * readable from peripheral vision during a 5-second triage skim.
+ *
+ *   critical (red,   ⚠) — same-day attention required
+ *   urgent   (amber, △) — visit-day attention but not life-threatening
+ *   standard (teal,  ◯) — routine information-gathering gap
+ *
+ * Tiers override the per-card color set above; an item is always classified
+ * by its own urgency, not the card it lives in.
+ */
+.cp-action-list li.cp-tier-critical {
+    border-left: 3px solid var(--cp-rose);
+    background: var(--cp-rose-light);
+    padding-left: 28px;
+}
+.cp-action-list li.cp-tier-critical::before {
+    content: "\26A0"; /* ⚠ warning sign */
+    background: transparent;
+    border-radius: 0;
+    width: auto;
+    height: auto;
+    left: 8px;
+    top: 6px;
+    color: var(--cp-rose);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+}
+.cp-action-list li.cp-tier-urgent {
+    border-left: 3px solid var(--cp-amber);
+    background: var(--cp-amber-light);
+    padding-left: 28px;
+}
+.cp-action-list li.cp-tier-urgent::before {
+    content: "\25B3"; /* △ white up-pointing triangle */
+    background: transparent;
+    border-radius: 0;
+    width: auto;
+    height: auto;
+    left: 8px;
+    top: 5px;
+    color: var(--cp-amber);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+}
+.cp-action-list li.cp-tier-standard {
+    border-left: 3px solid var(--cp-teal);
+    padding-left: 28px;
+}
+.cp-action-list li.cp-tier-standard::before {
+    content: "\25EF"; /* ◯ large circle */
+    background: transparent;
+    border-radius: 0;
+    width: auto;
+    height: auto;
+    left: 8px;
+    top: 4px;
+    color: var(--cp-teal);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+}
+
 .cp-action-show-more {
     display: inline-flex;
     align-items: center;
@@ -2056,6 +2124,55 @@
         );
     };
 
+    /*
+     * Tier classifier — mirrors ClaimFlagKind::tier() in PHP.
+     *
+     * The BriefingResponse DTO currently flattens questions to a list<string>
+     * (no per-item tier metadata on the wire). Until the DTO grows a
+     * structured field, the panel infers tier from signal phrases that the
+     * verifier rules already embed in the question template. The phrase
+     * checks are anchored to fixed strings produced by VerificationLayer.php
+     * so they do not drift on user input.
+     *
+     * Spec mapping (docs/TaskQueue.md "Color-coded urgency tiers"):
+     *   critical → CriticalVitalSign, PatientContextLost
+     *   urgent   → ElevatedVitalSign, PastDueReminder, MissingReactionDetail
+     *   standard → everything else
+     *
+     * Returns one of: 'critical' | 'urgent' | 'standard'.
+     */
+    CP._classifyTier = function (text) {
+        var s = String(text || '');
+
+        // CriticalVitalSign: "BP reading 142/117 is severely elevated (hypertensive urgency)..."
+        if (/severely elevated|hypertensive urgency/i.test(s)) {
+            return 'critical';
+        }
+        // PatientContextLost: emitted as a session-level flag if context is lost;
+        // no patient question is currently produced for this kind, but guard anyway.
+        if (/patient context (was )?lost|context mismatch/i.test(s)) {
+            return 'critical';
+        }
+        // ElevatedVitalSign: "BP reading 145/95 is elevated. Recheck and review hypertension..."
+        if (/\belevated\b.*recheck|recheck.*\belevated\b/i.test(s)) {
+            return 'urgent';
+        }
+        // PastDueReminder (tobacco): "Do you currently smoke or use tobacco?"
+        if (/\b(smoke|tobacco)\b/i.test(s)) {
+            return 'urgent';
+        }
+        // MissingReactionDetail: "What happens when you are exposed to ..."
+        if (/what happens when you are exposed to/i.test(s)) {
+            return 'urgent';
+        }
+        // Everything else (MissingTemporalData "Are you currently taking ...",
+        // StaleEvidence "Latest vitals are N days old ...", NoteSourcedClaim,
+        // NoEncounterBaseline) → standard.
+        return 'standard';
+    };
+
+    CP._TIER_RANK = { 'critical': 0, 'urgent': 1, 'standard': 2 };
+
     CP._renderActionList = function ($card, $list, $moreBtn, items) {
         var normalizedItems;
         $list.empty();
@@ -2069,15 +2186,37 @@
 
         $card.prop('hidden', false);
 
-        normalizedItems.forEach(function (text, index) {
-            var $item = $('<li>').text(String(text));
-            if (index >= CP._INITIAL_ACTION_VISIBLE) {
+        // Annotate each item with its tier, then stable-sort critical-first so
+        // the doctor's eye lands on the highest-severity row during a skim.
+        // Original index is the tiebreaker; insertion order is preserved within
+        // a tier (matches VerifiedBundle::suggestedPatientQuestionsByTier()).
+        var tierRank = CP._TIER_RANK;
+        var classified = normalizedItems.map(function (text, index) {
+            return {
+                text: String(text),
+                tier: CP._classifyTier(text),
+                originalIndex: index
+            };
+        });
+        classified.sort(function (a, b) {
+            var rankDiff = tierRank[a.tier] - tierRank[b.tier];
+            return rankDiff !== 0 ? rankDiff : a.originalIndex - b.originalIndex;
+        });
+
+        classified.forEach(function (entry, displayIndex) {
+            // <li class="cp-tier-{tier}">{text}</li>
+            // Icon is supplied via ::before pseudo-element in CSS so screen
+            // readers do not double-announce the glyph alongside the text.
+            var $item = $('<li>')
+                .addClass('cp-tier-' + entry.tier)
+                .text(entry.text);
+            if (displayIndex >= CP._INITIAL_ACTION_VISIBLE) {
                 $item.addClass('cp-action-item--collapsed');
             }
             $list.append($item);
         });
 
-        var hiddenCount = normalizedItems.length - CP._INITIAL_ACTION_VISIBLE;
+        var hiddenCount = classified.length - CP._INITIAL_ACTION_VISIBLE;
         if (hiddenCount > 0) {
             $moreBtn
                 .text('Show ' + hiddenCount + ' more')
