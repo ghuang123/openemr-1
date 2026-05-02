@@ -81,14 +81,14 @@ class CsrfUtils
     //    Using 'default' for everything else (for now)
     //  Backward compatible: accepts collectCsrfToken('api') or collectCsrfToken($session, 'api')
     //  Also handles collectCsrfToken(null, null) from TwigExtension
-    public static function collectCsrfToken(SessionInterface|string|null $sessionOrSubject = null, ?string $subject = null): string
+    public static function collectCsrfToken(SessionInterface|string|null $session = null, ?string $subject = null): string
     {
         $subject ??= 'default';
-        if (is_string($sessionOrSubject)) {
-            $subject = $sessionOrSubject;
+        if (is_string($session)) {
+            $subject = $session;
             $resolved = self::resolveSession(null);
         } else {
-            $resolved = self::resolveSession($sessionOrSubject);
+            $resolved = self::resolveSession($session);
         }
         $privateKey = $resolved->get('csrf_private_key', null);
         if ($privateKey === null || $privateKey === '') {
