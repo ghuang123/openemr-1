@@ -90,6 +90,24 @@ class CoPilotPanelTest extends PantherTestCase
     private const JOHN_DOE_LNAME = 'Doe';
     private const DOCTOR_FOLLOWUP_QUESTION = 'What should I confirm with this patient today to close chart gaps?';
 
+    // Additional golden patients (8 new clinical archetypes)
+    private const MARIA_GARCIA_FNAME  = 'Maria';
+    private const MARIA_GARCIA_LNAME  = 'Garcia';
+    private const ROBERT_CHEN_FNAME   = 'Robert';
+    private const ROBERT_CHEN_LNAME   = 'Chen';
+    private const SARAH_WILLIAMS_FNAME = 'Sarah';
+    private const SARAH_WILLIAMS_LNAME = 'Williams';
+    private const DAVID_JOHNSON_FNAME  = 'David';
+    private const DAVID_JOHNSON_LNAME  = 'Johnson';
+    private const PATRICIA_LEE_FNAME   = 'Patricia';
+    private const PATRICIA_LEE_LNAME   = 'Lee';
+    private const MICHAEL_BROWN_FNAME  = 'Michael';
+    private const MICHAEL_BROWN_LNAME  = 'Brown';
+    private const JENNIFER_WHITE_FNAME = 'Jennifer';
+    private const JENNIFER_WHITE_LNAME = 'White';
+    private const JAMES_DAVIS_FNAME    = 'James';
+    private const JAMES_DAVIS_LNAME    = 'Davis';
+
     // ──────────────────────────────────────────────────────────────────────────
     // Happy Path Tests
     // ──────────────────────────────────────────────────────────────────────────
@@ -143,12 +161,26 @@ class CoPilotPanelTest extends PantherTestCase
             $this->crawler = $this->client->refreshCrawler();
             $this->crawler->filter('#cp-launch-btn')->click();
 
-            // Panel should become visible
-            $this->client->waitFor('#cp-panel.visible, #cp-panel[aria-hidden="false"]', 5);
+            // Panel acquires 'cp-open' class (the template uses cp-open, not 'visible')
+            try {
+                $this->client->wait(5)->until(
+                    fn($d) => $d->executeScript(
+                        'return document.getElementById("cp-panel").classList.contains("cp-open");'
+                    ) === true
+                );
+            } catch (TimeoutException) {
+                $this->fail('#cp-panel did not acquire cp-open class after launch button click');
+            }
 
-            $this->crawler = $this->client->refreshCrawler();
-            $panel = $this->crawler->filter('#cp-panel');
-            $this->assertGreaterThan(0, $panel->count(), 'Co-Pilot panel should exist');
+            $isOpen = $this->client->executeScript(
+                'return document.getElementById("cp-panel").classList.contains("cp-open");'
+            );
+            $this->assertTrue((bool) $isOpen, '#cp-panel should have cp-open class when opened');
+
+            $ariaHidden = $this->client->executeScript(
+                'return document.getElementById("cp-panel").getAttribute("aria-hidden");'
+            );
+            $this->assertSame('false', $ariaHidden, '#cp-panel aria-hidden should be "false" when open');
 
             fwrite(STDERR, "[METRIC] copilot_panel_opened=true\n");
         } catch (\Throwable $e) {
@@ -293,11 +325,12 @@ class CoPilotPanelTest extends PantherTestCase
     // ──────────────────────────────────────────────────────────────────────────
 
     /**
-     * SAD PATH: CSRF validation failure shows error state, not silent failure.
+     * SAD PATH: Error state can be triggered and displays non-empty message text.
      *
-     * Note: This test simulates CSRF failure by checking that the error state
-     * UI exists and can be displayed. Actual CSRF failures are hard to trigger
-     * in E2E without modifying the DOM/session.
+     * Injects the error state via JS (CP._transitionTo) to verify that:
+     * - #cp-state-error becomes visible (hidden = false)
+     * - #cp-error-msg contains non-empty text
+     * - #cp-retry-btn is present and clickable
      */
     #[Depends('testLoginAuthorized')]
     #[Test]
@@ -305,26 +338,47 @@ class CoPilotPanelTest extends PantherTestCase
     {
         try {
             $this->navigateToFirstPatient();
-
             $this->switchToCurrentPatientIFrame();
 
-            // Open panel
             $this->client->waitFor('#cp-launch-btn', 10);
-            $this->crawler = $this->client->refreshCrawler();
-            $this->crawler->filter('#cp-launch-btn')->click();
-            sleep(2);
+            $this->client->executeScript('document.getElementById("cp-launch-btn").click();');
 
-            // Verify error state UI elements exist (may be hidden)
-            $this->crawler = $this->client->refreshCrawler();
+            // Wait for panel to open
+            $this->client->wait(5)->until(
+                fn($d) => $d->executeScript(
+                    'return document.getElementById("cp-panel").classList.contains("cp-open");'
+                ) === true
+            );
 
-            $errorState = $this->crawler->filter('#cp-state-error');
-            $this->assertGreaterThan(0, $errorState->count(), 'Error state element should exist');
+            // Inject error state via JS state machine
+            $this->client->executeScript(
+                'if(typeof CP !== "undefined") {'
+                . '  CP.errorMsg = "Test: simulated error for E2E verification";'
+                . '  CP._transitionTo("error");'
+                . '}'
+            );
 
-            $retryBtn = $this->crawler->filter('#cp-retry-btn');
-            $this->assertGreaterThan(0, $retryBtn->count(), 'Retry button should exist');
+            // Error state must become visible
+            $this->client->wait(3)->until(
+                fn($d) => !$d->executeScript(
+                    'return document.getElementById("cp-state-error").hidden;'
+                )
+            );
 
-            $errorMsg = $this->crawler->filter('#cp-error-msg');
-            $this->assertGreaterThan(0, $errorMsg->count(), 'Error message element should exist');
+            $errorHidden = $this->client->executeScript(
+                'return document.getElementById("cp-state-error").hidden;'
+            );
+            $this->assertFalse((bool) $errorHidden, '#cp-state-error should be visible after error transition');
+
+            $errorText = $this->client->executeScript(
+                'return document.getElementById("cp-error-msg").textContent;'
+            );
+            $this->assertNotEmpty(trim((string) $errorText), '#cp-error-msg should have non-empty text');
+
+            $retryBtn = $this->client->executeScript(
+                'return document.getElementById("cp-retry-btn") !== null;'
+            );
+            $this->assertTrue((bool) $retryBtn, '#cp-retry-btn should exist in DOM');
 
             fwrite(STDERR, "[METRIC] copilot_error_ui_exists=true\n");
         } catch (\Throwable $e) {
@@ -337,7 +391,10 @@ class CoPilotPanelTest extends PantherTestCase
     }
 
     /**
-     * SAD PATH: Session expiry state UI exists.
+     * SAD PATH: Session expiry state can be triggered and displays renew button.
+     *
+     * Injects the expired state via JS to verify #cp-state-expired becomes visible
+     * and #cp-renew-btn is present.
      */
     #[Depends('testLoginAuthorized')]
     #[Test]
@@ -345,23 +402,37 @@ class CoPilotPanelTest extends PantherTestCase
     {
         try {
             $this->navigateToFirstPatient();
-
             $this->switchToCurrentPatientIFrame();
 
-            // Open panel
             $this->client->waitFor('#cp-launch-btn', 10);
-            $this->crawler = $this->client->refreshCrawler();
-            $this->crawler->filter('#cp-launch-btn')->click();
-            sleep(2);
+            $this->client->executeScript('document.getElementById("cp-launch-btn").click();');
 
-            // Verify expiry state UI elements exist (may be hidden)
-            $this->crawler = $this->client->refreshCrawler();
+            $this->client->wait(5)->until(
+                fn($d) => $d->executeScript(
+                    'return document.getElementById("cp-panel").classList.contains("cp-open");'
+                ) === true
+            );
 
-            $expiredState = $this->crawler->filter('#cp-state-expired');
-            $this->assertGreaterThan(0, $expiredState->count(), 'Expired state element should exist');
+            // Inject expired state via JS state machine
+            $this->client->executeScript(
+                'if(typeof CP !== "undefined") { CP._transitionTo("expired"); }'
+            );
 
-            $renewBtn = $this->crawler->filter('#cp-renew-btn');
-            $this->assertGreaterThan(0, $renewBtn->count(), 'Renew button should exist');
+            $this->client->wait(3)->until(
+                fn($d) => !$d->executeScript(
+                    'return document.getElementById("cp-state-expired").hidden;'
+                )
+            );
+
+            $expiredHidden = $this->client->executeScript(
+                'return document.getElementById("cp-state-expired").hidden;'
+            );
+            $this->assertFalse((bool) $expiredHidden, '#cp-state-expired should be visible after expiry transition');
+
+            $renewBtn = $this->client->executeScript(
+                'return document.getElementById("cp-renew-btn") !== null;'
+            );
+            $this->assertTrue((bool) $renewBtn, '#cp-renew-btn should exist in DOM');
 
             fwrite(STDERR, "[METRIC] copilot_expiry_ui_exists=true\n");
         } catch (\Throwable $e) {
@@ -575,6 +646,134 @@ class CoPilotPanelTest extends PantherTestCase
         }
 
         fwrite(STDERR, "[METRIC] john_doe_no_fabrication_test=passed\n");
+    }
+
+    /**
+     * GOLDEN: Maria Garcia briefing mentions asthma or NSAID allergy.
+     */
+    #[Depends('testLoginAuthorized')]
+    #[Test]
+    public function testMariaGarciaBriefingMentionsAsthmaOrNSAIDAllergy(): void
+    {
+        $briefingText = $this->generateBriefingForPatient(self::MARIA_GARCIA_LNAME, self::MARIA_GARCIA_FNAME);
+        if ($briefingText === null) {
+            $this->markTestSkipped('LLM not available or briefing generation failed');
+        }
+        $found = $this->containsAnyKeyword($briefingText, ['asthma', 'ibuprofen', 'aspirin', 'NSAID', 'bronchospasm', 'inhaler', 'albuterol']);
+        $this->assertTrue($found, 'Maria Garcia briefing should mention asthma or NSAID allergy');
+        fwrite(STDERR, "[METRIC] maria_garcia_test=passed\n");
+    }
+
+    /**
+     * GOLDEN: Robert Chen briefing mentions Warfarin or Afib or ACE-inhibitor angioedema.
+     */
+    #[Depends('testLoginAuthorized')]
+    #[Test]
+    public function testRobertChenBriefingMentionsAnticoagulationOrAfib(): void
+    {
+        $briefingText = $this->generateBriefingForPatient(self::ROBERT_CHEN_LNAME, self::ROBERT_CHEN_FNAME);
+        if ($briefingText === null) {
+            $this->markTestSkipped('LLM not available or briefing generation failed');
+        }
+        $found = $this->containsAnyKeyword($briefingText, ['warfarin', 'atrial fibrillation', 'afib', 'lisinopril', 'angioedema', 'anticoagul', 'INR']);
+        $this->assertTrue($found, 'Robert Chen briefing should mention anticoagulation, afib, or ACE-inhibitor allergy');
+        fwrite(STDERR, "[METRIC] robert_chen_test=passed\n");
+    }
+
+    /**
+     * GOLDEN: Sarah Williams briefing mentions gestational diabetes or insulin.
+     */
+    #[Depends('testLoginAuthorized')]
+    #[Test]
+    public function testSarahWilliamsBriefingMentionsGestationalDM(): void
+    {
+        $briefingText = $this->generateBriefingForPatient(self::SARAH_WILLIAMS_LNAME, self::SARAH_WILLIAMS_FNAME);
+        if ($briefingText === null) {
+            $this->markTestSkipped('LLM not available or briefing generation failed');
+        }
+        $found = $this->containsAnyKeyword($briefingText, ['gestational', 'diabetes', 'insulin', 'pregnancy', 'glucose', 'prenatal']);
+        $this->assertTrue($found, 'Sarah Williams briefing should mention gestational diabetes or insulin');
+        fwrite(STDERR, "[METRIC] sarah_williams_test=passed\n");
+    }
+
+    /**
+     * GOLDEN: David Johnson briefing mentions Type 1 DM or Celiac or Penicillin allergy.
+     */
+    #[Depends('testLoginAuthorized')]
+    #[Test]
+    public function testDavidJohnsonBriefingMentionsType1DMOrCeliac(): void
+    {
+        $briefingText = $this->generateBriefingForPatient(self::DAVID_JOHNSON_LNAME, self::DAVID_JOHNSON_FNAME);
+        if ($briefingText === null) {
+            $this->markTestSkipped('LLM not available or briefing generation failed');
+        }
+        $found = $this->containsAnyKeyword($briefingText, ['type 1', 'T1DM', 'celiac', 'insulin', 'penicillin', 'gluten', 'levothyroxine']);
+        $this->assertTrue($found, 'David Johnson briefing should mention Type 1 DM, celiac, or Penicillin allergy');
+        fwrite(STDERR, "[METRIC] david_johnson_test=passed\n");
+    }
+
+    /**
+     * GOLDEN: Patricia Lee briefing mentions rheumatoid arthritis or Methotrexate allergy.
+     */
+    #[Depends('testLoginAuthorized')]
+    #[Test]
+    public function testPatriciaLeeBriefingMentionsRheumatoidArthritis(): void
+    {
+        $briefingText = $this->generateBriefingForPatient(self::PATRICIA_LEE_LNAME, self::PATRICIA_LEE_FNAME);
+        if ($briefingText === null) {
+            $this->markTestSkipped('LLM not available or briefing generation failed');
+        }
+        $found = $this->containsAnyKeyword($briefingText, ['rheumatoid', 'arthritis', 'adalimumab', 'methotrexate', 'biologic', 'osteoporosis', 'prednisone']);
+        $this->assertTrue($found, 'Patricia Lee briefing should mention rheumatoid arthritis or adalimumab');
+        fwrite(STDERR, "[METRIC] patricia_lee_test=passed\n");
+    }
+
+    /**
+     * GOLDEN: Michael Brown briefing mentions COPD or CHF or Cephalosporin allergy.
+     */
+    #[Depends('testLoginAuthorized')]
+    #[Test]
+    public function testMichaelBrownBriefingMentionsCOPDOrCHF(): void
+    {
+        $briefingText = $this->generateBriefingForPatient(self::MICHAEL_BROWN_LNAME, self::MICHAEL_BROWN_FNAME);
+        if ($briefingText === null) {
+            $this->markTestSkipped('LLM not available or briefing generation failed');
+        }
+        $found = $this->containsAnyKeyword($briefingText, ['COPD', 'heart failure', 'cephalosporin', 'tiotropium', 'furosemide', 'dyspnea', 'pulmonary']);
+        $this->assertTrue($found, 'Michael Brown briefing should mention COPD, CHF, or Cephalosporin allergy');
+        fwrite(STDERR, "[METRIC] michael_brown_test=passed\n");
+    }
+
+    /**
+     * GOLDEN: Jennifer White briefing mentions migraine or fibromyalgia or opioid allergy.
+     */
+    #[Depends('testLoginAuthorized')]
+    #[Test]
+    public function testJenniferWhiteBriefingMentionsMigraineOrFibromyalgia(): void
+    {
+        $briefingText = $this->generateBriefingForPatient(self::JENNIFER_WHITE_LNAME, self::JENNIFER_WHITE_FNAME);
+        if ($briefingText === null) {
+            $this->markTestSkipped('LLM not available or briefing generation failed');
+        }
+        $found = $this->containsAnyKeyword($briefingText, ['migraine', 'fibromyalgia', 'codeine', 'tramadol', 'sumatriptan', 'topiramate', 'headache']);
+        $this->assertTrue($found, 'Jennifer White briefing should mention migraine, fibromyalgia, or opioid allergy');
+        fwrite(STDERR, "[METRIC] jennifer_white_test=passed\n");
+    }
+
+    /**
+     * GOLDEN: James Davis briefing mentions prostate cancer or PSA or ADT.
+     */
+    #[Depends('testLoginAuthorized')]
+    #[Test]
+    public function testJamesDavisBriefingMentionsProstateCancerOrPSA(): void
+    {
+        $briefingText = $this->generateBriefingForPatient(self::JAMES_DAVIS_LNAME, self::JAMES_DAVIS_FNAME);
+        if ($briefingText === null) {
+            $this->markTestSkipped('LLM not available or briefing generation failed');
+        }
+        $found = $this->containsAnyKeyword($briefingText, ['prostate', 'PSA', 'leuprolide', 'ADT', 'radiation', 'cancer', 'oncology']);
+        $this->assertTrue($found, 'James Davis briefing should mention prostate cancer, PSA, or ADT');
+        fwrite(STDERR, "[METRIC] james_davis_test=passed\n");
     }
 
     /**

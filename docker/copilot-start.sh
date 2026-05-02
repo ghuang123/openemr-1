@@ -733,10 +733,196 @@ ensure_extended_demo_data() {
             'Rejected because payer confirmed the original identifier is correct.'
         );
 
+        // ========== MARIA GARCIA - Asthma + GERD + HTN, NSAID allergy ==========
+        \$maria = \$addPatient('Maria', 'Garcia', '1979-06-14', 'Female', 'MARIA-001', '101 Oak Blvd', 'Houston', 'TX', '77001');
+        \$addAllergy(\$maria, 'Ibuprofen', 'Urticaria', 'moderate');
+        \$addAllergy(\$maria, 'Aspirin', 'Bronchospasm', 'severe');
+        \$addMedicalProblem(\$maria, 'Asthma', 'ICD10:J45.40', '2005-03-01');
+        \$addMedicalProblem(\$maria, 'Gastroesophageal reflux disease', 'ICD10:K21.0', '2018-07-20');
+        \$addMedicalProblem(\$maria, 'Essential hypertension', 'ICD10:I10', '2021-02-10');
+        \$addMedication(\$maria, 'Albuterol inhaler', '90mcg', 'PRN');
+        \$addMedication(\$maria, 'Omeprazole', '20mg', 'Daily');
+        \$addMedication(\$maria, 'Metoprolol succinate', '25mg', 'Daily');
+        \$addInsurance(\$maria, 'primary', 'United HealthCare', 'Select HMO', 'UHC-33445566', 'GRP-003');
+        \$mariaEnc1 = \$addEncounter(\$maria, '2025-11-05', 'Asthma Follow-up');
+        \$addVitals(\$maria, \$mariaEnc1, '2025-11-05', '135', '85', 80, 155, 63, 27.4);
+        \$addSoap(\$maria, \$mariaEnc1, '2025-11-05',
+            'Patient reports 3-4 rescue inhaler uses per week, particularly in the morning. Heartburn well controlled on omeprazole. Blood pressure trending high on last two home readings.',
+            'BP 135/85, HR 80, Weight 155 lbs. Mild expiratory wheeze on auscultation. Lungs otherwise clear. No accessory muscle use. Abdomen soft, no epigastric tenderness.',
+            'Persistent moderate asthma, partially controlled. GERD stable on current therapy. Stage 1 hypertension, borderline.',
+            'Step up asthma therapy: add inhaled corticosteroid (Fluticasone 110mcg BID). Continue omeprazole. Increase metoprolol to 50mg if next BP reading elevated. Return in 6 weeks.'
+        );
+        \$addLabOrder(\$maria, \$mariaEnc1, '2025-11-05', 'laboratory_test', [
+            ['code' => '2093-3', 'text' => 'Total Cholesterol', 'value' => '215', 'units' => 'mg/dL', 'range' => '<200', 'abnormal' => 'high'],
+            ['code' => '2085-9', 'text' => 'HDL Cholesterol', 'value' => '52', 'units' => 'mg/dL', 'range' => '>40', 'abnormal' => ''],
+        ]);
+
+        // ========== ROBERT CHEN - Post-MI + Afib + CKD, ACE-inhibitor allergy ==========
+        \$robert = \$addPatient('Robert', 'Chen', '1952-11-28', 'Male', 'ROBERT-001', '222 Elm Street', 'San Francisco', 'CA', '94102');
+        \$addAllergy(\$robert, 'Lisinopril', 'Angioedema', 'severe');
+        \$addMedicalProblem(\$robert, 'Old myocardial infarction', 'ICD10:I25.2', '2020-08-15');
+        \$addMedicalProblem(\$robert, 'Atrial fibrillation, persistent', 'ICD10:I48.11', '2022-01-20');
+        \$addMedicalProblem(\$robert, 'CKD Stage 2', 'ICD10:N18.2', '2023-05-10');
+        \$addMedication(\$robert, 'Warfarin', '5mg', 'Daily');
+        \$addMedication(\$robert, 'Diltiazem', '120mg', 'Daily');
+        \$addMedication(\$robert, 'Rosuvastatin', '20mg', 'Daily');
+        \$addInsurance(\$robert, 'primary', 'Medicare', 'Part A/B', 'MED-1122334', '');
+        \$robertEnc1 = \$addEncounter(\$robert, '2026-01-08', 'Cardiology Follow-up');
+        \$addVitals(\$robert, \$robertEnc1, '2026-01-08', '128', '80', 72, 168, 67, 26.3);
+        \$addSoap(\$robert, \$robertEnc1, '2026-01-08',
+            'Patient presents for post-MI and atrial fibrillation follow-up. Reports mild fatigue on exertion. INR checked last week was 2.1. No bleeding episodes. No chest pain at rest.',
+            'BP 128/80, HR 72 irregularly irregular. Mild S3 gallop. No JVD. Lungs clear. No peripheral edema. Creatinine stable at 1.3.',
+            'Afib rate-controlled. INR therapeutic. Post-MI on secondary prevention. CKD Stage 2 stable. ACE inhibitor contraindicated given prior angioedema.',
+            'Continue warfarin targeting INR 2-3. Continue diltiazem for rate control. Avoid ACE inhibitors. Echo in 6 months. INR recheck in 2 weeks.'
+        );
+        \$addLabOrder(\$robert, \$robertEnc1, '2026-01-08', 'laboratory_test', [
+            ['code' => '5902-2', 'text' => 'PT/INR', 'value' => '2.1', 'units' => 'ratio', 'range' => '2.0-3.0', 'abnormal' => ''],
+            ['code' => '2160-0', 'text' => 'Creatinine', 'value' => '1.3', 'units' => 'mg/dL', 'range' => '0.7-1.2', 'abnormal' => 'high'],
+        ]);
+
+        // ========== SARAH WILLIAMS - Gestational DM + Pregnancy ==========
+        \$sarah = \$addPatient('Sarah', 'Williams', '1990-09-03', 'Female', 'SARAH-001', '333 Cherry Lane', 'Denver', 'CO', '80201');
+        \$addAllergy(\$sarah, 'Trimethoprim-sulfamethoxazole', 'Rash', 'mild');
+        \$addMedicalProblem(\$sarah, 'Gestational diabetes mellitus', 'ICD10:O24.419', '2026-01-15');
+        \$addMedicalProblem(\$sarah, 'Pregnancy, third trimester', 'ICD10:Z34.32', '2025-07-01');
+        \$addMedication(\$sarah, 'Insulin glargine', '20 units', 'Nightly');
+        \$addMedication(\$sarah, 'Prenatal vitamins', '1 tablet', 'Daily');
+        \$addInsurance(\$sarah, 'primary', 'Cigna', 'PPO Standard', 'CIG-77889900', 'GRP-004');
+        \$sarahEnc1 = \$addEncounter(\$sarah, '2026-02-20', 'Obstetrics Visit - 34 Weeks');
+        \$addVitals(\$sarah, \$sarahEnc1, '2026-02-20', '122', '78', 82, 178, 65, 29.7);
+        \$addSoap(\$sarah, \$sarahEnc1, '2026-02-20',
+            'Sarah presents at 34 weeks gestation with gestational diabetes. Fasting glucose running 95-105, post-meal 130-145 on current insulin dose. Fetal movement normal. No contractions.',
+            'BP 122/78, HR 82. Fundal height 34 cm. Fetal heart tones 148 bpm. Mild pedal edema. No proteinuria on dipstick.',
+            'Gestational diabetes mellitus, glucose partially controlled on insulin. Third trimester pregnancy. Mild physiologic edema.',
+            'Increase insulin glargine to 24 units nightly. Continue fasting and post-meal glucose log. NST twice weekly starting at 36 weeks. Delivery planning discussion at next visit.'
+        );
+        \$addLabOrder(\$sarah, \$sarahEnc1, '2026-02-20', 'laboratory_test', [
+            ['code' => '2345-7', 'text' => 'Fasting Glucose', 'value' => '103', 'units' => 'mg/dL', 'range' => '70-95', 'abnormal' => 'high'],
+        ]);
+
+        // ========== DAVID JOHNSON - Type 1 DM + Celiac disease ==========
+        \$david = \$addPatient('David', 'Johnson', '1997-04-17', 'Male', 'DAVID-001', '444 Birch Road', 'Seattle', 'WA', '98101');
+        \$addAllergy(\$david, 'Penicillin', 'Rash', 'moderate');
+        \$addMedicalProblem(\$david, 'Type 1 diabetes mellitus', 'ICD10:E10.9', '2008-10-05');
+        \$addMedicalProblem(\$david, 'Celiac disease', 'ICD10:K90.0', '2019-03-22');
+        \$addMedicalProblem(\$david, 'Hypothyroidism', 'ICD10:E03.9', '2021-06-01');
+        \$addMedication(\$david, 'Insulin lispro', '1:10 carb ratio', 'With meals');
+        \$addMedication(\$david, 'Insulin glargine', '18 units', 'Nightly');
+        \$addMedication(\$david, 'Levothyroxine', '75mcg', 'Daily');
+        \$addInsurance(\$david, 'primary', 'Blue Cross Blue Shield', 'PPO Standard', 'BCBS-44556677', 'GRP-005');
+        \$davidEnc1 = \$addEncounter(\$david, '2025-12-18', 'Endocrinology Follow-up');
+        \$addVitals(\$david, \$davidEnc1, '2025-12-18', '115', '72', 68, 162, 71, 22.6);
+        \$addSoap(\$david, \$davidEnc1, '2025-12-18',
+            'David presents for Type 1 DM management. HbA1c improved from 8.4% to 7.6% over past 6 months. Occasional hypoglycemia episodes post-exercise. Adhering to strict gluten-free diet for celiac disease.',
+            'BP 115/72, HR 68, BMI 22.6. No peripheral neuropathy. Thyroid non-palpable. Feet exam normal.',
+            'Type 1 DM with improved glycemic control. Celiac disease stable on gluten-free diet. Hypothyroidism controlled.',
+            'Reduce evening basal insulin to 16 units to reduce nocturnal hypoglycemia. Discuss continuous glucose monitoring. Celiac antibody panel at next visit. TSH in 6 months.'
+        );
+        \$addLabOrder(\$david, \$davidEnc1, '2025-12-18', 'laboratory_test', [
+            ['code' => '4548-4', 'text' => 'Hemoglobin A1c', 'value' => '7.6', 'units' => '%', 'range' => '4.0-5.6', 'abnormal' => 'high'],
+            ['code' => '11580-8', 'text' => 'TSH', 'value' => '2.1', 'units' => 'mIU/L', 'range' => '0.5-4.5', 'abnormal' => ''],
+        ]);
+
+        // ========== PATRICIA LEE - Rheumatoid Arthritis + Osteoporosis, Methotrexate allergy ==========
+        \$patricia = \$addPatient('Patricia', 'Lee', '1966-08-25', 'Female', 'PATRICIA-001', '555 Magnolia Drive', 'Atlanta', 'GA', '30301');
+        \$addAllergy(\$patricia, 'Methotrexate', 'Hepatotoxicity', 'severe');
+        \$addMedicalProblem(\$patricia, 'Rheumatoid arthritis, seropositive', 'ICD10:M05.79', '2010-02-14');
+        \$addMedicalProblem(\$patricia, 'Osteoporosis', 'ICD10:M81.0', '2022-09-30');
+        \$addMedication(\$patricia, 'Adalimumab', '40mg', 'Every 2 weeks');
+        \$addMedication(\$patricia, 'Prednisone', '5mg', 'Daily');
+        \$addMedication(\$patricia, 'Calcium carbonate', '1000mg', 'Daily');
+        \$addMedication(\$patricia, 'Vitamin D3', '2000 IU', 'Daily');
+        \$addInsurance(\$patricia, 'primary', 'Humana', 'PPO Choice', 'HUM-99001122', 'GRP-006');
+        \$patriciaEnc1 = \$addEncounter(\$patricia, '2026-01-14', 'Rheumatology Follow-up');
+        \$addVitals(\$patricia, \$patriciaEnc1, '2026-01-14', '130', '82', 76, 148, 62, 27.1);
+        \$addSoap(\$patricia, \$patriciaEnc1, '2026-01-14',
+            'Patricia reports decreased morning stiffness since starting adalimumab 8 months ago. Joint swelling in hands reduced. Bone density scan showed osteoporosis at lumbar spine (T-score -2.7). Tolerating prednisone at low dose.',
+            'BP 130/82, HR 76. Hands: mild synovitis at MCP joints bilaterally, improved. No acute synovitis. No skin rashes. Lymph nodes non-palpable.',
+            'RA partially controlled on adalimumab with low-dose prednisone bridge. Osteoporosis with T-score -2.7. Methotrexate contraindicated given prior hepatotoxicity.',
+            'Start alendronate 70mg weekly for osteoporosis. Continue adalimumab and prednisone 5mg. Monitor CMP and LFTs in 3 months. Fall prevention counseling. TB screening completed for biologic therapy.'
+        );
+        \$addLabOrder(\$patricia, \$patriciaEnc1, '2026-01-14', 'laboratory_test', [
+            ['code' => '14647-2', 'text' => 'Rheumatoid Factor', 'value' => '85', 'units' => 'IU/mL', 'range' => '<15', 'abnormal' => 'high'],
+        ]);
+
+        // ========== MICHAEL BROWN - COPD + CHF + Depression, Cephalosporin allergy ==========
+        \$michael = \$addPatient('Michael', 'Brown', '1943-12-10', 'Male', 'MICHAEL-001', '666 Willow Way', 'Boston', 'MA', '02101');
+        \$addAllergy(\$michael, 'Cephalosporins', 'Anaphylaxis', 'severe');
+        \$addMedicalProblem(\$michael, 'COPD, severe', 'ICD10:J44.1', '2008-06-01');
+        \$addMedicalProblem(\$michael, 'Congestive heart failure, systolic', 'ICD10:I50.20', '2018-11-20');
+        \$addMedicalProblem(\$michael, 'Major depressive disorder', 'ICD10:F33.1', '2015-04-10');
+        \$addMedication(\$michael, 'Tiotropium', '18mcg', 'Daily inhaled');
+        \$addMedication(\$michael, 'Furosemide', '40mg', 'Daily');
+        \$addMedication(\$michael, 'Sertraline', '100mg', 'Daily');
+        \$addMedication(\$michael, 'Carvedilol', '12.5mg', 'BID');
+        \$addInsurance(\$michael, 'primary', 'Medicare', 'Part A/B', 'MED-5566778', '');
+        \$michaelEnc1 = \$addEncounter(\$michael, '2026-02-03', 'Pulmonology + Cardiology Co-visit');
+        \$addVitals(\$michael, \$michaelEnc1, '2026-02-03', '138', '88', 88, 172, 68, 26.1);
+        \$addSoap(\$michael, \$michaelEnc1, '2026-02-03',
+            'Michael presents with increased dyspnea on exertion over past 2 weeks and 4 lb weight gain. Compliance with tiotropium and diuretic. Depression symptoms stable on sertraline. No fever or productive cough.',
+            'BP 138/88, HR 88, RR 18, SpO2 92% on room air. Barrel chest. Diminished breath sounds diffusely. Bilateral basilar crackles. 2+ pitting edema bilateral lower extremities.',
+            'COPD exacerbation with concurrent CHF decompensation. Volume overloaded. Depression stable. Cephalosporins must be avoided.',
+            'Increase furosemide to 80mg daily for 1 week. Short course prednisone 40mg for COPD exacerbation. Monitor K+ given diuretic. AVOID CEPHALOSPORINS. Pulmonary rehab referral.'
+        );
+        \$addLabOrder(\$michael, \$michaelEnc1, '2026-02-03', 'laboratory_test', [
+            ['code' => '2823-3', 'text' => 'Potassium', 'value' => '3.3', 'units' => 'mEq/L', 'range' => '3.5-5.0', 'abnormal' => 'low'],
+        ]);
+
+        // ========== JENNIFER WHITE - Migraine + Anxiety + Fibromyalgia, opioid allergy ==========
+        \$jennifer = \$addPatient('Jennifer', 'White', '1983-02-19', 'Female', 'JENNIFER-001', '777 Maple Street', 'Phoenix', 'AZ', '85001');
+        \$addAllergy(\$jennifer, 'Codeine', 'Nausea and vomiting', 'moderate');
+        \$addAllergy(\$jennifer, 'Tramadol', 'Seizure', 'severe');
+        \$addMedicalProblem(\$jennifer, 'Migraine with aura', 'ICD10:G43.119', '2015-09-01');
+        \$addMedicalProblem(\$jennifer, 'Generalized anxiety disorder', 'ICD10:F41.1', '2017-12-01');
+        \$addMedicalProblem(\$jennifer, 'Fibromyalgia', 'ICD10:M79.3', '2020-07-14');
+        \$addMedication(\$jennifer, 'Sumatriptan', '50mg', 'PRN migraine');
+        \$addMedication(\$jennifer, 'Sertraline', '150mg', 'Daily');
+        \$addMedication(\$jennifer, 'Amitriptyline', '25mg', 'Nightly');
+        \$addMedication(\$jennifer, 'Topiramate', '50mg', 'BID prophylaxis');
+        \$addInsurance(\$jennifer, 'primary', 'Aetna', 'PPO Plus', 'AET-88990011', 'GRP-007');
+        \$jenniferEnc1 = \$addEncounter(\$jennifer, '2026-01-28', 'Neurology Visit');
+        \$addVitals(\$jennifer, \$jenniferEnc1, '2026-01-28', '118', '74', 76, 135, 64, 23.2);
+        \$addSoap(\$jennifer, \$jenniferEnc1, '2026-01-28',
+            'Jennifer presents with increasing migraine frequency — 8-10 headaches per month despite topiramate prophylaxis. Anxiety well-managed on sertraline. Widespread musculoskeletal pain consistent with fibromyalgia flare. Sleep remains poor.',
+            'BP 118/74, HR 76. Neurological exam non-focal. Diffuse tender points on fibromyalgia exam. No meningismus. No vision changes.',
+            'Refractory migraine, inadequate prophylaxis on topiramate. Fibromyalgia flare. Anxiety controlled. AVOID opioids — codeine and tramadol documented allergies.',
+            'Increase topiramate to 100mg BID. Trial CGRP inhibitor. Increase amitriptyline to 50mg for migraine/fibromyalgia. Sleep hygiene counseling. Avoid codeine and tramadol.'
+        );
+
+        // ========== JAMES DAVIS - Prostate cancer post-radiation, PSA surveillance ==========
+        \$james = \$addPatient('James', 'Davis', '1960-05-07', 'Male', 'JAMES-001', '888 Cedar Court', 'Miami', 'FL', '33101');
+        \$addMedicalProblem(\$james, 'Prostate cancer, post-radiation', 'ICD10:Z85.46', '2021-04-01');
+        \$addMedicalProblem(\$james, 'Radiation proctitis', 'ICD10:K62.7', '2022-01-10');
+        \$addMedicalProblem(\$james, 'Osteoporosis due to androgen deprivation', 'ICD10:M81.8', '2022-08-15');
+        \$addMedication(\$james, 'Leuprolide acetate', '22.5mg', 'Every 3 months IM');
+        \$addMedication(\$james, 'Alendronate', '70mg', 'Weekly');
+        \$addMedication(\$james, 'Calcium citrate', '1000mg', 'Daily');
+        \$addInsurance(\$james, 'primary', 'Medicare', 'Part A/B', 'MED-9988776', '');
+        \$jamesEnc1 = \$addEncounter(\$james, '2026-02-10', 'Oncology Follow-up');
+        \$addVitals(\$james, \$jamesEnc1, '2026-02-10', '125', '78', 70, 188, 70, 27.0);
+        \$addSoap(\$james, \$jamesEnc1, '2026-02-10',
+            'James presents for post-radiation prostate cancer surveillance. Most recent PSA 0.18. Reports moderate urinary frequency and occasional rectal spotting from radiation proctitis. Hot flashes from ADT. No bone pain.',
+            'BP 125/78, HR 70. PSA 0.18, trending down. Abdominal exam normal. No palpable lymphadenopathy. Rectal exam: mild mucosal friability consistent with radiation proctitis.',
+            'Prostate cancer in remission, PSA declining on ADT. Radiation proctitis managed conservatively. ADT-induced osteoporosis on bisphosphonate therapy.',
+            'Continue ADT (leuprolide) and alendronate. PSA recheck in 3 months. GI referral if proctitis worsens. DEXA scan in 1 year. Return in 3 months.'
+        );
+        \$addLabOrder(\$james, \$jamesEnc1, '2026-02-10', 'laboratory_test', [
+            ['code' => '10508-0', 'text' => 'PSA', 'value' => '0.18', 'units' => 'ng/mL', 'range' => '<4.0', 'abnormal' => ''],
+            ['code' => '5198-7', 'text' => 'Testosterone total', 'value' => '18', 'units' => 'ng/dL', 'range' => '270-1070', 'abnormal' => 'low'],
+        ]);
+
         // ========== Sync Recent Patients for Staff ==========
         \$allPids = [
             ['pid' => \$jane],
             ['pid' => \$john],
+            ['pid' => \$maria],
+            ['pid' => \$robert],
+            ['pid' => \$sarah],
+            ['pid' => \$david],
+            ['pid' => \$patricia],
+            ['pid' => \$michael],
+            ['pid' => \$jennifer],
+            ['pid' => \$james],
         ];
         \$recentSerialized = serialize(\$allPids);
         \$usersRes = \$db->query('SELECT id FROM users WHERE active = 1');
@@ -772,7 +958,7 @@ ensure_extended_demo_data() {
                 }
             }
         }
-        echo '[copilot-start] Golden patients (Jane Doe & John Doe) seeded successfully.' . PHP_EOL;
+        echo '[copilot-start] Golden patients (10 patients) seeded successfully.' . PHP_EOL;
     "
 }
 
