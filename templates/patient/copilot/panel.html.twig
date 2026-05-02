@@ -3757,9 +3757,9 @@
             }
             var text = (typeof item.text === 'string') ? item.text : '';
             var tierTitles = {
-                critical: 'Past due — same-day clinical action required',
-                urgent:   'Due now — address during this visit',
-                standard: 'Routine — review when convenient'
+                critical: 'Critical finding — requires immediate clinical assessment',
+                urgent:   'Attention — address during this visit',
+                standard: 'Routine — data gap or stale evidence to review'
             };
             $('<li>').addClass('cp-tier-' + tier).attr('title', tierTitles[tier] || '').text(text).appendTo($list);
         });
