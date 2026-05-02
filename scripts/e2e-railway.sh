@@ -41,7 +41,7 @@ docker compose exec \
   -e PANTHER_EXTERNAL_BASE_URI="$RAILWAY_URL" \
   -e E2E_LOGIN_USER="$E2E_LOGIN_USER" \
   -e E2E_LOGIN_PASS="$E2E_LOGIN_PASS" \
-  openemr php /var/www/localhost/htdocs/openemr/vendor/bin/phpunit \
+  openemr bash -c 'cd /var/www/localhost/htdocs/openemr && php vendor/bin/phpunit \
   --no-coverage \
-  --filter "$FILTER" \
-  /var/www/localhost/htdocs/openemr/tests/Tests/E2e/ClinicalCoPilot/CoPilotPanelTest.php
+  --filter '"$FILTER"' \
+  tests/Tests/E2e/ClinicalCoPilot/CoPilotPanelTest.php'

@@ -58,3 +58,4 @@ ai-interviewer/.env
 # expected_outcomes.md and run_*.json ARE committed (golden snapshot + audit trail).
 output/evals/diff.md
 output/evals/diff_*.md
+.env.railway

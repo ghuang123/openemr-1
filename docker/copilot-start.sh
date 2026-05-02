@@ -544,7 +544,7 @@ ensure_extended_demo_data() {
         // Keep only golden patients (Jane/John) AND Synthea-derived demo patients.
         // Synthea patients use the 'SYN-' pubpid prefix; their seed runs separately
         // via ensure_synthea_demo_data and must survive this purge.
-        \$goldenPubpids = ['JANE-001', 'JOHN-001'];
+        \$goldenPubpids = ['JANE-001', 'JOHN-001', 'MARIA-001', 'SARAH-001', 'DAVID-001', 'PATRICIA-001', 'JENNIFER-001', 'ROBERT-001', 'MICHAEL-001', 'JAMES-001'];
         \$goldenCsv = \"'\" . implode(\"','\", \$goldenPubpids) . \"'\";
         \$purgeRows = \$db->query(\"SELECT pid FROM patient_data WHERE pubpid NOT IN (\$goldenCsv) AND pubpid NOT LIKE 'SYN-%'\");
         \$purgePids = [];
