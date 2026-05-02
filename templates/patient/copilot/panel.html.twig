@@ -745,6 +745,34 @@
     text-decoration-color: var(--cp-rose);
     opacity: 0.7;
 }
+/* Question reason tooltip — ⓘ button + inline popover */
+.cp-question-wrap { display: flex; align-items: flex-start; gap: 6px; }
+.cp-question-text { flex: 1; }
+.cp-question-info-btn {
+    flex-shrink: 0;
+    background: none;
+    border: 1px solid var(--cp-border);
+    border-radius: 50%;
+    width: 18px; height: 18px;
+    font-size: 11px; line-height: 1;
+    color: var(--cp-text-secondary);
+    cursor: pointer;
+    padding: 0;
+    margin-top: 2px;
+}
+.cp-question-info-btn:hover, .cp-question-info-btn:focus { color: var(--cp-teal); border-color: var(--cp-teal); outline: none; }
+.cp-question-reason {
+    display: none;
+    margin-top: 4px;
+    padding: 6px 8px;
+    background: var(--cp-surface);
+    border-left: 3px solid var(--cp-teal);
+    border-radius: 4px;
+    font-size: 11px;
+    color: var(--cp-text-secondary);
+    line-height: 1.4;
+}
+.cp-question-reason.cp-question-reason--visible { display: block; }
 
 /* ── Session Control Bar ──────────────────────────────────────────────── */
 /* S18 (UI cleanup): the standalone .cp-session-ctrl gray bar was removed
@@ -2830,10 +2858,16 @@
         // Original index is the tiebreaker; insertion order is preserved within
         // a tier (matches VerifiedBundle::suggestedPatientQuestionsByTier()).
         var tierRank = CP._TIER_RANK;
-        var classified = normalizedItems.map(function (text, index) {
+        var classified = normalizedItems.map(function (entry, index) {
+            /* entry is now always {text, reason, tier} from _normalizeActionItems */
+            var text = entry.text;
+            var tier = (entry.tier && tierRank[entry.tier] !== undefined)
+                ? entry.tier
+                : CP._classifyTier(text);
             return {
-                text: String(text),
-                tier: CP._classifyTier(text),
+                text: text,
+                reason: entry.reason || '',
+                tier: tier,
                 originalIndex: index
             };
         });
@@ -2887,9 +2921,23 @@
                     .appendTo($controls);
 
                 $controls.appendTo($item);
+            } else if (entry.reason) {
+                // Rich render: question text + ⓘ button that toggles reason inline.
+                // Works on touch (click) and pointer (hover/focus) without relying on
+                // native title= tooltips which don't activate on tablet/mobile.
+                var $wrap = $('<div class="cp-question-wrap">').appendTo($item);
+                $('<span class="cp-question-text">').text(entry.text).appendTo($wrap);
+                var $reasonEl = $('<div class="cp-question-reason" aria-live="polite">')
+                    .text(entry.reason);
+                $('<button type="button" class="cp-question-info-btn" aria-label="Why are we asking this?">')
+                    .text('ⓘ')
+                    .on('click', function () {
+                        $reasonEl.toggleClass('cp-question-reason--visible');
+                    })
+                    .appendTo($wrap);
+                $reasonEl.appendTo($item);
             } else {
-                // Legacy render — preserves S1 tier-color borders and the
-                // exact DOM that pre-flag tests assert against.
+                // Plain string fallback (legacy cached entries without reason).
                 $item.text(entry.text);
             }
 
@@ -3475,11 +3523,19 @@
 
         return items
             .map(function (item) {
-                return CP._cleanInlineText(item);
+                /* Support both legacy plain strings and rich {text, reason, tier} objects. */
+                if (item && typeof item === 'object' && typeof item.text === 'string') {
+                    return {
+                        text:   CP._cleanInlineText(item.text),
+                        reason: typeof item.reason === 'string' ? item.reason.trim() : '',
+                        tier:   typeof item.tier === 'string' ? item.tier : '',
+                    };
+                }
+                return { text: CP._cleanInlineText(item), reason: '', tier: '' };
             })
-            .filter(function (text) {
-                var key = text.toLowerCase();
-                if (!text || seen[key]) {
+            .filter(function (entry) {
+                var key = entry.text.toLowerCase();
+                if (!entry.text || seen[key]) {
                     return false;
                 }
                 seen[key] = true;

@@ -19,8 +19,10 @@ final readonly class BriefingResponse
     /**
      * @param string        $briefing                 The verified briefing text shown to the physician.
      * @param string        $verificationStatus       VerificationStatus::value string.
-     * @param list<string>  $suggestedPatientQuestions Pre-LLM patient-facing questions sourced from
-     *                                                 the verifier's claim flags.
+     * @param list<array{text: string, reason: string, tier: string}>  $suggestedPatientQuestions
+     *        Pre-LLM patient-facing questions sourced from the verifier's claim flags.
+     *        Each entry carries the question text, the chart-derived reason shown in
+     *        the panel tooltip, and the urgency tier ('critical'|'urgent'|'standard').
      * @param list<string>  $clinicianActions         Post-LLM clinician-facing chart-update prompts
      *                                                 sourced from validator violations on
      *                                                 clinical-knowledge-gap rules. Empty when the
@@ -85,7 +87,7 @@ final readonly class BriefingResponse
      * @return array{
      *     briefing: string,
      *     verification_status: string,
-     *     suggested_patient_questions: list<string>,
+     *     suggested_patient_questions: list<array{text: string, reason: string, tier: string}>,
      *     clinician_actions: list<string>,
      *     prompt_version: string,
      *     used_fallback: bool,

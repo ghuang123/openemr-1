@@ -146,7 +146,7 @@ final class VerificationLayer
                     kind: ClaimFlagKind::MissingReactionDetail,
                     domain: ClaimFlagDomain::Allergy,
                     recordId: $allergy['id'],
-                    reason: 'Allergy "' . $allergy['title'] . '" has no documented reaction; specific reaction must not be inferred.',
+                    reason: 'Allergy "' . $allergy['title'] . '" has no reaction documented in the chart — confirm type and severity before prescribing.',
                     suggestedPatientQuestion: 'What happens when you are exposed to ' . $allergy['title'] . '?',
                 );
             }
@@ -178,7 +178,7 @@ final class VerificationLayer
                 kind: ClaimFlagKind::NoEncounterBaseline,
                 domain: ClaimFlagDomain::Encounter,
                 recordId: null,
-                reason: 'No prior visible encounters found; comparison language ("what changed") must not be used.',
+                reason: 'No prior visit records found in this chart.',
             );
         }
 
@@ -193,9 +193,7 @@ final class VerificationLayer
                         kind: ClaimFlagKind::StaleEvidence,
                         domain: ClaimFlagDomain::Vitals,
                         recordId: null,
-                        reason: 'Most recent vitals are ' . $ageDays
-                            . ' days old (threshold ' . self::VITALS_FRESHNESS_DAYS
-                            . '); not safe to use in present-tense framing.',
+                        reason: 'Most recent vitals are ' . $ageDays . ' days old — may not reflect current status.',
                         suggestedPatientQuestion: sprintf(
                             'Latest vitals are %d days old (from %s) — can we take a fresh set today?',
                             $ageDays,

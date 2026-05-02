@@ -346,7 +346,15 @@ final class CoPilotService
                             verificationStatus: is_string($cached['verification_status'] ?? null)
                                 ? $cached['verification_status'] : $bundle->status->value,
                             suggestedPatientQuestions: is_array($cached['suggested_patient_questions'] ?? null)
-                                ? $cached['suggested_patient_questions'] : $suggestedQuestions,
+                                ? array_values(array_filter(
+                                    $cached['suggested_patient_questions'],
+                                    // Normalise legacy cache entries (plain strings) to the rich
+                                    // {text, reason, tier} shape introduced with the tooltip feature.
+                                    // New entries are already objects; old strings are dropped since
+                                    // the reason field is unavailable from cached data.
+                                    static fn(mixed $q): bool => is_array($q) && isset($q['text'])
+                                ))
+                                : $suggestedQuestions,
                             clinicianActions: $cachedActions,
                             promptVersion: $promptVersion,
                             usedFallback: $cachedUsedFallback,

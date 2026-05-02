@@ -61,19 +61,28 @@ final readonly class VerifiedBundle
     }
 
     /**
-     * Returns all suggested patient questions collected from flags.
+     * Returns suggested patient questions with their chart-derived reason and tier.
+     * Sorted critical → urgent → standard.
      *
-     * @return list<string>
+     * @return list<array{text: string, reason: string, tier: 'critical'|'urgent'|'standard'}>
      */
     public function suggestedPatientQuestions(): array
     {
-        $questions = [];
-        foreach ($this->flags as $flag) {
-            if ($flag->suggestedPatientQuestion !== null) {
-                $questions[] = $flag->suggestedPatientQuestion;
+        $tierRank = ['critical' => 0, 'urgent' => 1, 'standard' => 2];
+        $items = [];
+        foreach ($this->flags as $i => $flag) {
+            if ($flag->suggestedPatientQuestion === null) {
+                continue;
             }
+            $tier = $flag->kind->tier();
+            $items[] = [$tierRank[$tier], $i, [
+                'text'   => $flag->suggestedPatientQuestion,
+                'reason' => $flag->reason,
+                'tier'   => $tier,
+            ]];
         }
-        return $questions;
+        usort($items, static fn(array $a, array $b): int => $a[0] <=> $b[0] ?: $a[1] <=> $b[1]);
+        return array_map(static fn(array $row): array => $row[2], $items);
     }
 
     /**
