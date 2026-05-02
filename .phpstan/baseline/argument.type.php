@@ -30477,8 +30477,23 @@ $ignoreErrors[] = [
     'path' => __DIR__ . '/../../src/ClinicalCoPilot/Service/CoPilotService.php',
 ];
 $ignoreErrors[] = [
+    'message' => '#^Parameter \\#1 \\$structured of method OpenEMR\\\\ClinicalCoPilot\\\\Render\\\\BriefingTemplate\\:\\:render\\(\\) expects array\\{today\\: list\\<array\\{id\\?\\: string, tier\\: \'critical\'\\|\'standard\'\\|\'urgent\', text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, attention\\: list\\<array\\{id\\?\\: string, tier\\: \'critical\'\\|\'standard\'\\|\'urgent\', text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, key_context\\: array\\{active_problems\\: list\\<string\\>, active_meds\\: list\\<string\\>, allergies\\: list\\<array\\{name\\: string, severity\\: \'mild\'\\|\'moderate\'\\|\'severe\'\\|\'unknown\'\\}\\>, last_vitals\\: array\\{date\\: string\\|null, bp\\: string\\|null, trend_summary\\: string\\|null\\}\\|null, last_encounter_date\\: string\\|null\\}\\}, array\\<string, mixed\\> given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Service/CoPilotService.php',
+];
+$ignoreErrors[] = [
+    'message' => '#^Parameter \\#1 \\$structured of method OpenEMR\\\\ClinicalCoPilot\\\\Render\\\\BriefingTemplate\\:\\:render\\(\\) expects array\\{today\\: list\\<array\\{id\\?\\: string, tier\\: \'critical\'\\|\'standard\'\\|\'urgent\', text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, attention\\: list\\<array\\{id\\?\\: string, tier\\: \'critical\'\\|\'standard\'\\|\'urgent\', text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, key_context\\: array\\{active_problems\\: list\\<string\\>, active_meds\\: list\\<string\\>, allergies\\: list\\<array\\{name\\: string, severity\\: \'mild\'\\|\'moderate\'\\|\'severe\'\\|\'unknown\'\\}\\>, last_vitals\\: array\\{date\\: string\\|null, bp\\: string\\|null, trend_summary\\: string\\|null\\}\\|null, last_encounter_date\\: string\\|null\\}\\}, array\\{today\\: list\\<array\\{id\\: string, tier\\: string, text\\: string, source_flag_kind\\: string, source_record_id\\: int\\|null\\}\\>, attention\\: list\\<array\\{id\\: string, tier\\: string, text\\: string, source_flag_kind\\: string, source_record_id\\: int\\|null\\}\\>, key_context\\: array\\{active_problems\\: list\\<string\\>, active_meds\\: list\\<string\\>, allergies\\: list\\<array\\{name\\: string, severity\\: string\\}\\>, last_vitals\\: array\\{date\\: string\\|null, bp\\: string\\|null, trend_summary\\: string\\|null\\}\\|null, last_encounter_date\\: string\\|null\\}\\} given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Service/CoPilotService.php',
+];
+$ignoreErrors[] = [
+    'message' => '#^Parameter \\#1 \\$text of method OpenEMR\\\\ClinicalCoPilot\\\\Service\\\\CoPilotService\\:\\:decodeStructuredPayload\\(\\) expects string, mixed given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Service/CoPilotService.php',
+];
+$ignoreErrors[] = [
     'message' => '#^Parameter \\#1 \\$value of function count expects array\\|Countable, mixed given\\.$#',
-    'count' => 17,
+    'count' => 19,
     'path' => __DIR__ . '/../../src/ClinicalCoPilot/Service/CoPilotService.php',
 ];
 $ignoreErrors[] = [
@@ -30543,6 +30558,16 @@ $ignoreErrors[] = [
 ];
 $ignoreErrors[] = [
     'message' => '#^Parameter \\$briefing of class OpenEMR\\\\ClinicalCoPilot\\\\Dto\\\\BriefingResponse constructor expects string, mixed given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Service/CoPilotService.php',
+];
+$ignoreErrors[] = [
+    'message' => '#^Parameter \\$structured of class OpenEMR\\\\ClinicalCoPilot\\\\Dto\\\\BriefingResponse constructor expects array\\{today\\: list\\<array\\{id\\?\\: string, tier\\: string, text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, attention\\: list\\<array\\{id\\?\\: string, tier\\: string, text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, key_context\\: array\\{active_problems\\: list\\<string\\>, active_meds\\: list\\<string\\>, allergies\\: list\\<array\\{name\\: string, severity\\: string\\}\\>, last_vitals\\: array\\{date\\: string\\|null, bp\\: string\\|null, trend_summary\\: string\\|null\\}\\|null, last_encounter_date\\: string\\|null\\}\\}\\|null, array\\<mixed, mixed\\>\\|null given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Service/CoPilotService.php',
+];
+$ignoreErrors[] = [
+    'message' => '#^Parameter \\$structured of class OpenEMR\\\\ClinicalCoPilot\\\\Dto\\\\BriefingResponse constructor expects array\\{today\\: list\\<array\\{id\\?\\: string, tier\\: string, text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, attention\\: list\\<array\\{id\\?\\: string, tier\\: string, text\\: string, source_flag_kind\\: string, source_record_id\\?\\: int\\|null\\}\\>, key_context\\: array\\{active_problems\\: list\\<string\\>, active_meds\\: list\\<string\\>, allergies\\: list\\<array\\{name\\: string, severity\\: string\\}\\>, last_vitals\\: array\\{date\\: string\\|null, bp\\: string\\|null, trend_summary\\: string\\|null\\}\\|null, last_encounter_date\\: string\\|null\\}\\}\\|null, array\\<string, mixed\\>\\|null given\\.$#',
     'count' => 1,
     'path' => __DIR__ . '/../../src/ClinicalCoPilot/Service/CoPilotService.php',
 ];
@@ -74147,6 +74172,11 @@ $ignoreErrors[] = [
     'path' => __DIR__ . '/../../tests/Tests/E2e/ClinicalCoPilot/CoPilotPanelTest.php',
 ];
 $ignoreErrors[] = [
+    'message' => '#^Parameter \\#2 \\$haystack of static method PHPUnit\\\\Framework\\\\Assert\\:\\:assertCount\\(\\) expects Countable\\|iterable, mixed given\\.$#',
+    'count' => 7,
+    'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Evidence/EvidenceAssemblerVitalTrendsTest.php',
+];
+$ignoreErrors[] = [
     'message' => '#^Parameter \\$allergies of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects list\\<array\\{id\\: int, title\\: string, begdate\\: string\\|null, enddate\\: string\\|null, reaction\\: string\\|null, reaction_title\\: string\\|null, severity\\: string\\|null, verification_status\\: string\\|null\\}\\>, list\\<array\\<string, mixed\\>\\> given\\.$#',
     'count' => 1,
     'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Evidence/HybridEvidenceSourceTest.php',
@@ -74160,6 +74190,31 @@ $ignoreErrors[] = [
     'message' => '#^Parameter \\$problems of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects list\\<array\\{id\\: int, title\\: string, begdate\\: string\\|null, enddate\\: string\\|null, diagnosis\\: string\\|null, activity\\: int\\|null\\}\\>, list\\<array\\<string, mixed\\>\\> given\\.$#',
     'count' => 1,
     'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Evidence/HybridEvidenceSourceTest.php',
+];
+$ignoreErrors[] = [
+    'message' => '#^Parameter \\$vitals of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects array\\{date\\: string\\|null, bps\\: int\\|null, bpd\\: int\\|null, weight\\: float\\|null, BMI\\: float\\|null, pulse\\: int\\|null, temperature\\: float\\|null, bps_series\\: list\\<array\\{date\\: string\\|null, value\\: float\\|int\\|null\\}\\>, \\.\\.\\.\\}\\|null, array\\{date\\: \'2025\\-12\\-01\', bps\\: 142, bpd\\: 88, weight\\: 175\\.0, BMI\\: 27\\.0, pulse\\: 72, temperature\\: 98\\.6\\} given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Evidence/HybridEvidenceSourceTest.php',
+];
+$ignoreErrors[] = [
+    'message' => '#^Parameter \\$familyHistory of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects list\\<array\\{relation\\: string, condition\\: string, age_of_onset\\: string\\|null, deceased_age\\: string\\|null\\}\\>, list\\<array\\<string, mixed\\>\\> given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Llm/PromptRegistryPhase1Test.php',
+];
+$ignoreErrors[] = [
+    'message' => '#^Parameter \\$immunizations of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects list\\<array\\{id\\: int, cvx\\: string\\|null, name\\: string, date\\: string\\|null, note\\: string\\|null\\}\\>, list\\<array\\<string, mixed\\>\\> given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Llm/PromptRegistryPhase1Test.php',
+];
+$ignoreErrors[] = [
+    'message' => '#^Parameter \\$procedures of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects list\\<array\\{procedure_name\\: string, ordered_date\\: string\\|null, result_status\\: string\\|null, report_date\\: string\\|null\\}\\>, list\\<array\\<string, mixed\\>\\> given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Llm/PromptRegistryPhase1Test.php',
+];
+$ignoreErrors[] = [
+    'message' => '#^Parameter \\$socialHistory of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects array\\{tobacco_status\\: string\\|null, alcohol_status\\: string\\|null, drugs_status\\: string\\|null, occupation\\: string\\|null, exercise\\: string\\|null, last_updated\\: string\\|null\\}\\|null, array\\<string, mixed\\>\\|null given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Llm/PromptRegistryPhase1Test.php',
 ];
 $ignoreErrors[] = [
     'message' => '#^Parameter \\$allergies of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects list\\<array\\{id\\: int, title\\: string, begdate\\: string\\|null, enddate\\: string\\|null, reaction\\: string\\|null, reaction_title\\: string\\|null, severity\\: string\\|null, verification_status\\: string\\|null\\}\\>, list\\<array\\<string, mixed\\>\\> given\\.$#',
@@ -74192,7 +74247,7 @@ $ignoreErrors[] = [
     'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/PostGenerationValidatorTest.php',
 ];
 $ignoreErrors[] = [
-    'message' => '#^Parameter \\$vitals of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects array\\{date\\: string\\|null, bps\\: int\\|null, bpd\\: int\\|null, weight\\: float\\|null, BMI\\: float\\|null, pulse\\: int\\|null, temperature\\: float\\|null\\}\\|null, array\\<string, mixed\\>\\|null given\\.$#',
+    'message' => '#^Parameter \\$vitals of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects array\\{date\\: string\\|null, bps\\: int\\|null, bpd\\: int\\|null, weight\\: float\\|null, BMI\\: float\\|null, pulse\\: int\\|null, temperature\\: float\\|null, bps_series\\: list\\<array\\{date\\: string\\|null, value\\: float\\|int\\|null\\}\\>, \\.\\.\\.\\}\\|null, array\\<string, mixed\\>\\|null given\\.$#',
     'count' => 1,
     'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/PostGenerationValidatorTest.php',
 ];
@@ -74220,6 +74275,11 @@ $ignoreErrors[] = [
     'message' => '#^Parameter \\#2 \\$string of method PHPUnit\\\\Framework\\\\Assert\\:\\:assertMatchesRegularExpression\\(\\) expects string, mixed given\\.$#',
     'count' => 1,
     'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/PostVisitSummaryAgentTest.php',
+];
+$ignoreErrors[] = [
+    'message' => '#^Parameter \\#1 \\$fixedResponse of class OpenEMR\\\\ClinicalCoPilot\\\\Llm\\\\FakeLlmClient constructor expects string, string\\|false given\\.$#',
+    'count' => 5,
+    'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Recording/InsightGeneratorTest.php',
 ];
 $ignoreErrors[] = [
     'message' => '#^Parameter \\#1 \\$data of static method OpenEMR\\\\Tests\\\\Isolated\\\\ClinicalCoPilot\\\\Smart\\\\SmartCallbackHandlerTest\\:\\:base64Url\\(\\) expects string, mixed given\\.$#',
@@ -74252,6 +74312,36 @@ $ignoreErrors[] = [
     'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Smart/SmartLaunchInitiatorTest.php',
 ];
 $ignoreErrors[] = [
+    'message' => '#^Parameter \\$problems of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects list\\<array\\{id\\: int, title\\: string, begdate\\: string\\|null, enddate\\: string\\|null, diagnosis\\: string\\|null, activity\\: int\\|null\\}\\>, array\\{array\\{id\\: 41, title\\: \'Essential…\', diagnosis\\: null, begdate\\: \'2023\\-01\\-01\', enddate\\: null, status\\: null\\}\\} given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Validation/FallbackJsonShapeTest.php',
+];
+$ignoreErrors[] = [
+    'message' => '#^Parameter \\$vitals of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects array\\{date\\: string\\|null, bps\\: int\\|null, bpd\\: int\\|null, weight\\: float\\|null, BMI\\: float\\|null, pulse\\: int\\|null, temperature\\: float\\|null, bps_series\\: list\\<array\\{date\\: string\\|null, value\\: float\\|int\\|null\\}\\>, \\.\\.\\.\\}\\|null, array\\{id\\: 51, date\\: \'2026\\-04\\-15 10\\:30\\:00\', bps\\: 142, bpd\\: 117, pulse\\: 88, temperature\\: 98\\.4, weight\\: 180, height\\: null, \\.\\.\\.\\} given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Validation/FallbackJsonShapeTest.php',
+];
+$ignoreErrors[] = [
+    'message' => '#^Parameter \\$familyHistory of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects list\\<array\\{relation\\: string, condition\\: string, age_of_onset\\: string\\|null, deceased_age\\: string\\|null\\}\\>, list\\<array\\<string, mixed\\>\\> given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Validation/PostGenerationValidatorPhase1Test.php',
+];
+$ignoreErrors[] = [
+    'message' => '#^Parameter \\$immunizations of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects list\\<array\\{id\\: int, cvx\\: string\\|null, name\\: string, date\\: string\\|null, note\\: string\\|null\\}\\>, list\\<array\\<string, mixed\\>\\> given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Validation/PostGenerationValidatorPhase1Test.php',
+];
+$ignoreErrors[] = [
+    'message' => '#^Parameter \\$procedures of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects list\\<array\\{procedure_name\\: string, ordered_date\\: string\\|null, result_status\\: string\\|null, report_date\\: string\\|null\\}\\>, list\\<array\\<string, mixed\\>\\> given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Validation/PostGenerationValidatorPhase1Test.php',
+];
+$ignoreErrors[] = [
+    'message' => '#^Parameter \\$socialHistory of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects array\\{tobacco_status\\: string\\|null, alcohol_status\\: string\\|null, drugs_status\\: string\\|null, occupation\\: string\\|null, exercise\\: string\\|null, last_updated\\: string\\|null\\}\\|null, array\\<string, mixed\\>\\|null given\\.$#',
+    'count' => 1,
+    'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/Validation/PostGenerationValidatorPhase1Test.php',
+];
+$ignoreErrors[] = [
     'message' => '#^Parameter \\$allergies of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects list\\<array\\{id\\: int, title\\: string, begdate\\: string\\|null, enddate\\: string\\|null, reaction\\: string\\|null, reaction_title\\: string\\|null, severity\\: string\\|null, verification_status\\: string\\|null\\}\\>, list\\<array\\<string, mixed\\>\\> given\\.$#',
     'count' => 1,
     'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/VerificationLayerTest.php',
@@ -74272,7 +74362,7 @@ $ignoreErrors[] = [
     'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/VerificationLayerTest.php',
 ];
 $ignoreErrors[] = [
-    'message' => '#^Parameter \\$vitals of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects array\\{date\\: string\\|null, bps\\: int\\|null, bpd\\: int\\|null, weight\\: float\\|null, BMI\\: float\\|null, pulse\\: int\\|null, temperature\\: float\\|null\\}\\|null, array\\<string, mixed\\>\\|null given\\.$#',
+    'message' => '#^Parameter \\$vitals of class OpenEMR\\\\ClinicalCoPilot\\\\Evidence\\\\EvidenceBundle constructor expects array\\{date\\: string\\|null, bps\\: int\\|null, bpd\\: int\\|null, weight\\: float\\|null, BMI\\: float\\|null, pulse\\: int\\|null, temperature\\: float\\|null, bps_series\\: list\\<array\\{date\\: string\\|null, value\\: float\\|int\\|null\\}\\>, \\.\\.\\.\\}\\|null, array\\<string, mixed\\>\\|null given\\.$#',
     'count' => 1,
     'path' => __DIR__ . '/../../tests/Tests/Isolated/ClinicalCoPilot/VerificationLayerTest.php',
 ];
