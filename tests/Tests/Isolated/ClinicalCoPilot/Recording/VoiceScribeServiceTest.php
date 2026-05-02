@@ -183,9 +183,18 @@ final class VoiceScribeServiceTest extends TestCase
 
         // Result error code constant is the single source of truth for the
         // ERR_EVIDENCE_QUOTE_NOT_IN_TRANSCRIPT marker the AJAX handler echoes.
+        // Use the constant on a runtime VoiceScribeReviewResult instance so
+        // PHPStan does not collapse the assertion to a literal-vs-literal
+        // tautology.
+        $rejection = new VoiceScribeReviewResult(
+            success: false,
+            editDistance: null,
+            originalText: '',
+            errorCode: VoiceScribeReviewResult::ERR_EVIDENCE_QUOTE_NOT_IN_TRANSCRIPT,
+        );
         self::assertSame(
             'ERR_EVIDENCE_QUOTE_NOT_IN_TRANSCRIPT',
-            VoiceScribeReviewResult::ERR_EVIDENCE_QUOTE_NOT_IN_TRANSCRIPT,
+            $rejection->errorCode,
         );
     }
 }
