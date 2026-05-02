@@ -1568,7 +1568,7 @@
                             Generating review proposals...
                         </div>
                         <div id="cp-review-list" class="cp-review-list"></div>
-                        <p id="cp-review-empty" class="cp-review-empty" hidden>No chart proposals were generated from this recording.</p>
+                        <p id="cp-review-empty" class="cp-review-empty" hidden></p>
                         <div class="cp-review-commit-wrap">
                             <button type="button" id="cp-review-commit-btn" class="cp-btn-primary" disabled>
                                 Commit Accepted Updates
@@ -3098,9 +3098,9 @@
         CP.$postVisitReviewSection.prop('hidden', false);
 
         if (proposals.length === 0) {
-            CP.$reviewEmpty.prop('hidden', false);
+            CP.$reviewEmpty.prop('hidden', false).text('No chart proposals were generated from this recording.');
             CP.$reviewProgress.text('');
-            CP.$reviewSubtext.text('No chart proposals were generated from this recording.');
+            CP.$reviewSubtext.text('Review complete.');
             return;
         }
 
@@ -3287,6 +3287,11 @@
 
         if (commitTargets.length === 0) {
             CP.$reviewCommitStatus.text('No accepted proposals to commit.').removeClass('cp-review-inline-status--ok cp-review-inline-status--err').addClass('cp-review-inline-status--warn');
+            return;
+        }
+
+        var noun = commitTargets.length === 1 ? '1 proposal' : commitTargets.length + ' proposals';
+        if (!window.confirm('Commit ' + noun + ' to the chart? This cannot be undone.')) {
             return;
         }
 
@@ -3751,7 +3756,12 @@
                 tier = 'standard';
             }
             var text = (typeof item.text === 'string') ? item.text : '';
-            $('<li>').addClass('cp-tier-' + tier).text(text).appendTo($list);
+            var tierTitles = {
+                critical: 'Past due — same-day clinical action required',
+                urgent:   'Due now — address during this visit',
+                standard: 'Routine — review when convenient'
+            };
+            $('<li>').addClass('cp-tier-' + tier).attr('title', tierTitles[tier] || '').text(text).appendTo($list);
         });
     };
 
