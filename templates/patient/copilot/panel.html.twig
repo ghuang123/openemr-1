@@ -1620,6 +1620,7 @@
         /* runtime state */
         phase:      'idle',   /* idle|session-loading|ready|briefing-loading|briefed|clarifying|expired|error */
         token:      null,
+        _heartbeatIntervalHandle: null,
         expiresAt:  null,
         errorMsg:   null,
         retryPhase: 'session-loading',
@@ -2401,6 +2402,10 @@
     };
 
     CP._resetState = function () {
+        if (CP._heartbeatIntervalHandle) {
+            clearInterval(CP._heartbeatIntervalHandle);
+            CP._heartbeatIntervalHandle = null;
+        }
         CP.phase         = 'idle';
         CP.token         = null;
         CP.expiresAt     = null;
@@ -2469,6 +2474,7 @@
                 CP.token     = data.token;
                 CP.expiresAt = data.expires_at ? new Date(data.expires_at) : null;
                 CP._scheduleExpiry();
+                CP._startHeartbeat();
                 CP.autoGeneratePending = true;
                 CP._transitionTo('ready');
             } else {
@@ -2496,6 +2502,29 @@
                 CP._transitionTo('expired');
             }, msUntilExpiry);
         }
+    };
+
+    CP._startHeartbeat = function () {
+        if (CP._heartbeatIntervalHandle) { clearInterval(CP._heartbeatIntervalHandle); }
+        CP._heartbeatIntervalHandle = setInterval(CP._refreshSession, 240000); /* 4 min */
+    };
+
+    CP._refreshSession = function () {
+        if (!CP.token) { return; }
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action: 'session',
+            pid:    CP.pid
+        })
+        .done(function (data) {
+            if (data && data.token) {
+                CP.token     = data.token;
+                CP.expiresAt = data.expires_at ? new Date(data.expires_at) : null;
+                if (CP._expireTimer) { clearTimeout(CP._expireTimer); }
+                CP._scheduleExpiry();
+            }
+        });
+        /* Silent fail — normal expiry timer handles the expired state */
     };
 
     CP._renewSession = function () {
