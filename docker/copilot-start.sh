@@ -1029,6 +1029,30 @@ ensure_synthea_demo_data() {
     "
 }
 
+apply_copilot_schema() {
+    echo "[copilot-start] Applying copilot schema migrations (idempotent)..."
+    for sql_file in /copilot-sql/copilot_session.sql \
+                    /copilot-sql/copilot_voice_scribe.sql \
+                    /copilot-sql/copilot_chart_audit.sql \
+                    /copilot-sql/copilot_proposal_review.sql \
+                    /copilot-sql/copilot_doctor_edits.sql; do
+        [ -f "$sql_file" ] || continue
+        "${PHP_BIN}" -r "
+            mysqli_report(MYSQLI_REPORT_OFF);
+            \$db = new mysqli('${DB_HOST}', '${DB_USER}', '${DB_PASS}', '${DB_NAME}', (int) '${DB_PORT}');
+            \$db->set_charset('utf8mb4');
+            \$sql = file_get_contents('$sql_file');
+            if (\$sql === false) { exit(0); }
+            \$db->multi_query(\$sql);
+            do {
+                \$r = \$db->use_result();
+                if (\$r) { \$r->free(); }
+            } while (\$db->more_results() && \$db->next_result());
+            echo '[copilot-start] Schema applied: $sql_file' . PHP_EOL;
+        " 2>/dev/null || echo "[copilot-start] WARN: schema migration returned non-zero for $sql_file (may already be current)"
+    done
+}
+
 # --- 1. Write sqlconf.php ---
 echo "[copilot-start] Writing sqlconf.php..."
 mkdir -p "${WEBROOT}/sites/default"
@@ -1110,6 +1134,9 @@ until "${PHP_BIN}" -r "
     sleep "${MYSQL_WAIT_INTERVAL_SECONDS}"
 done
 echo "[copilot-start] MySQL ready."
+
+# --- 2b. Apply copilot schema migrations (idempotent, runs every boot) ---
+apply_copilot_schema
 
 # --- 3. First-boot schema import ---
 TABLE_COUNT=$("${PHP_BIN}" -r "

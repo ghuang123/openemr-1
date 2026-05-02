@@ -99,6 +99,14 @@ RUN chmod +x /copilot-start.sh
 # ensure_synthea_demo_data() in copilot-start.sh on every boot (idempotent).
 COPY docker/synthea-seed.sql /synthea-seed.sql
 
+# ── Copilot DB schema migrations (applied idempotently on every boot) ─────────
+COPY sql/copilot_session.sql \
+     sql/copilot_voice_scribe.sql \
+     sql/copilot_chart_audit.sql \
+     sql/copilot_proposal_review.sql \
+     sql/copilot_doctor_edits.sql \
+     /copilot-sql/
+
 # ── Default env (override at runtime via Railway dashboard) ───────────────────
 ENV COPILOT_LLM_BASE_URL="" \
     COPILOT_MODEL="meta-llama/llama-3.3-8b-instruct:free" \

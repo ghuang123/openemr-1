@@ -11,7 +11,8 @@ ALTER TABLE `copilot_transcript_event`
         'final',
         'injected_test',
         'insight_generated',
-        'audio_chunk_transcribed'
+        'audio_chunk_transcribed',
+        'transcript_correction'
     ) NOT NULL;
 
 -- Per-insight review row (parallel to copilot_proposal_review which scopes to
