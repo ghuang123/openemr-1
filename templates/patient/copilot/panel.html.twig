@@ -2022,6 +2022,10 @@
         }).done(function (data) {
             if (data && data.ok && data.session_id) {
                 CP._activeRecordingSessionId = data.session_id;
+                CP._voiceScribeEnabled = !!data.voice_scribe_enabled;
+                if (CP._voiceScribeEnabled) {
+                    CP._voiceScribeStart(data.session_id);
+                }
             }
         }).fail(function () {
             /* silent — recording UX must not be disrupted */
@@ -2040,6 +2044,8 @@
             clearInterval(CP._sessionTimerHandle);
             CP._sessionTimerHandle = null;
         }
+        /* Voice-scribe teardown — runs only when the flag was on. Idempotent. */
+        CP._voiceScribeStop();
         CP.$sessionBtn.removeClass('cp-rec-active').attr('aria-label', 'Start session recording');
         CP.$sessionBtnLabel.text('Start Session');
         CP.$sessionTimer.prop('hidden', true);
@@ -2059,6 +2065,236 @@
             });
         }
         CP._summarizeVisitAfterStop(capturedSessionId, capturedEventCount);
+    };
+
+    /* ── Voice-Scribe (MediaRecorder + cloud STT + insight rail) ────────── */
+    /* Runs in parallel with the existing Web Speech API path when           */
+    /* COPILOT_VOICE_SCRIBE_ENABLED=1. The Web Speech path keeps the live    */
+    /* interim transcript in the panel; the MediaRecorder path uploads      */
+    /* 5-second audio chunks to Whisper for higher-fidelity persistence.    */
+    /* Audio bytes are sent once and never retained client-side beyond the  */
+    /* current chunk's blob lifetime.                                       */
+    CP._VOICE_CHUNK_MS         = 5000;       /* MediaRecorder timeslice (ms) */
+    CP._VOICE_INSIGHT_EVERY_MS = 60000;      /* generate insights every 60s  */
+    CP._VOICE_POLL_LOAD_MS     = 5000;       /* refresh insights every 5s    */
+    CP._VOICE_MAX_SESSION_MS   = 15 * 60000; /* hard 15-minute session cap   */
+
+    CP._voiceScribeStart = function (sessionId) {
+        if (!CP._voiceScribeEnabled || !sessionId) { return; }
+        if (typeof window.MediaRecorder === 'undefined') {
+            console.warn('[copilot voice-scribe] MediaRecorder unavailable in this browser');
+            return;
+        }
+        if (CP._voiceMediaRecorder) { return; } /* already running */
+
+        CP._voiceAudioChunkSeq = 0;
+        CP._voiceRenderedInsightIds = {};
+        CP.$insightRail.prop('hidden', false);
+        CP.$insightList.empty();
+        CP.$insightEmpty.prop('hidden', false);
+        CP.$insightRailPoll.text('listening…');
+
+        navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+            CP._voiceMediaStream = stream;
+            var mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+            var chosenMime = '';
+            for (var i = 0; i < mimeCandidates.length; i++) {
+                if (window.MediaRecorder.isTypeSupported && window.MediaRecorder.isTypeSupported(mimeCandidates[i])) {
+                    chosenMime = mimeCandidates[i];
+                    break;
+                }
+            }
+            try {
+                CP._voiceMediaRecorder = chosenMime
+                    ? new window.MediaRecorder(stream, { mimeType: chosenMime })
+                    : new window.MediaRecorder(stream);
+            } catch (err) {
+                console.warn('[copilot voice-scribe] MediaRecorder construction failed', err);
+                CP._voiceScribeStop();
+                return;
+            }
+
+            CP._voiceMediaRecorder.ondataavailable = function (event) {
+                if (!event.data || event.data.size === 0) { return; }
+                var seq = CP._voiceAudioChunkSeq++;
+                var fd  = new FormData();
+                fd.append('csrf_token_form',  CP.csrf);
+                fd.append('action',           'session_record_audio_chunk');
+                fd.append('pid',              CP.pid);
+                fd.append('session_id',       sessionId);
+                fd.append('chunk_seq',        seq);
+                fd.append('source_timestamp', new Date().toISOString());
+                fd.append('audio',            event.data, 'chunk-' + seq + '.webm');
+                $.ajax({
+                    url: CP.ajaxUrl,
+                    type: 'POST',
+                    data: fd,
+                    processData: false,
+                    contentType: false
+                }).done(function (resp) {
+                    if (resp && resp.ok && typeof resp.text === 'string' && resp.text.trim() !== '') {
+                        /* Append the cloud-STT transcript so it survives a refresh. */
+                        CP._sessionText += resp.text + ' ';
+                        CP.$transcript.empty();
+                        CP.$transcript.append($('<span>').text(CP._sessionText));
+                    }
+                }).fail(function () {
+                    console.warn('[copilot voice-scribe] audio chunk POST failed for seq ' + seq);
+                });
+            };
+
+            try { CP._voiceMediaRecorder.start(CP._VOICE_CHUNK_MS); }
+            catch (err) {
+                console.warn('[copilot voice-scribe] start() failed', err);
+                CP._voiceScribeStop();
+                return;
+            }
+
+            /* Insight loop: generate every 60s, refresh display every 5s. */
+            CP._voiceInsightTimer = setInterval(function () {
+                CP._voiceGenerateInsights(sessionId);
+            }, CP._VOICE_INSIGHT_EVERY_MS);
+            CP._voiceInsightPollTimer = setInterval(function () {
+                CP._voiceLoadInsights(sessionId);
+            }, CP._VOICE_POLL_LOAD_MS);
+
+            /* Hard 15-minute session cap. */
+            CP._voiceSessionMaxTimer = setTimeout(function () {
+                if (CP._sessionActive) {
+                    console.info('[copilot voice-scribe] 15-minute cap reached; closing session');
+                    CP._sessionStop();
+                }
+            }, CP._VOICE_MAX_SESSION_MS);
+        }).catch(function (err) {
+            console.warn('[copilot voice-scribe] getUserMedia failed', err);
+            CP.$insightRailPoll.text('mic unavailable');
+        });
+    };
+
+    CP._voiceScribeStop = function () {
+        if (CP._voiceMediaRecorder) {
+            try { CP._voiceMediaRecorder.stop(); } catch (e) {}
+            CP._voiceMediaRecorder = null;
+        }
+        if (CP._voiceMediaStream) {
+            try {
+                CP._voiceMediaStream.getTracks().forEach(function (t) { t.stop(); });
+            } catch (e) {}
+            CP._voiceMediaStream = null;
+        }
+        if (CP._voiceInsightTimer) { clearInterval(CP._voiceInsightTimer); CP._voiceInsightTimer = null; }
+        if (CP._voiceInsightPollTimer) { clearInterval(CP._voiceInsightPollTimer); CP._voiceInsightPollTimer = null; }
+        if (CP._voiceSessionMaxTimer) { clearTimeout(CP._voiceSessionMaxTimer); CP._voiceSessionMaxTimer = null; }
+        if (CP.$insightRailPoll) { CP.$insightRailPoll.text(''); }
+    };
+
+    CP._voiceGenerateInsights = function (sessionId) {
+        if (CP._voiceInsightInFlight) { return; }
+        CP._voiceInsightInFlight = true;
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action:          'session_record_generate_insights',
+            pid:             CP.pid,
+            session_id:      sessionId
+        }).always(function () {
+            CP._voiceInsightInFlight = false;
+        }).fail(function () {
+            console.warn('[copilot voice-scribe] generate_insights failed');
+        });
+    };
+
+    CP._voiceLoadInsights = function (sessionId) {
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action:          'session_record_load',
+            pid:             CP.pid,
+            session_id:      sessionId
+        }).done(function (resp) {
+            if (!resp || !resp.ok || !Array.isArray(resp.insights)) { return; }
+            CP._renderInsights(resp.insights);
+        });
+    };
+
+    CP._renderInsights = function (insights) {
+        if (!insights || !insights.length) {
+            CP.$insightEmpty.prop('hidden', false);
+            return;
+        }
+        CP.$insightEmpty.prop('hidden', true);
+
+        for (var i = 0; i < insights.length; i++) {
+            var ins = insights[i];
+            var key = String(ins.insight_event_id);
+            if (CP._voiceRenderedInsightIds[key]) {
+                /* Already rendered; update review state classes only. */
+                var $existing = CP.$insightList.find('[data-insight-id="' + key + '"]');
+                if ($existing.length) {
+                    $existing.removeClass('cp-insight-item--accepted cp-insight-item--edited cp-insight-item--dismissed');
+                    if (ins.review_status === 'accepted')  { $existing.addClass('cp-insight-item--accepted'); }
+                    if (ins.review_status === 'edited')    { $existing.addClass('cp-insight-item--edited'); }
+                    if (ins.review_status === 'dismissed') { $existing.addClass('cp-insight-item--dismissed'); }
+                }
+                continue;
+            }
+            CP._voiceRenderedInsightIds[key] = true;
+            CP.$insightList.append(CP._buildInsightCard(ins));
+        }
+    };
+
+    CP._buildInsightCard = function (ins) {
+        var statusClass = '';
+        if (ins.review_status === 'accepted')  { statusClass = ' cp-insight-item--accepted'; }
+        if (ins.review_status === 'edited')    { statusClass = ' cp-insight-item--edited'; }
+        if (ins.review_status === 'dismissed') { statusClass = ' cp-insight-item--dismissed'; }
+
+        var $li = $('<li class="cp-insight-item' + statusClass + '" data-insight-id="' + ins.insight_event_id + '"></li>');
+        var $kind = $('<span class="cp-insight-kind cp-insight-kind--' + (ins.kind || 'follow_up_question') + '"></span>')
+            .text(ins.kind || 'follow_up_question');
+        var $text  = $('<p class="cp-insight-text"></p>').text(ins.text || '');
+        var $quote = $('<p class="cp-insight-quote"></p>').text('“' + (ins.quote || '') + '”');
+        var $actions = $('<div class="cp-insight-actions"></div>');
+        var $accept  = $('<button type="button">Accept</button>');
+        var $edit    = $('<button type="button">Edit</button>');
+        var $dismiss = $('<button type="button">Dismiss</button>');
+        var $editArea = $('<div class="cp-insight-edit-area"><textarea></textarea><button type="button" class="cp-insight-save-btn">Save edit</button></div>');
+        var $editTextarea = $editArea.find('textarea');
+        $editTextarea.val(ins.edited_text || ins.text || '');
+
+        $accept.on('click',  function () { CP._voiceReview(ins.insight_event_id, 'accepted',  null,                       $li); });
+        $dismiss.on('click', function () { CP._voiceReview(ins.insight_event_id, 'dismissed', null,                       $li); });
+        $edit.on('click',    function () { $editArea.toggleClass('cp-insight-edit-area--open'); });
+        $editArea.find('.cp-insight-save-btn').on('click', function () {
+            var edited = String($editTextarea.val() || '').trim();
+            if (!edited) { return; }
+            CP._voiceReview(ins.insight_event_id, 'edited', edited, $li);
+        });
+
+        $actions.append($accept, $edit, $dismiss);
+        $li.append($kind, $text, $quote, $actions, $editArea);
+        return $li;
+    };
+
+    CP._voiceReview = function (insightEventId, reviewStatus, editedText, $li) {
+        var data = {
+            csrf_token_form:  CP.csrf,
+            action:           'session_record_review',
+            pid:              CP.pid,
+            insight_event_id: insightEventId,
+            review_status:    reviewStatus
+        };
+        if (editedText !== null && typeof editedText !== 'undefined') {
+            data.edited_text = editedText;
+        }
+        $.post(CP.ajaxUrl, data).done(function (resp) {
+            if (resp && resp.ok && $li) {
+                $li.removeClass('cp-insight-item--accepted cp-insight-item--edited cp-insight-item--dismissed');
+                if (reviewStatus === 'accepted')  { $li.addClass('cp-insight-item--accepted'); }
+                if (reviewStatus === 'edited')    { $li.addClass('cp-insight-item--edited'); }
+                if (reviewStatus === 'dismissed') { $li.addClass('cp-insight-item--dismissed'); }
+            }
+        }).fail(function () {
+            console.warn('[copilot voice-scribe] review POST failed');
+        });
     };
 
     /* ── Open / Close ───────────────────────────────────────────────────── */
@@ -2208,6 +2444,10 @@
         CP._sessionText = '';
         CP.$transcript.empty();
         CP.$transcriptSection.prop('hidden', true);
+        if (CP.$insightList)  { CP.$insightList.empty(); }
+        if (CP.$insightRail)  { CP.$insightRail.prop('hidden', true); }
+        if (CP.$insightEmpty) { CP.$insightEmpty.prop('hidden', true); }
+        CP._voiceRenderedInsightIds = {};
         CP._updateSessionBadge('loading', 'Initializing');
     };
 

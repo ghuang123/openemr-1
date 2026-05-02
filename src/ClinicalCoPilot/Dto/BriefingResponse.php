@@ -51,6 +51,22 @@ final readonly class BriefingResponse
      *   cache_source_trace_id?: string|null
      * } $traceMetadata
      *        Metadata-only trace (no PHI, no chart content, no prompt or completion text).
+     * @param array{
+     *   today: list<array{id?: string, tier: string, text: string, source_flag_kind: string, source_record_id?: int|null}>,
+     *   attention: list<array{id?: string, tier: string, text: string, source_flag_kind: string, source_record_id?: int|null}>,
+     *   key_context: array{
+     *     active_problems: list<string>,
+     *     active_meds: list<string>,
+     *     allergies: list<array{name: string, severity: string}>,
+     *     last_vitals: array{date: string|null, bp: string|null, trend_summary: string|null}|null,
+     *     last_encounter_date: string|null
+     *   }
+     * }|null $structured
+     *        S12: structured 3-section payload that drives the JSON renderer in
+     *        panel.html.twig. Null when the legacy free-prose path is in use
+     *        (feature flag COPILOT_BRIEFING_JSON_SCHEMA_ENABLED=0). The
+     *        rendered text in {@see $briefing} stays the source of truth for
+     *        backward-compat clients.
      */
     public function __construct(
         public string $briefing,
@@ -62,6 +78,7 @@ final readonly class BriefingResponse
         public string $generatedAtUtc,
         public array $confidenceSignal,
         public array $traceMetadata,
+        public ?array $structured = null,
     ) {}
 
     /**
@@ -90,7 +107,18 @@ final readonly class BriefingResponse
      *       turn_index?: int,
      *       cached?: bool,
      *       cache_source_trace_id?: string|null
-     *     }
+     *     },
+     *     structured?: array{
+     *       today: list<array{id?: string, tier: string, text: string, source_flag_kind: string, source_record_id?: int|null}>,
+     *       attention: list<array{id?: string, tier: string, text: string, source_flag_kind: string, source_record_id?: int|null}>,
+     *       key_context: array{
+     *         active_problems: list<string>,
+     *         active_meds: list<string>,
+     *         allergies: list<array{name: string, severity: string}>,
+     *         last_vitals: array{date: string|null, bp: string|null, trend_summary: string|null}|null,
+     *         last_encounter_date: string|null
+     *       }
+     *     }|null
      * }
      */
     public function toArray(): array
@@ -105,6 +133,7 @@ final readonly class BriefingResponse
             'generated_at_utc'            => $this->generatedAtUtc,
             'confidence_signal'           => $this->confidenceSignal,
             'trace_metadata'              => $this->traceMetadata,
+            'structured'                  => $this->structured,
         ];
     }
 }

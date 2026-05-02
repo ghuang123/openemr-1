@@ -57,14 +57,22 @@ final class OpenRouterClient
      * transient error (network failure, 429, or 5xx).
      *
      * @param list<array{role: string, content: string}> $messages
+     * @param array{name: string, strict: bool, schema: array<string, mixed>}|null $responseSchema
+     *        S12: when provided, the request is sent with
+     *        response_format: {type: "json_schema", json_schema: $responseSchema}
+     *        which forces Sonnet 4.6 / Gemini 3.x to emit JSON conforming to
+     *        the schema. When null, the model is unconstrained (free prose).
      * @throws CoPilotException on network failure, API error, or timeout.
      */
-    public function complete(array $messages): LlmResponse
+    public function complete(array $messages, ?array $responseSchema = null): LlmResponse
     {
         // Mock mode: only when explicitly using mock-key with no local backend configured.
         if ($this->apiKey === 'mock-key' && $this->isOpenRouter) {
+            $mockText = $responseSchema !== null
+                ? '{"today":[],"attention":[],"key_context":{"active_problems":[],"active_meds":[],"allergies":[],"last_vitals":null,"last_encounter_date":null}}'
+                : 'This is a mocked clinical briefing based on the assembled chart evidence. Patient appears stable with routine follow-up needs.';
             return new LlmResponse(
-                text: "This is a mocked clinical briefing based on the assembled chart evidence. Patient appears stable with routine follow-up needs.",
+                text: $mockText,
                 inputTokens: 100,
                 outputTokens: 50,
                 modelId: 'mock-model-v1',
@@ -73,7 +81,7 @@ final class OpenRouterClient
         }
 
         try {
-            return $this->callModel($messages, $this->model);
+            return $this->callModel($messages, $this->model, $responseSchema);
         } catch (CoPilotException $e) {
             $fallback = self::FALLBACK_MODEL;
             if (!$this->isOpenRouter || $this->model === $fallback) {
@@ -84,22 +92,36 @@ final class OpenRouterClient
                 'fallback' => $fallback,
                 'reason'   => $e->getMessage(),
             ]);
-            return $this->callModel($messages, $fallback);
+            return $this->callModel($messages, $fallback, $responseSchema);
         }
     }
 
     /**
      * @param list<array{role: string, content: string}> $messages
+     * @param array{name: string, strict: bool, schema: array<string, mixed>}|null $responseSchema
      * @throws CoPilotException on network failure, non-retriable API error, or timeout.
      */
-    private function callModel(array $messages, string $model): LlmResponse
+    private function callModel(array $messages, string $model, ?array $responseSchema = null): LlmResponse
     {
-        $payload = json_encode([
+        $body = [
             'model'       => $model,
             'messages'    => $messages,
             'max_tokens'  => self::MAX_OUTPUT_TOKENS,
             'temperature' => 0.2,
-        ]);
+        ];
+        if ($responseSchema !== null) {
+            // OpenRouter accepts the OpenAI-style envelope and proxies it to
+            // every backend model that supports structured output (Sonnet,
+            // Gemini, GPT-4 family). On models that don't support it the
+            // provider returns a 4xx — we still surface that as a CoPilotException
+            // and the validator's deterministic fallback then renders the same
+            // 3-section shape so the doctor never sees a degraded layout.
+            $body['response_format'] = [
+                'type' => 'json_schema',
+                'json_schema' => $responseSchema,
+            ];
+        }
+        $payload = json_encode($body);
 
         if ($payload === false) {
             throw new CoPilotException('Failed to encode LLM request payload');

@@ -46,6 +46,22 @@ class EvidenceAssembler implements EvidenceSourceInterface
     private const MAX_PROCEDURES = 10;
 
     /**
+     * Maximum number of vitals readings retained per measure for trend analysis.
+     * Five is the smallest window that lets us compare "latest 3" against "the
+     * two before that" while still being short enough to keep the prompt
+     * compact.
+     */
+    private const MAX_VITAL_READINGS = 5;
+
+    /**
+     * Minimum percent change between the oldest and newest of the latest 3
+     * readings before a measure is classified as 'up' or 'down'. Anything
+     * below this band is reported as 'stable'. 10% is conservative — it
+     * skips noise but still catches a 130 → 145 mmHg systolic rise.
+     */
+    private const VITAL_TREND_CHANGE_THRESHOLD = 0.10;
+
+    /**
      * Phase 1 evidence types feature flag. Default-on (1): the four new slices
      * (immunizations, family history, social history, procedures) are real-world
      * useful and there is no reason to gate them by default. Set to '0' to skip
@@ -439,9 +455,16 @@ class EvidenceAssembler implements EvidenceSourceInterface
     }
 
     /**
-     * Fetches the single most recent vitals record for the patient.
+     * Fetches the last MAX_VITAL_READINGS vitals records for the patient and
+     * folds them into a single VitalsRecord with per-measure series and trend
+     * classification.
      *
-     * Returns an empty array when no vitals have been recorded.
+     * Backward compatibility: the top-level scalar fields (`bps`, `bpd`,
+     * `pulse`, `weight`, `BMI`, `temperature`, `date`) hold the LATEST value so
+     * existing verifier code (BP severity rule, freshness rule) continues to
+     * work without change. The new fields are additive.
+     *
+     * Returns null when no vitals have been recorded at all.
      *
      * @return array{
      *     date: string|null,
@@ -450,7 +473,20 @@ class EvidenceAssembler implements EvidenceSourceInterface
      *     weight: float|null,
      *     BMI: float|null,
      *     pulse: int|null,
-     *     temperature: float|null
+     *     temperature: float|null,
+     *     bps_series: list<array{date: string|null, value: float|int|null}>,
+     *     bpd_series: list<array{date: string|null, value: float|int|null}>,
+     *     weight_series: list<array{date: string|null, value: float|int|null}>,
+     *     bmi_series: list<array{date: string|null, value: float|int|null}>,
+     *     pulse_series: list<array{date: string|null, value: float|int|null}>,
+     *     temperature_series: list<array{date: string|null, value: float|int|null}>,
+     *     trend: array{
+     *         bp: 'up'|'down'|'stable'|'insufficient_data',
+     *         weight: 'up'|'down'|'stable'|'insufficient_data',
+     *         bmi: 'up'|'down'|'stable'|'insufficient_data',
+     *         pulse: 'up'|'down'|'stable'|'insufficient_data',
+     *         temperature: 'up'|'down'|'stable'|'insufficient_data'
+     *     }
      * }|null
      */
     protected function fetchRecentVitals(int $pid): ?array
@@ -467,26 +503,169 @@ class EvidenceAssembler implements EvidenceSourceInterface
                 JOIN forms fr ON fr.form_id = fv.id AND fr.formdir = 'vitals' AND fr.deleted = 0
                 WHERE fv.pid = ?
                 ORDER BY fv.date DESC, fv.id DESC
-                LIMIT 1";
+                LIMIT " . self::MAX_VITAL_READINGS;
 
         /** @var list<array<string, mixed>> $rows */
         $rows = QueryUtils::fetchRecords($sql, [$pid]);
 
+        return $this->buildVitalsFromRows($rows);
+    }
+
+    /**
+     * Builds the structured VitalsRecord (top-level latest scalars + per-measure
+     * series + per-measure trend) from raw form_vitals rows already ordered
+     * newest-first. Extracted as a protected method so isolated tests can
+     * exercise the trend classifier without a live DB.
+     *
+     * @param list<array<string, mixed>> $rows newest-first
+     * @return array{
+     *     date: string|null,
+     *     bps: int|null,
+     *     bpd: int|null,
+     *     weight: float|null,
+     *     BMI: float|null,
+     *     pulse: int|null,
+     *     temperature: float|null,
+     *     bps_series: list<array{date: string|null, value: float|int|null}>,
+     *     bpd_series: list<array{date: string|null, value: float|int|null}>,
+     *     weight_series: list<array{date: string|null, value: float|int|null}>,
+     *     bmi_series: list<array{date: string|null, value: float|int|null}>,
+     *     pulse_series: list<array{date: string|null, value: float|int|null}>,
+     *     temperature_series: list<array{date: string|null, value: float|int|null}>,
+     *     trend: array{
+     *         bp: 'up'|'down'|'stable'|'insufficient_data',
+     *         weight: 'up'|'down'|'stable'|'insufficient_data',
+     *         bmi: 'up'|'down'|'stable'|'insufficient_data',
+     *         pulse: 'up'|'down'|'stable'|'insufficient_data',
+     *         temperature: 'up'|'down'|'stable'|'insufficient_data'
+     *     }
+     * }|null
+     */
+    protected function buildVitalsFromRows(array $rows): ?array
+    {
         if ($rows === []) {
             return null;
         }
 
-        $row = $rows[0];
+        $bpsSeries  = [];
+        $bpdSeries  = [];
+        $weightSer  = [];
+        $bmiSeries  = [];
+        $pulseSer   = [];
+        $tempSeries = [];
+
+        foreach ($rows as $row) {
+            $date = isset($row['date']) && $row['date'] !== '' ? (string) $row['date'] : null;
+            $bpsSeries[]  = ['date' => $date, 'value' => self::scalarOrNullInt($row['bps'] ?? null)];
+            $bpdSeries[]  = ['date' => $date, 'value' => self::scalarOrNullInt($row['bpd'] ?? null)];
+            $weightSer[]  = ['date' => $date, 'value' => self::scalarOrNullFloat($row['weight'] ?? null)];
+            $bmiSeries[]  = ['date' => $date, 'value' => self::scalarOrNullFloat($row['BMI'] ?? null)];
+            $pulseSer[]   = ['date' => $date, 'value' => self::scalarOrNullInt($row['pulse'] ?? null)];
+            $tempSeries[] = ['date' => $date, 'value' => self::scalarOrNullFloat($row['temperature'] ?? null)];
+        }
+
+        $latest = $rows[0];
 
         return [
-            'date'        => isset($row['date']) && $row['date'] !== '' ? (string) $row['date'] : null,
-            'bps'         => isset($row['bps']) && $row['bps'] !== '' ? (int) $row['bps'] : null,
-            'bpd'         => isset($row['bpd']) && $row['bpd'] !== '' ? (int) $row['bpd'] : null,
-            'weight'      => isset($row['weight']) && $row['weight'] !== '' ? (float) $row['weight'] : null,
-            'BMI'         => isset($row['BMI']) && $row['BMI'] !== '' ? (float) $row['BMI'] : null,
-            'pulse'       => isset($row['pulse']) && $row['pulse'] !== '' ? (int) $row['pulse'] : null,
-            'temperature' => isset($row['temperature']) && $row['temperature'] !== '' ? (float) $row['temperature'] : null,
+            'date'        => isset($latest['date']) && $latest['date'] !== '' ? (string) $latest['date'] : null,
+            'bps'         => self::scalarOrNullInt($latest['bps'] ?? null),
+            'bpd'         => self::scalarOrNullInt($latest['bpd'] ?? null),
+            'weight'      => self::scalarOrNullFloat($latest['weight'] ?? null),
+            'BMI'         => self::scalarOrNullFloat($latest['BMI'] ?? null),
+            'pulse'       => self::scalarOrNullInt($latest['pulse'] ?? null),
+            'temperature' => self::scalarOrNullFloat($latest['temperature'] ?? null),
+            'bps_series'  => $bpsSeries,
+            'bpd_series'  => $bpdSeries,
+            'weight_series' => $weightSer,
+            'bmi_series'  => $bmiSeries,
+            'pulse_series' => $pulseSer,
+            'temperature_series' => $tempSeries,
+            'trend' => [
+                // BP is classified on systolic — the dominant driver of risk.
+                'bp'          => self::classifyTrend($bpsSeries),
+                'weight'      => self::classifyTrend($weightSer),
+                'bmi'         => self::classifyTrend($bmiSeries),
+                'pulse'       => self::classifyTrend($pulseSer),
+                'temperature' => self::classifyTrend($tempSeries),
+            ],
         ];
+    }
+
+    /**
+     * Classifies the trend of a series given as newest-first
+     * `[{date, value}, ...]`.
+     *
+     * Returns 'insufficient_data' unless the latest 3 entries all have a
+     * non-null numeric value. When 3+ valid entries exist, compares the
+     * newest value to the third-newest value and reports
+     * 'up' / 'down' / 'stable' based on `VITAL_TREND_CHANGE_THRESHOLD`.
+     *
+     * @param list<array{date: string|null, value: float|int|null}> $series
+     * @return 'up'|'down'|'stable'|'insufficient_data'
+     */
+    protected static function classifyTrend(array $series): string
+    {
+        $valid = [];
+        foreach ($series as $point) {
+            $value = $point['value'];
+            if (is_int($value) || is_float($value)) {
+                $valid[] = (float) $value;
+                if (count($valid) === 3) {
+                    break;
+                }
+            }
+        }
+        if (count($valid) < 3) {
+            return 'insufficient_data';
+        }
+
+        $newest = $valid[0];
+        $oldest = $valid[2];
+        if ($oldest === 0.0) {
+            // Avoid division-by-zero. A baseline of 0 in a vitals stream is
+            // not clinically meaningful; report stable rather than fabricate a
+            // direction from a degenerate baseline.
+            return 'stable';
+        }
+        $ratio = abs($newest - $oldest) / abs($oldest);
+        if ($ratio < self::VITAL_TREND_CHANGE_THRESHOLD) {
+            return 'stable';
+        }
+        return $newest > $oldest ? 'up' : 'down';
+    }
+
+    /**
+     * @param mixed $value
+     */
+    private static function scalarOrNullInt($value): ?int
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        if (is_int($value)) {
+            return $value;
+        }
+        if (is_numeric($value)) {
+            return (int) $value;
+        }
+        return null;
+    }
+
+    /**
+     * @param mixed $value
+     */
+    private static function scalarOrNullFloat($value): ?float
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        if (is_float($value) || is_int($value)) {
+            return (float) $value;
+        }
+        if (is_numeric($value)) {
+            return (float) $value;
+        }
+        return null;
     }
 
     /**

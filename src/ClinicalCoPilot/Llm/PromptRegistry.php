@@ -31,7 +31,22 @@ use OpenEMR\ClinicalCoPilot\Verification\ClaimFlagDomain;
 
 final class PromptRegistry
 {
-    public const VERSION = '1.4.0';
+    public const VERSION = '1.5.0';
+
+    /** S12: identifier emitted to OpenRouter as response_format.json_schema.name. */
+    public const BRIEFING_SCHEMA_NAME = 'openemr_clinical_briefing';
+
+    /** Maximum length for any free-text item field; mirrors validator's 200-char cap. */
+    public const TEXT_MAX_LENGTH = 200;
+
+    /** Maximum number of items in the TODAY section. */
+    public const TODAY_MAX_ITEMS = 5;
+
+    /** Maximum number of items in the ATTENTION section. */
+    public const ATTENTION_MAX_ITEMS = 8;
+
+    /** Maximum number of entries in the KEY CONTEXT lists (problems / meds / allergies). */
+    public const KEY_CONTEXT_MAX_ENTRIES = 8;
 
     private const SYSTEM_BASE = <<<'PROMPT'
 You are a clinical chart assistant helping a physician prepare for an outpatient visit.
@@ -67,6 +82,38 @@ Structure your response as:
 Use plain language suitable for a 30-second read before entering the exam room.
 PROMPT;
 
+    /**
+     * S12: JSON-schema-constrained briefing instructions. The model is told to
+     * emit ONLY the structured payload — no prose, no markdown, no commentary.
+     * Section semantics map directly to the urgency tiers from
+     * {@see \OpenEMR\ClinicalCoPilot\Verification\ClaimFlagKind::tier()}.
+     */
+    private const BRIEFING_SCHEMA_TASK = <<<'PROMPT'
+
+TASK: Generate a structured pre-visit briefing as a single JSON object.
+
+Output ONLY a JSON object that matches the schema. No prose. No markdown. No commentary. No code fences.
+
+The JSON has three sections:
+
+1. `today` — same-day, urgent attention items (red tier). Examples: BP in hypertensive-urgency range (≥180 systolic OR ≥110 diastolic), critical lab abnormality. Tier MUST be one of: "critical", "urgent", "standard". Keep at most 5 items. Each item's `text` ≤ 200 characters.
+
+2. `attention` — visit-day attention items but not life-threatening (amber tier). Examples: stage 1-2 hypertension, past-due reminders (mammogram, Tdap), allergies with undocumented reactions, medications with unknown start/end dates. Tier ∈ {"urgent","standard"}. At most 8 items. `text` ≤ 200 characters.
+
+3. `key_context` — routine context for the visit. Object with:
+   - `active_problems`: list of strings (max 8). Use the problem titles from chart data.
+   - `active_meds`: list of strings (max 8). Format "Name dose" if dose is on chart; otherwise just "Name".
+   - `allergies`: list of {name, severity}. severity ∈ {"severe","moderate","mild","unknown"}. Use "unknown" when reaction field is empty.
+   - `last_vitals`: {date, bp, trend_summary} or null. `bp` is "systolic/diastolic" only if both numbers appear in chart data; otherwise null. `trend_summary` is null unless multiple BP readings appear.
+   - `last_encounter_date`: ISO date or null when no prior encounter exists.
+
+Every `source_flag_kind` MUST be one of: "CriticalVitalSign", "ElevatedVitalSign", "PastDueReminder", "MissingReactionDetail", "MissingTemporalData", "NoteSourcedClaim", "NoEncounterBaseline", "StaleEvidence", "PatientContextLost", "Manual".
+
+`source_record_id` is the integer record id from the chart data when the item is anchored to a specific row (medication.id, allergy.id, etc.); null otherwise.
+
+If a verification flag exists in the chart-data block, it MUST appear in either `today` (critical tier) or `attention` (urgent/standard tier). Verification flags MUST NOT be silently dropped.
+PROMPT;
+
     private const CLARIFY_TASK = <<<'PROMPT'
 
 TASK: Answer the physician's follow-up question about a specific flagged chart item.
@@ -83,11 +130,20 @@ PROMPT;
     }
 
     /**
-     * Builds the system prompt for pre-visit briefing.
+     * Builds the legacy free-prose briefing system prompt. Retained for the
+     * COPILOT_BRIEFING_JSON_SCHEMA_ENABLED=0 path.
      */
     public static function buildBriefingSystemPrompt(): string
     {
         return self::SYSTEM_BASE . self::BRIEFING_TASK;
+    }
+
+    /**
+     * S12: builds the JSON-schema-constrained briefing system prompt.
+     */
+    public static function buildBriefingStructuredSystemPrompt(): string
+    {
+        return self::SYSTEM_BASE . self::BRIEFING_SCHEMA_TASK;
     }
 
     /**
@@ -96,6 +152,144 @@ PROMPT;
     public static function buildClarifySystemPrompt(): string
     {
         return self::SYSTEM_BASE . self::CLARIFY_TASK;
+    }
+
+    /**
+     * S12: builds the structured-briefing chat-completions messages array. The
+     * companion {@see getBriefingSchema()} provides the response_format payload
+     * that {@see \OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient::complete()}
+     * passes through to the API.
+     *
+     * @return list<array{role: string, content: string}>
+     */
+    public static function buildBriefingMessages(VerifiedBundle $bundle): array
+    {
+        return [
+            ['role' => 'system', 'content' => self::buildBriefingStructuredSystemPrompt()],
+            ['role' => 'user',   'content' => self::buildChartDataBlock($bundle)],
+        ];
+    }
+
+    /**
+     * S12: returns the JSON-Schema definition the LLM must adhere to under
+     * structured-output mode. Emits OpenAI-style strict mode (Sonnet 4.6 and
+     * Gemini 3.x both honour `additionalProperties: false`). Caps array
+     * lengths and string lengths so the validator's bounded-shape rules can
+     * never be violated by a happy-path generation.
+     *
+     * @return array{
+     *   name: string,
+     *   strict: bool,
+     *   schema: array<string, mixed>
+     * }
+     */
+    public static function getBriefingSchema(): array
+    {
+        $itemSchema = [
+            'type' => 'object',
+            'additionalProperties' => false,
+            'properties' => [
+                'id' => [
+                    'type' => 'string',
+                    'maxLength' => 64,
+                ],
+                'tier' => [
+                    'type' => 'string',
+                    'enum' => ['critical', 'urgent', 'standard'],
+                ],
+                'text' => [
+                    'type' => 'string',
+                    'maxLength' => self::TEXT_MAX_LENGTH,
+                ],
+                'source_flag_kind' => [
+                    'type' => 'string',
+                    'enum' => [
+                        'CriticalVitalSign',
+                        'ElevatedVitalSign',
+                        'PastDueReminder',
+                        'MissingReactionDetail',
+                        'MissingTemporalData',
+                        'NoteSourcedClaim',
+                        'NoEncounterBaseline',
+                        'StaleEvidence',
+                        'PatientContextLost',
+                        'Manual',
+                    ],
+                ],
+                'source_record_id' => [
+                    'type' => ['integer', 'null'],
+                ],
+            ],
+            'required' => ['tier', 'text', 'source_flag_kind'],
+        ];
+
+        return [
+            'name' => self::BRIEFING_SCHEMA_NAME,
+            'strict' => true,
+            'schema' => [
+                'type' => 'object',
+                'additionalProperties' => false,
+                'properties' => [
+                    'today' => [
+                        'type' => 'array',
+                        'maxItems' => self::TODAY_MAX_ITEMS,
+                        'items' => $itemSchema,
+                    ],
+                    'attention' => [
+                        'type' => 'array',
+                        'maxItems' => self::ATTENTION_MAX_ITEMS,
+                        'items' => $itemSchema,
+                    ],
+                    'key_context' => [
+                        'type' => 'object',
+                        'additionalProperties' => false,
+                        'properties' => [
+                            'active_problems' => [
+                                'type' => 'array',
+                                'maxItems' => self::KEY_CONTEXT_MAX_ENTRIES,
+                                'items' => ['type' => 'string', 'maxLength' => self::TEXT_MAX_LENGTH],
+                            ],
+                            'active_meds' => [
+                                'type' => 'array',
+                                'maxItems' => self::KEY_CONTEXT_MAX_ENTRIES,
+                                'items' => ['type' => 'string', 'maxLength' => self::TEXT_MAX_LENGTH],
+                            ],
+                            'allergies' => [
+                                'type' => 'array',
+                                'maxItems' => self::KEY_CONTEXT_MAX_ENTRIES,
+                                'items' => [
+                                    'type' => 'object',
+                                    'additionalProperties' => false,
+                                    'properties' => [
+                                        'name' => ['type' => 'string', 'maxLength' => self::TEXT_MAX_LENGTH],
+                                        'severity' => [
+                                            'type' => 'string',
+                                            'enum' => ['severe', 'moderate', 'mild', 'unknown'],
+                                        ],
+                                    ],
+                                    'required' => ['name', 'severity'],
+                                ],
+                            ],
+                            'last_vitals' => [
+                                'type' => ['object', 'null'],
+                                'additionalProperties' => false,
+                                'properties' => [
+                                    'date' => ['type' => ['string', 'null'], 'maxLength' => 32],
+                                    'bp'   => ['type' => ['string', 'null'], 'maxLength' => 16],
+                                    'trend_summary' => ['type' => ['string', 'null'], 'maxLength' => self::TEXT_MAX_LENGTH],
+                                ],
+                            ],
+                            'last_encounter_date' => [
+                                'type' => ['string', 'null'],
+                                'maxLength' => 32,
+                            ],
+                        ],
+                        'required' => ['active_problems', 'active_meds', 'allergies', 'last_vitals', 'last_encounter_date'],
+                    ],
+                ],
+                'required' => ['today', 'attention', 'key_context'],
+            ],
+        ];
     }
 
     /**
@@ -161,6 +355,31 @@ PROMPT;
             }
             if ($v['BMI'] !== null) {
                 $lines[] = '- BMI: ' . $v['BMI'];
+            }
+
+            // Trend block — only render measures with a directional verdict
+            // ('up' / 'down' / 'stable'). 'insufficient_data' is suppressed
+            // because saying so for every brand-new patient just adds noise.
+            $trend = $v['trend'] ?? null;
+            if (is_array($trend)) {
+                $directional = array_filter(
+                    $trend,
+                    static fn ($value): bool => $value === 'up' || $value === 'down' || $value === 'stable',
+                );
+                if ($directional !== []) {
+                    $lines[] = 'Trend (last 3 readings):';
+                    foreach ($directional as $measure => $direction) {
+                        $label = match ((string) $measure) {
+                            'bp'          => 'BP (systolic)',
+                            'weight'      => 'Weight',
+                            'bmi'         => 'BMI',
+                            'pulse'       => 'Pulse',
+                            'temperature' => 'Temperature',
+                            default       => (string) $measure,
+                        };
+                        $lines[] = '- ' . $label . ': ' . $direction;
+                    }
+                }
             }
         }
         $lines[] = '';

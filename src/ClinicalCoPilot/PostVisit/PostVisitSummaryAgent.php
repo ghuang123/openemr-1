@@ -315,10 +315,12 @@ class PostVisitSummaryAgent
      */
     protected function fetchTranscriptRows(string $sessionId): array
     {
+        // event_type list mirrors TranscriptPersistenceService::getConcatenatedTranscript
+        // — keep these in sync when adding new transcript-bearing event types.
         $sql = "SELECT event_type, content
                 FROM copilot_transcript_event
                 WHERE session_id = ?
-                  AND event_type IN ('final', 'injected_test')
+                  AND event_type IN ('final', 'injected_test', 'audio_chunk_transcribed')
                 ORDER BY source_timestamp_utc ASC, chunk_seq ASC, id ASC";
         return QueryUtils::fetchRecords($sql, [$sessionId], noLog: true);
     }
@@ -332,9 +334,24 @@ class PostVisitSummaryAgent
             return '';
         }
 
+        // Voice-scribe persists transcript rows encrypted via CryptoGen. Use
+        // decryptFromDatabase which is a passthrough for plaintext rows
+        // (older sessions, eval-injected rows) and only decrypts when the
+        // value carries the encryption prefix.
+        $crypto = new \OpenEMR\Common\Crypto\CryptoGen();
+
         $parts = [];
         foreach ($rows as $row) {
-            $content = is_string($row['content'] ?? null) ? trim($row['content']) : '';
+            $raw = is_string($row['content'] ?? null) ? $row['content'] : '';
+            if ($raw === '') {
+                continue;
+            }
+            try {
+                $content = trim($crypto->decryptFromDatabase($raw));
+            } catch (\Throwable $e) {
+                $this->logger->warning('PostVisitSummaryAgent: transcript row decrypt failed', ['exception' => $e]);
+                $content = trim($raw);
+            }
             if ($content !== '') {
                 $parts[] = $content;
             }

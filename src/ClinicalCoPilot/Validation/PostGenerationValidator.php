@@ -32,6 +32,7 @@ declare(strict_types=1);
 
 namespace OpenEMR\ClinicalCoPilot\Validation;
 
+use OpenEMR\ClinicalCoPilot\Llm\PromptRegistry;
 use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
 use OpenEMR\ClinicalCoPilot\Verification\ClaimFlagKind;
 use Psr\Log\LoggerInterface;
@@ -642,6 +643,30 @@ final class PostGenerationValidator
             $bmi = isset($vitals['BMI']) && is_numeric($vitals['BMI']) ? (float) $vitals['BMI'] : null;
             if ($bmi !== null && $this->isPlausibleBmi($bmi)) {
                 $lines[] = '• BMI: ' . rtrim(rtrim((string) $bmi, '0'), '.');
+            }
+            // Trend block — only render measures with a directional verdict
+            // ('up' / 'down' / 'stable'). 'insufficient_data' is suppressed to
+            // avoid noise for first-time-on-record patients.
+            $trend = isset($vitals['trend']) && is_array($vitals['trend']) ? $vitals['trend'] : null;
+            if ($trend !== null) {
+                $directional = array_filter(
+                    $trend,
+                    static fn ($value): bool => $value === 'up' || $value === 'down' || $value === 'stable',
+                );
+                if ($directional !== []) {
+                    $lines[] = '• Trend (last 3 readings):';
+                    foreach ($directional as $measure => $direction) {
+                        $label = match ((string) $measure) {
+                            'bp'          => 'BP (systolic)',
+                            'weight'      => 'Weight',
+                            'bmi'         => 'BMI',
+                            'pulse'       => 'Pulse',
+                            'temperature' => 'Temperature',
+                            default       => (string) $measure,
+                        };
+                        $lines[] = '   - ' . $label . ': ' . $direction;
+                    }
+                }
             }
             $lines[] = '';
         }

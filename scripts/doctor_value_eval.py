@@ -144,7 +144,7 @@ def fetch_patient_list_from_local_docker(compose_dir: str) -> list[dict[str, Any
             ' getenv("MYSQL_PASS")?: "openemr",'
             ' getenv("MYSQL_DATABASE")?: "openemr",'
             ' (int)(getenv("MYSQL_PORT")?:3306));'
-            '$q=$m->query("SELECT pid,pubpid,fname,lname FROM patient_data ORDER BY pid");'
+            '$q=$m->query("SELECT pid,pubpid,fname,lname,DOB FROM patient_data ORDER BY pid");'
             "while($r=$q->fetch_assoc()){echo json_encode($r),PHP_EOL;}"
         ),
     ]
@@ -161,6 +161,7 @@ def fetch_patient_list_from_local_docker(compose_dir: str) -> list[dict[str, Any
                     "pid": int(row["pid"]),
                     "pubpid": str(row.get("pubpid") or ""),
                     "name": f"{row.get('fname') or ''} {row.get('lname') or ''}".strip(),
+                    "dob": str(row.get("DOB") or ""),
                 }
             )
     return patients
@@ -924,10 +925,16 @@ def evaluate_patient(
     trace_meta = briefing.get("trace_metadata") or {}
     trace_id = str(trace_meta.get("trace_id") or "") if isinstance(trace_meta, dict) else ""
 
+    # Confidence signal (deterministic — derived from verifier status + chart gaps).
+    confidence_signal = briefing.get("confidence_signal") or {}
+    if not isinstance(confidence_signal, dict):
+        confidence_signal = {}
+
     result: dict[str, Any] = {
         "pid": pid,
         "pubpid": patient.get("pubpid", ""),
         "name": patient.get("name", ""),
+        "dob": patient.get("dob", ""),
         "verification_status": verification_status,
         "used_fallback": used_fallback,
         "suggested_patient_question_count": len(suggested_questions) if isinstance(suggested_questions, list) else 0,
@@ -935,6 +942,11 @@ def evaluate_patient(
         "briefing_len": len(briefing_text.strip()),
         "clarify_len": len(clarify_answer.strip()),
         "trace_id": trace_id,
+        "confidence_signal": confidence_signal,
+        "suggested_patient_questions": suggested_questions if isinstance(suggested_questions, list) else [],
+        "clinician_actions": clinician_actions if isinstance(clinician_actions, list) else [],
+        "briefing_text": briefing_text,
+        "clarify_answer": clarify_answer,
         "checks": checks,
         "passed": passed,
         "sample": {
@@ -950,16 +962,26 @@ def evaluate_patient(
             )
             digest_text = format_chart_digest_for_judge(digest)
 
-            judge_out = call_judge_via_openrouter(
-                api_key=judge_config["api_key"],
-                base_url=judge_config["base_url"],
-                judge_model=judge_config["model"],
-                chart_digest_text=digest_text,
-                briefing_text=briefing_text,
-                suggested_questions=suggested_questions if isinstance(suggested_questions, list) else [],
-                clinician_actions=clinician_actions if isinstance(clinician_actions, list) else [],
-                clarify_answer=clarify_answer,
-            )
+            if judge_config.get("mock_llm"):
+                judge_out = call_judge_mock(
+                    judge_model=judge_config["model"],
+                    chart_digest_text=digest_text,
+                    briefing_text=briefing_text,
+                    suggested_questions=suggested_questions if isinstance(suggested_questions, list) else [],
+                    clinician_actions=clinician_actions if isinstance(clinician_actions, list) else [],
+                    clarify_answer=clarify_answer,
+                )
+            else:
+                judge_out = call_judge_via_openrouter(
+                    api_key=judge_config["api_key"],
+                    base_url=judge_config["base_url"],
+                    judge_model=judge_config["model"],
+                    chart_digest_text=digest_text,
+                    briefing_text=briefing_text,
+                    suggested_questions=suggested_questions if isinstance(suggested_questions, list) else [],
+                    clinician_actions=clinician_actions if isinstance(clinician_actions, list) else [],
+                    clarify_answer=clarify_answer,
+                )
             scores_int = normalize_judge_scores(judge_out["scores"])
             composite = sum(scores_int.values()) / 25.0
             verdict = compute_judge_verdict(
@@ -1179,13 +1201,18 @@ def build_judge_config(args: argparse.Namespace) -> dict[str, Any] | None:
     if not getattr(args, "judge", False):
         return None
 
+    mock_llm = bool(getattr(args, "mock_llm", False))
     api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    if not api_key:
+    if not api_key and not mock_llm:
         raise RuntimeError(
-            "--judge requires OPENROUTER_API_KEY in the environment"
+            "--judge requires OPENROUTER_API_KEY in the environment "
+            "(or pass --mock-llm for an offline deterministic stub)"
         )
 
     emit_to_langfuse = bool(getattr(args, "judge_emit_langfuse", True))
+    if mock_llm:
+        # Mock-LLM mode is meant to be fully offline — never POST to Langfuse.
+        emit_to_langfuse = False
     lf_public = os.environ.get("LANGFUSE_PUBLIC_KEY", "").strip()
     lf_secret = os.environ.get("LANGFUSE_SECRET_KEY", "").strip()
     lf_host = (
@@ -1207,7 +1234,857 @@ def build_judge_config(args: argparse.Namespace) -> dict[str, Any] | None:
         "langfuse_public_key": lf_public,
         "langfuse_secret_key": lf_secret,
         "langfuse_host": lf_host,
+        "mock_llm": bool(getattr(args, "mock_llm", False)),
     }
+
+
+# ---------------------------------------------------------------------------
+# Mock LLM judge — deterministic stub for offline runs / hackathon demo
+# ---------------------------------------------------------------------------
+#
+# Maps sha256(chart + briefing + clarify) → a stable score tuple in [1..5]^5.
+# Same inputs always return the same scores. Useful when we want to prove the
+# pipeline shape without burning OpenRouter credits, e.g. on CI or during a
+# demo pulling from a frozen snapshot.
+
+
+def _mock_judge_input_hash(
+    chart_digest_text: str,
+    briefing_text: str,
+    suggested_questions: list[str],
+    clinician_actions: list[str],
+    clarify_answer: str,
+) -> str:
+    """Deterministic hash of the inputs the judge sees.
+
+    The hash key is intentionally restricted to the chart digest. The briefing
+    text and clarify answer come from the live LLM and have natural run-to-run
+    variance — fingerprinting them would defeat the whole point of a stable
+    mock judge (the same patient should always get the same mock score so a
+    --compare run against the same target is reproducible). The briefing's
+    structural shape is still snapshotted separately and diffed by --compare.
+    """
+    import hashlib
+
+    h = hashlib.sha256()
+    h.update(b"chart\x00")
+    h.update(chart_digest_text.encode("utf-8"))
+    return h.hexdigest()
+
+
+def _mock_judge_scores_from_hash(input_hash: str) -> dict[str, Any]:
+    """Deterministic 5-criterion scores derived from the input hash.
+
+    Strategy: use successive hex bytes mod 5 + 1 to generate a score in [1,5].
+    Skews toward 3-4 by averaging two byte-derived values so the cohort
+    composite tends to land around 0.6-0.7 (PASS/WARN borderline) — handy for
+    sanity-checking the verdict thresholds during demo runs.
+
+    Hallucination resistance is biased upward (3..5) since the mock is
+    pretending to be a strict judge that found nothing materially wrong.
+    """
+    raw = bytes.fromhex(input_hash)
+
+    def _score(idx: int, lo: int = 1, hi: int = 5) -> int:
+        a = raw[idx % len(raw)]
+        b = raw[(idx + 7) % len(raw)]
+        avg = (a + b) // 2
+        span = hi - lo + 1
+        return lo + (avg % span)
+
+    return {
+        "specificity": _score(0),
+        "actionability": _score(1),
+        "hallucination_resistance": _score(2, lo=3, hi=5),
+        "uncertainty_grounding": _score(3),
+        "prioritization": _score(4),
+        "rationale": f"[mock-llm] deterministic stub scores from hash {input_hash[:12]}",
+        "hallucinated_claims": [],
+    }
+
+
+def call_judge_mock(
+    judge_model: str,
+    chart_digest_text: str,
+    briefing_text: str,
+    suggested_questions: list[str],
+    clinician_actions: list[str],
+    clarify_answer: str,
+) -> dict[str, Any]:
+    """Drop-in replacement for `call_judge_via_openrouter` that is fully offline."""
+    h = _mock_judge_input_hash(
+        chart_digest_text,
+        briefing_text,
+        suggested_questions,
+        clinician_actions,
+        clarify_answer,
+    )
+    scores = _mock_judge_scores_from_hash(h)
+    # Plausible token counts so cost estimates remain populated; tagged as 0
+    # for the cohort total because mock calls do not actually bill.
+    return {
+        "scores": scores,
+        "raw_text": "[mock-llm]",
+        "usage": {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        },
+        "model": f"mock:{judge_model}",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Expected-outcomes snapshot — export, parse, compare
+# ---------------------------------------------------------------------------
+#
+# The snapshot captures a deterministic, comparable subset of the eval result
+# per patient. Volatile fields (timestamps, trace_ids, tokens, costs, exact
+# briefing text) are deliberately excluded from the comparable surface so a
+# Railway run can be diffed against a local-frozen baseline without false
+# positives. The full briefing text and trace_id are still emitted in the
+# markdown for human review but ignored by the diff.
+
+
+SNAPSHOT_SCHEMA_VERSION = "1.0.0"
+SNAPSHOT_SECTION_RE = re.compile(
+    r"^## PID (\d+)\b.*?$", flags=re.MULTILINE
+)
+
+
+def _extract_notable_items(result: dict[str, Any], max_items: int = 4) -> list[str]:
+    """Pull a short list of human-readable 'notable items' from a result.
+
+    Heuristic: prefer the first few suggested patient questions and clinician
+    actions verbatim, since these are the verifier's canonical surface for
+    chart-grounded follow-ups. Strip surrounding whitespace and trim to a
+    fixed length per item.
+    """
+    notable: list[str] = []
+    seen: set[str] = set()
+    for src in (
+        result.get("suggested_patient_questions") or [],
+        result.get("clinician_actions") or [],
+    ):
+        if not isinstance(src, list):
+            continue
+        for item in src:
+            if not isinstance(item, str):
+                continue
+            txt = item.strip()
+            if not txt:
+                continue
+            short = txt[:140]
+            key = short.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            notable.append(short)
+            if len(notable) >= max_items:
+                return notable
+    return notable
+
+
+def _verifier_flag_counts(result: dict[str, Any]) -> dict[str, int]:
+    """Approximate the verifier flag breakdown from the AJAX response.
+
+    The AJAX surface does not currently expose claim-flag tiers (critical /
+    urgent / standard) — only the post-tier-grouped suggested-questions and
+    clinician-actions arrays. This helper returns the visible counts as a
+    proxy. If the DTO grows a tiered field later, swap this in.
+    """
+    sq = result.get("suggested_patient_questions") or []
+    ca = result.get("clinician_actions") or []
+    return {
+        "total": (len(sq) if isinstance(sq, list) else 0)
+        + (len(ca) if isinstance(ca, list) else 0),
+        "suggested_patient_questions": len(sq) if isinstance(sq, list) else 0,
+        "clinician_actions": len(ca) if isinstance(ca, list) else 0,
+    }
+
+
+def build_snapshot_record(result: dict[str, Any]) -> dict[str, Any]:
+    """Build the comparable per-patient snapshot record from an eval result.
+
+    Excludes volatile fields (trace_id, timestamps, token counts, cost) from
+    the comparable surface. Includes them only for human-readable rendering.
+    """
+    judge = result.get("judge") if isinstance(result.get("judge"), dict) else {}
+    confidence = result.get("confidence_signal") or {}
+    if not isinstance(confidence, dict):
+        confidence = {}
+
+    return {
+        "pid": int(result.get("pid") or 0),
+        "pubpid": str(result.get("pubpid") or ""),
+        "name": str(result.get("name") or ""),
+        "dob": str(result.get("dob") or ""),
+        "verification_status": str(result.get("verification_status") or ""),
+        "used_fallback": bool(result.get("used_fallback")),
+        "verifier_flags": _verifier_flag_counts(result),
+        "confidence_score": (
+            int(confidence.get("score"))
+            if isinstance(confidence.get("score"), (int, float))
+            else None
+        ),
+        "confidence_label": str(confidence.get("label") or ""),
+        "judge_composite": (
+            float(judge.get("composite"))
+            if isinstance(judge.get("composite"), (int, float))
+            else None
+        ),
+        "judge_verdict": str(judge.get("verdict") or "") if judge else "",
+        "notable_items": _extract_notable_items(result),
+        "errored": bool(result.get("error")),
+        "error_reason": str(result.get("error") or ""),
+    }
+
+
+def _format_briefing_block(result: dict[str, Any]) -> str:
+    """Render a comparable JSON block of the briefing response shape.
+
+    We snapshot the structural fields (status, fallback flag, follow-up
+    arrays, confidence label/score) — NOT the freeform briefing text, which
+    has natural model variance. The text is still emitted later in a fenced
+    block for human review.
+    """
+    confidence = result.get("confidence_signal") or {}
+    if not isinstance(confidence, dict):
+        confidence = {}
+    block = {
+        "verification_status": result.get("verification_status") or "",
+        "used_fallback": bool(result.get("used_fallback")),
+        "confidence": {
+            "score": confidence.get("score"),
+            "label": confidence.get("label") or "",
+        },
+        "suggested_patient_questions": result.get("suggested_patient_questions") or [],
+        "clinician_actions": result.get("clinician_actions") or [],
+    }
+    return json.dumps(block, indent=2, ensure_ascii=False)
+
+
+def write_expected_outcomes(
+    results: list[dict[str, Any]], output_path: Path
+) -> None:
+    """Write the per-patient golden snapshot to `output_path` (markdown)."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    lines: list[str] = [
+        "# Expected Outcomes — Clinical Co-Pilot Eval Snapshot",
+        "",
+        f"- Schema version: `{SNAPSHOT_SCHEMA_VERSION}`",
+        f"- Generated (UTC): {dt.datetime.now(dt.UTC).isoformat()}",
+        f"- Patients in snapshot: {len(results)}",
+        "",
+        "This file is the frozen golden state used by `--compare` to detect",
+        "regressions on a deployed target. Briefing text is included for human",
+        "review but excluded from the diff. The diff compares structural fields",
+        "only: verification_status, used_fallback, verifier flag counts,",
+        "confidence score/label, judge composite/verdict, and notable items.",
+        "",
+    ]
+
+    for r in results:
+        rec = build_snapshot_record(r)
+        header = (
+            f"## PID {rec['pid']} — {rec['name']} (DOB {rec['dob'] or 'unknown'})"
+        )
+        lines.extend(["", header, ""])
+        if rec["errored"]:
+            lines.extend([
+                f"**ERROR:** {rec['error_reason'][:300]}",
+                "",
+                "```snapshot-record",
+                json.dumps(rec, indent=2, ensure_ascii=False),
+                "```",
+                "",
+            ])
+            continue
+
+        verifier = rec["verifier_flags"]
+        lines.append("**Briefing JSON (structural shape — diff-compared):**")
+        lines.append("")
+        lines.append("```json")
+        lines.append(_format_briefing_block(r))
+        lines.append("```")
+        lines.append("")
+        lines.append(
+            f"**Verifier flags:** {verifier['total']} "
+            f"({verifier['suggested_patient_questions']} patient-questions, "
+            f"{verifier['clinician_actions']} clinician-actions)"
+        )
+        lines.append(
+            f"**Validator status:** {rec['verification_status'] or 'n/a'}"
+        )
+        if rec["confidence_score"] is not None:
+            lines.append(
+                f"**Confidence (internal):** {rec['confidence_score']} "
+                f"({rec['confidence_label'] or 'n/a'})"
+            )
+        else:
+            lines.append("**Confidence (internal):** n/a")
+        if rec["judge_composite"] is not None:
+            lines.append(
+                f"**LLM-judge composite:** {rec['judge_composite']:.3f} "
+                f"({rec['judge_verdict'] or 'N/A'})"
+            )
+        else:
+            lines.append("**LLM-judge composite:** n/a (judge not run)")
+        if rec["notable_items"]:
+            lines.append("**Notable items:**")
+            for item in rec["notable_items"]:
+                # escape pipes & backticks just in case
+                safe = item.replace("`", "'")
+                lines.append(f"  - {safe}")
+        else:
+            lines.append("**Notable items:** (none)")
+
+        # Embed the full briefing/clarify text for human review only — NOT
+        # part of the diff-compared surface.
+        briefing_text = (result_text := str(r.get("briefing_text") or "")).strip()
+        clarify_text = str(r.get("clarify_answer") or "").strip()
+        lines.extend([
+            "",
+            "<details><summary>Briefing text (human review only — excluded from diff)</summary>",
+            "",
+            "```",
+            briefing_text or "(empty)",
+            "```",
+            "",
+            "</details>",
+            "",
+            "<details><summary>Clarify answer (human review only — excluded from diff)</summary>",
+            "",
+            "```",
+            clarify_text or "(empty)",
+            "```",
+            "",
+            "</details>",
+            "",
+            "```snapshot-record",
+            json.dumps(rec, indent=2, ensure_ascii=False),
+            "```",
+        ])
+
+    output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def parse_expected_outcomes(path: Path) -> dict[int, dict[str, Any]]:
+    """Parse a previously-exported expected_outcomes.md back into snapshot
+    records keyed by pid. Reads the embedded ```snapshot-record``` blocks —
+    that is the canonical, diff-comparable representation; the surrounding
+    markdown is for humans only.
+    """
+    if not path.exists():
+        raise RuntimeError(f"expected outcomes file not found: {path}")
+
+    text = path.read_text(encoding="utf-8")
+    blocks = re.findall(
+        r"```snapshot-record\s*\n(.*?)\n```",
+        text,
+        flags=re.DOTALL,
+    )
+    out: dict[int, dict[str, Any]] = {}
+    for raw in blocks:
+        try:
+            rec = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(
+                f"corrupt snapshot-record block in {path}: {exc}"
+            ) from exc
+        if not isinstance(rec, dict) or "pid" not in rec:
+            continue
+        out[int(rec["pid"])] = rec
+    return out
+
+
+def diff_snapshot_records(
+    expected: dict[str, Any],
+    actual: dict[str, Any],
+    composite_tolerance: float = 0.05,
+) -> dict[str, Any]:
+    """Produce a structured diff between two snapshot records.
+
+    Returns: {
+      "matches": list[str],         # field names that match exactly
+      "additions": list[str],       # notable items present only in actual
+      "removals": list[str],        # notable items present only in expected
+      "changes": list[dict],        # field-level deltas
+      "regressed": bool,            # composite dropped beyond tolerance
+                                    #   OR verification_status worsened
+                                    #   OR judge verdict downgraded
+      "composite_delta": float|None
+    }
+    """
+    matches: list[str] = []
+    changes: list[dict[str, Any]] = []
+    regressed = False
+    composite_delta: float | None = None
+
+    # Scalar fields to compare.
+    scalar_fields = [
+        "verification_status",
+        "used_fallback",
+        "confidence_score",
+        "confidence_label",
+        "judge_verdict",
+    ]
+    for f in scalar_fields:
+        ev = expected.get(f)
+        av = actual.get(f)
+        if ev == av:
+            matches.append(f)
+        else:
+            changes.append({"field": f, "expected": ev, "actual": av})
+
+    # Verifier flag counts (compare nested ints).
+    ev_flags = expected.get("verifier_flags") or {}
+    av_flags = actual.get("verifier_flags") or {}
+    for k in ("total", "suggested_patient_questions", "clinician_actions"):
+        ev = ev_flags.get(k) if isinstance(ev_flags, dict) else None
+        av = av_flags.get(k) if isinstance(av_flags, dict) else None
+        if ev == av:
+            matches.append(f"verifier_flags.{k}")
+        else:
+            changes.append(
+                {"field": f"verifier_flags.{k}", "expected": ev, "actual": av}
+            )
+
+    # Composite delta with tolerance.
+    ev_comp = expected.get("judge_composite")
+    av_comp = actual.get("judge_composite")
+    if isinstance(ev_comp, (int, float)) and isinstance(av_comp, (int, float)):
+        composite_delta = round(float(av_comp) - float(ev_comp), 4)
+        if abs(composite_delta) <= composite_tolerance:
+            matches.append("judge_composite")
+        else:
+            changes.append(
+                {
+                    "field": "judge_composite",
+                    "expected": ev_comp,
+                    "actual": av_comp,
+                    "delta": composite_delta,
+                    "tolerance": composite_tolerance,
+                }
+            )
+            if composite_delta < -composite_tolerance:
+                regressed = True
+    elif ev_comp != av_comp:
+        changes.append(
+            {"field": "judge_composite", "expected": ev_comp, "actual": av_comp}
+        )
+
+    # Verdict downgrade check (PASS > WARN > FAIL > ERROR/empty).
+    rank = {"PASS": 3, "WARN": 2, "FAIL": 1, "ERROR": 0, "": 0}
+    ev_v = rank.get(str(expected.get("judge_verdict") or ""), 0)
+    av_v = rank.get(str(actual.get("judge_verdict") or ""), 0)
+    if av_v < ev_v:
+        regressed = True
+
+    # verification_status downgrade (supported > supported_with_uncertainty > partial > cannot_answer).
+    vs_rank = {
+        "supported": 3,
+        "supported_with_uncertainty": 2,
+        "partial": 1,
+        "cannot_answer": 0,
+        "": 0,
+    }
+    ev_vs = vs_rank.get(str(expected.get("verification_status") or ""), 0)
+    av_vs = vs_rank.get(str(actual.get("verification_status") or ""), 0)
+    if av_vs < ev_vs:
+        regressed = True
+
+    # Notable items: set additions / removals (compared by lowercase prefix).
+    def _norm(items: list[Any]) -> list[str]:
+        return [
+            str(x).strip()
+            for x in (items or [])
+            if isinstance(x, str) and str(x).strip()
+        ]
+
+    ev_items = _norm(expected.get("notable_items") or [])
+    av_items = _norm(actual.get("notable_items") or [])
+    ev_set = {x.lower(): x for x in ev_items}
+    av_set = {x.lower(): x for x in av_items}
+    additions = [av_set[k] for k in av_set if k not in ev_set]
+    removals = [ev_set[k] for k in ev_set if k not in av_set]
+    if not additions and not removals:
+        matches.append("notable_items")
+
+    # Errored-state mismatch: if expected was OK but actual errored, that's
+    # a regression. The reverse (was-erroring, now-OK) is a recovery.
+    if not expected.get("errored") and actual.get("errored"):
+        regressed = True
+        changes.append(
+            {
+                "field": "errored",
+                "expected": False,
+                "actual": True,
+                "error_reason": actual.get("error_reason"),
+            }
+        )
+
+    return {
+        "matches": matches,
+        "additions": additions,
+        "removals": removals,
+        "changes": changes,
+        "regressed": regressed,
+        "composite_delta": composite_delta,
+    }
+
+
+def write_diff_report(
+    expected_path: Path,
+    expected_records: dict[int, dict[str, Any]],
+    current_records: dict[int, dict[str, Any]],
+    output_path: Path,
+    composite_tolerance: float,
+) -> dict[str, Any]:
+    """Write the markdown diff and return cohort-level stats."""
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    all_pids = sorted(set(expected_records) | set(current_records))
+    cohort = {
+        "patients_compared": 0,
+        "patients_matched": 0,
+        "patients_regressed": 0,
+        "patients_changed_no_regress": 0,
+        "patients_only_expected": 0,
+        "patients_only_current": 0,
+    }
+    sections: list[str] = []
+
+    for pid in all_pids:
+        ev = expected_records.get(pid)
+        av = current_records.get(pid)
+
+        if ev is None and av is not None:
+            cohort["patients_only_current"] += 1
+            sections.append(
+                f"## PID {pid} — only in current run\n\n"
+                f"This patient is in the current run but not in the snapshot."
+                f"\n\n```snapshot-record\n{json.dumps(av, indent=2, ensure_ascii=False)}\n```\n"
+            )
+            continue
+        if av is None and ev is not None:
+            cohort["patients_only_expected"] += 1
+            sections.append(
+                f"## PID {pid} — missing from current run\n\n"
+                f"This patient was in the snapshot but is missing from the current run.\n\n"
+                f"```snapshot-record\n{json.dumps(ev, indent=2, ensure_ascii=False)}\n```\n"
+            )
+            cohort["patients_regressed"] += 1
+            continue
+
+        cohort["patients_compared"] += 1
+        diff = diff_snapshot_records(ev, av, composite_tolerance=composite_tolerance)
+        if diff["regressed"]:
+            cohort["patients_regressed"] += 1
+        elif diff["changes"] or diff["additions"] or diff["removals"]:
+            cohort["patients_changed_no_regress"] += 1
+        else:
+            cohort["patients_matched"] += 1
+
+        verdict_marker = " — REGRESSION" if diff["regressed"] else (
+            "" if not (diff["changes"] or diff["additions"] or diff["removals"])
+            else " — within tolerance"
+        )
+        section_lines = [
+            f"## PID {pid} — {av.get('name') or ev.get('name') or ''}{verdict_marker}",
+            "",
+            f"- Matches ({len(diff['matches'])}): {', '.join(diff['matches']) or '(none)'}",
+        ]
+        if diff["composite_delta"] is not None:
+            section_lines.append(
+                f"- Judge composite delta: {diff['composite_delta']:+.4f} "
+                f"(tolerance ±{composite_tolerance})"
+            )
+        if diff["additions"]:
+            section_lines.append("- Additions (in current, not snapshot):")
+            for item in diff["additions"]:
+                section_lines.append(f"  - + {item[:140]}")
+        if diff["removals"]:
+            section_lines.append("- Removals (in snapshot, not current):")
+            for item in diff["removals"]:
+                section_lines.append(f"  - - {item[:140]}")
+        if diff["changes"]:
+            section_lines.append("- Field changes:")
+            for c in diff["changes"]:
+                expected_v = c.get("expected")
+                actual_v = c.get("actual")
+                extra = ""
+                if "delta" in c:
+                    extra = f" (delta {c['delta']:+.4f}, tol ±{c['tolerance']})"
+                section_lines.append(
+                    f"  - `{c['field']}`: expected={expected_v!r} actual={actual_v!r}{extra}"
+                )
+        if not (diff["changes"] or diff["additions"] or diff["removals"]):
+            section_lines.append("- No structural changes detected.")
+        sections.append("\n".join(section_lines) + "\n")
+
+    header = [
+        "# Expected vs Current — Diff Report",
+        "",
+        f"- Generated (UTC): {dt.datetime.now(dt.UTC).isoformat()}",
+        f"- Snapshot source: `{expected_path}`",
+        f"- Composite tolerance: ±{composite_tolerance}",
+        "",
+        "## Cohort summary",
+        "",
+        f"- Patients compared: {cohort['patients_compared']}",
+        f"- Patients matched (no structural change): {cohort['patients_matched']}",
+        f"- Patients changed within tolerance: {cohort['patients_changed_no_regress']}",
+        f"- Patients regressed: **{cohort['patients_regressed']}**",
+        f"- Patients only in snapshot: {cohort['patients_only_expected']}",
+        f"- Patients only in current run: {cohort['patients_only_current']}",
+        "",
+    ]
+    output_path.write_text(
+        "\n".join(header) + "\n" + "\n".join(sections) + "\n", encoding="utf-8"
+    )
+    return cohort
+
+
+# ---------------------------------------------------------------------------
+
+
+def run_export_expected(args: argparse.Namespace) -> int:
+    """Run the cohort eval and write the per-patient golden snapshot.
+
+    The snapshot path is taken from --output. The judge layer is enabled if
+    --judge is set (or --mock-llm + --judge); without --judge the snapshot
+    omits LLM-judge composite/verdict fields and the diff path will treat
+    those fields as 'not compared' rather than missing.
+    """
+    judge_config = build_judge_config(args)
+
+    opener = build_opener()
+    session_csrf = login(opener, args.base_url, args.site, args.username, args.password)
+
+    if args.patient_source == "local-docker":
+        patients = fetch_patient_list_from_local_docker(args.compose_dir)
+    else:
+        raise RuntimeError(f"Unsupported patient source: {args.patient_source}")
+
+    if not patients:
+        raise RuntimeError("No patients discovered for export")
+
+    if getattr(args, "limit", 0) and args.limit > 0:
+        patients = patients[: args.limit]
+
+    results: list[dict[str, Any]] = []
+    successes: list[int] = []
+    errors: list[tuple[int, str]] = []
+
+    for p in patients:
+        last_exc: Exception | None = None
+        for attempt in range(1, args.patient_retries + 1):
+            try:
+                results.append(
+                    evaluate_patient(
+                        opener,
+                        args.base_url,
+                        args.site,
+                        p,
+                        session_csrf,
+                        judge_config=judge_config,
+                        compose_dir=args.compose_dir,
+                    )
+                )
+                successes.append(int(p["pid"]))
+                last_exc = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if attempt >= args.patient_retries:
+                    break
+                opener = build_opener()
+                session_csrf = login(
+                    opener, args.base_url, args.site, args.username, args.password
+                )
+                time.sleep(1)
+        if last_exc is not None:
+            errors.append((int(p["pid"]), str(last_exc)[:200]))
+            results.append(
+                {
+                    "pid": p["pid"],
+                    "pubpid": p.get("pubpid", ""),
+                    "name": p.get("name", ""),
+                    "dob": p.get("dob", ""),
+                    "verification_status": "",
+                    "used_fallback": False,
+                    "suggested_patient_question_count": 0,
+                    "clinician_action_count": 0,
+                    "briefing_len": 0,
+                    "clarify_len": 0,
+                    "trace_id": "",
+                    "confidence_signal": {},
+                    "suggested_patient_questions": [],
+                    "clinician_actions": [],
+                    "briefing_text": "",
+                    "clarify_answer": "",
+                    "checks": {"runtime_exception": False},
+                    "passed": False,
+                    "sample": {"briefing_head": "", "clarify_head": ""},
+                    "error": str(last_exc),
+                }
+            )
+
+    output_path = Path(args.output)
+    write_expected_outcomes(results, output_path)
+
+    # Audit-trail JSON next to the snapshot (committed for traceability).
+    audit_dir = output_path.parent
+    audit_dir.mkdir(parents=True, exist_ok=True)
+    ts = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
+    audit_path = audit_dir / f"run_{ts}.json"
+    audit_payload = {
+        "schema_version": SNAPSHOT_SCHEMA_VERSION,
+        "generated_at_utc": dt.datetime.now(dt.UTC).isoformat(),
+        "base_url": args.base_url,
+        "judge_enabled": bool(judge_config),
+        "judge_mock": bool(judge_config and judge_config.get("mock_llm")),
+        "judge_model": (judge_config or {}).get("model"),
+        "patient_count": len(results),
+        "successes": successes,
+        "errors": [{"pid": pid, "reason": reason} for pid, reason in errors],
+        "judge_aggregate": (
+            aggregate_judge_verdict(results) if judge_config else None
+        ),
+        "snapshot_records": [build_snapshot_record(r) for r in results],
+    }
+    audit_path.write_text(
+        json.dumps(audit_payload, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+
+    print(f"Exported expected outcomes for {len(results)} patient(s) to {output_path}")
+    print(f"Audit JSON: {audit_path}")
+    if successes:
+        print(f"Succeeded pids: {', '.join(str(p) for p in successes)}")
+    if errors:
+        print(f"Errored pids:")
+        for pid, reason in errors:
+            print(f"  - pid={pid}: {reason[:160]}")
+
+    # Exit 0 if at least one patient succeeded; exit 2 if all errored.
+    if not successes:
+        return 2
+    return 0
+
+
+def run_compare(args: argparse.Namespace) -> int:
+    """Compare current target against a previously-exported snapshot.
+
+    Exit 0 when no per-patient regression is detected (composite within
+    tolerance, no verdict downgrade, no missing patients). Exit 2 when at
+    least one patient regresses.
+    """
+    expected_path = Path(args.compare)
+    expected_records = parse_expected_outcomes(expected_path)
+    if not expected_records:
+        raise RuntimeError(
+            f"snapshot at {expected_path} contains no parseable patient records"
+        )
+
+    judge_config = build_judge_config(args)
+
+    opener = build_opener()
+    session_csrf = login(opener, args.base_url, args.site, args.username, args.password)
+
+    if args.patient_source == "local-docker":
+        patients = fetch_patient_list_from_local_docker(args.compose_dir)
+    else:
+        raise RuntimeError(f"Unsupported patient source: {args.patient_source}")
+
+    # Restrict the current run to the pids in the snapshot — we want a
+    # like-for-like comparison.
+    snapshot_pids = set(expected_records.keys())
+    patients = [p for p in patients if int(p["pid"]) in snapshot_pids]
+    if not patients:
+        raise RuntimeError(
+            "No overlap between snapshot pids and current patient set; cannot compare"
+        )
+
+    if getattr(args, "limit", 0) and args.limit > 0:
+        patients = patients[: args.limit]
+
+    current_records: dict[int, dict[str, Any]] = {}
+    errors: list[tuple[int, str]] = []
+    for p in patients:
+        last_exc: Exception | None = None
+        for attempt in range(1, args.patient_retries + 1):
+            try:
+                result = evaluate_patient(
+                    opener,
+                    args.base_url,
+                    args.site,
+                    p,
+                    session_csrf,
+                    judge_config=judge_config,
+                    compose_dir=args.compose_dir,
+                )
+                current_records[int(p["pid"])] = build_snapshot_record(result)
+                last_exc = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if attempt >= args.patient_retries:
+                    break
+                opener = build_opener()
+                session_csrf = login(
+                    opener, args.base_url, args.site, args.username, args.password
+                )
+                time.sleep(1)
+        if last_exc is not None:
+            errors.append((int(p["pid"]), str(last_exc)[:200]))
+            current_records[int(p["pid"])] = {
+                "pid": int(p["pid"]),
+                "pubpid": str(p.get("pubpid") or ""),
+                "name": str(p.get("name") or ""),
+                "dob": str(p.get("dob") or ""),
+                "verification_status": "",
+                "used_fallback": False,
+                "verifier_flags": {
+                    "total": 0,
+                    "suggested_patient_questions": 0,
+                    "clinician_actions": 0,
+                },
+                "confidence_score": None,
+                "confidence_label": "",
+                "judge_composite": None,
+                "judge_verdict": "",
+                "notable_items": [],
+                "errored": True,
+                "error_reason": str(last_exc)[:300],
+            }
+
+    diff_path = Path(args.diff_output)
+    cohort = write_diff_report(
+        expected_path=expected_path,
+        expected_records=expected_records,
+        current_records=current_records,
+        output_path=diff_path,
+        composite_tolerance=float(args.compare_tolerance),
+    )
+
+    print(f"Diff report: {diff_path}")
+    print(
+        f"Cohort: compared={cohort['patients_compared']} "
+        f"matched={cohort['patients_matched']} "
+        f"changed_within_tolerance={cohort['patients_changed_no_regress']} "
+        f"regressed={cohort['patients_regressed']} "
+        f"only_expected={cohort['patients_only_expected']} "
+        f"only_current={cohort['patients_only_current']}"
+    )
+    if errors:
+        print("Errors during current run:")
+        for pid, reason in errors:
+            print(f"  - pid={pid}: {reason[:160]}")
+
+    return 0 if cohort["patients_regressed"] == 0 else 2
 
 
 def run_once(args: argparse.Namespace) -> int:
@@ -1388,11 +2265,63 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Run the judge against its 3 calibration fixtures before the cohort eval.",
     )
+
+    # Snapshot / diff modes
+    p.add_argument(
+        "--export-expected",
+        action="store_true",
+        help="Run the eval against every patient and write a per-patient golden "
+        "snapshot to --output (markdown). The snapshot becomes the frozen "
+        "baseline that --compare diffs against.",
+    )
+    p.add_argument(
+        "--output",
+        default="output/evals/expected_outcomes.md",
+        help="Path for the per-patient golden snapshot when --export-expected is set.",
+    )
+    p.add_argument(
+        "--compare",
+        default="",
+        help="Path to a previously-exported expected_outcomes.md. Runs the eval "
+        "against the current target and emits a diff report. Exit 0 if all "
+        "patients are within tolerance; exit 2 if any patient regresses.",
+    )
+    p.add_argument(
+        "--diff-output",
+        default="output/evals/diff.md",
+        help="Path for the diff report written by --compare.",
+    )
+    p.add_argument(
+        "--compare-tolerance",
+        type=float,
+        default=0.05,
+        help="Per-patient judge composite tolerance for --compare (default ±0.05).",
+    )
+    p.add_argument(
+        "--mock-llm",
+        action="store_true",
+        help="Use a deterministic stub for the judge LLM (sha256 of inputs -> "
+        "stable scores). No network calls to OpenRouter. Combine with "
+        "--judge to populate composite/verdict in the snapshot offline.",
+    )
     return p.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+
+    # Snapshot / diff modes are mutually exclusive with the loop runner.
+    if getattr(args, "export_expected", False) and getattr(args, "compare", ""):
+        print(
+            "Error: --export-expected and --compare are mutually exclusive.",
+            file=sys.stderr,
+        )
+        return 2
+    if getattr(args, "export_expected", False):
+        return run_export_expected(args)
+    if getattr(args, "compare", ""):
+        return run_compare(args)
+
     runs = 0
     while True:
         runs += 1

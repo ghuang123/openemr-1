@@ -42,6 +42,51 @@ final class VerificationLayer
      */
     private const VITALS_FRESHNESS_DAYS = 365;
 
+    /**
+     * Substring keywords mapped to the human-readable drug class they belong
+     * to. Values are surfaced in the flag reason text, so they are kept
+     * patient-readable. Keep this list aligned with
+     * `MedicationCompressor::HIGH_RISK_MEDICATION_CLASSES` — if the compressor
+     * cares about a drug, the verifier should too.
+     *
+     * @var array<string, string>
+     */
+    private const HIGH_RISK_DRUG_CLASS_BY_KEYWORD = [
+        // anticoagulants
+        'warfarin'        => 'anticoagulant',
+        'apixaban'        => 'anticoagulant',
+        'rivaroxaban'     => 'anticoagulant',
+        'dabigatran'      => 'anticoagulant',
+        'heparin'         => 'anticoagulant',
+        'enoxaparin'      => 'anticoagulant',
+        // insulin
+        'insulin'         => 'insulin',
+        // opioids
+        'oxycodone'       => 'opioid',
+        'hydrocodone'     => 'opioid',
+        'morphine'        => 'opioid',
+        'fentanyl'        => 'opioid',
+        'methadone'       => 'opioid',
+        'tramadol'        => 'opioid',
+        'buprenorphine'   => 'opioid',
+        // chemotherapy
+        'methotrexate'    => 'chemotherapy',
+        'cyclophosphamide'=> 'chemotherapy',
+        'cisplatin'       => 'chemotherapy',
+        'doxorubicin'     => 'chemotherapy',
+        'paclitaxel'      => 'chemotherapy',
+        // immunosuppressants
+        'tacrolimus'      => 'immunosuppressant',
+        'cyclosporine'    => 'immunosuppressant',
+        'azathioprine'    => 'immunosuppressant',
+        'mycophenolate'   => 'immunosuppressant',
+        // antiarrhythmics
+        'amiodarone'      => 'antiarrhythmic',
+        'digoxin'         => 'antiarrhythmic',
+        'sotalol'         => 'antiarrhythmic',
+        'flecainide'      => 'antiarrhythmic',
+    ];
+
     public function __construct(
         private readonly LoggerInterface $logger,
     ) {}
@@ -208,6 +253,82 @@ final class VerificationLayer
             // reminder stays in the evidence display only.
         }
 
+        // --- 9. High-risk medication rule ---
+        // R5 finding: a chart-grounded briefing must surface high-risk meds
+        // explicitly so the briefing cannot quietly drop them between visits.
+        // Active = activity flag != 0 AND no enddate, OR (active is null and
+        // no enddate); if both flags are unknown we err on the side of
+        // surfacing the question. The compressor uses the same keyword list,
+        // so the verifier and the compressor agree on what "high-risk" means.
+        foreach ($evidence->medications as $med) {
+            $title = (string) ($med['title'] ?? '');
+            if ($title === '') {
+                continue;
+            }
+            // "active" rule: enddate set in the past = inactive; activity=0 = inactive.
+            $hasEndDate = isset($med['enddate']) && $med['enddate'] !== null && $med['enddate'] !== '';
+            $activity   = $med['active'] ?? null;
+            $isInactive = $hasEndDate || $activity === 0;
+            if ($isInactive) {
+                continue;
+            }
+            $klass = $this->highRiskClassFor($title);
+            if ($klass === null) {
+                continue;
+            }
+            $flags[] = new ClaimFlag(
+                kind: ClaimFlagKind::HighRiskMedication,
+                domain: ClaimFlagDomain::Medication,
+                recordId: $med['id'],
+                reason: 'High-risk medication active: ' . $title . ' (class: ' . $klass
+                    . ') — verify dose + adherence.',
+                suggestedPatientQuestion: 'You are listed as taking ' . $title
+                    . ' (' . $klass . '). What dose, how often, and have you missed any doses recently?',
+            );
+        }
+
+        // --- 10. Drug-allergy coherence rule ---
+        // R5 finding: a documented allergy is meaningless if the patient is
+        // also actively prescribed a drug from the same class. Substring-match
+        // both directions (allergy title appears in med title OR vice versa)
+        // to tolerate trade-name vs class-name drift in either direction.
+        // Critical-tier flag: must be reconciled before any prescribing.
+        foreach ($evidence->medications as $med) {
+            $medTitle = (string) ($med['title'] ?? '');
+            if ($medTitle === '') {
+                continue;
+            }
+            $hasEndDate = isset($med['enddate']) && $med['enddate'] !== null && $med['enddate'] !== '';
+            $activity   = $med['active'] ?? null;
+            if ($hasEndDate || $activity === 0) {
+                continue;
+            }
+            foreach ($evidence->allergies as $allergy) {
+                $allergyTitle = (string) ($allergy['title'] ?? '');
+                if ($allergyTitle === '' || mb_strlen($allergyTitle) < 4) {
+                    // Skip very short allergy titles (avoid "egg" matching
+                    // "egg-something" inside a med name as a false positive).
+                    continue;
+                }
+                if (
+                    stripos($medTitle, $allergyTitle) === false
+                    && stripos($allergyTitle, $medTitle) === false
+                ) {
+                    continue;
+                }
+                $flags[] = new ClaimFlag(
+                    kind: ClaimFlagKind::DrugAllergyConflict,
+                    domain: ClaimFlagDomain::Allergy,
+                    recordId: $allergy['id'],
+                    reason: 'POTENTIAL CONFLICT: ' . $medTitle
+                        . ' active despite documented allergy to ' . $allergyTitle . '.',
+                    suggestedPatientQuestion: 'Chart shows you are allergic to ' . $allergyTitle
+                        . ' but also taking ' . $medTitle
+                        . '. Have you actually had a reaction to ' . $allergyTitle . '? Confirm before continuing.',
+                );
+            }
+        }
+
         // --- Determine overall verification status ---
         $status = $this->computeStatus($evidence, $flags);
 
@@ -223,6 +344,25 @@ final class VerificationLayer
             flags: $flags,
             promptVersion: self::PROMPT_VERSION,
         );
+    }
+
+    /**
+     * Returns the human-readable drug class label when `$title` matches a
+     * high-risk keyword, else null. The keyword list mirrors the one used by
+     * `MedicationCompressor` so the two layers cannot drift on what counts.
+     */
+    private function highRiskClassFor(string $title): ?string
+    {
+        if ($title === '') {
+            return null;
+        }
+        $lower = strtolower($title);
+        foreach (self::HIGH_RISK_DRUG_CLASS_BY_KEYWORD as $needle => $klass) {
+            if (str_contains($lower, $needle)) {
+                return $klass;
+            }
+        }
+        return null;
     }
 
     /**

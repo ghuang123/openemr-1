@@ -1,0 +1,196 @@
+<?php
+
+/**
+ * InsightGenerator — turns transcript-so-far + chart context into a small
+ * set of in-visit insight cards. Each card is persisted as a
+ * `copilot_transcript_event` row with `event_type='insight_generated'`,
+ * with a paired `copilot_insight_review` row in 'pending' status.
+ *
+ * The LLM prompt is intentionally narrow: 3-5 cards max, each <=200 chars,
+ * each tagged with a `kind` from a closed set, and grounded in either a
+ * transcript line or chart fact. The validator in this class drops any
+ * card that fails the schema — it never blocks the recording loop.
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    Grace Huang <gracexiyuan@gmail.com>
+ * @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+declare(strict_types=1);
+
+namespace OpenEMR\ClinicalCoPilot\Recording;
+
+use OpenEMR\ClinicalCoPilot\Llm\FakeLlmClient;
+use OpenEMR\ClinicalCoPilot\Llm\LlmResponse;
+use OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient;
+use Psr\Log\LoggerInterface;
+
+final class InsightGenerator
+{
+    /** Closed-set classification used by the prompt — keeps Langfuse spans PHI-clean. */
+    public const ALLOWED_KINDS = [
+        'red_flag',          // potentially dangerous symptom needing escalation
+        'follow_up_question', // suggested clarifier for the doctor to ask
+        'chart_update',       // a fact worth recording in the chart
+        'medication_check',   // double-check current medications / interactions
+        'patient_education',  // information to share with the patient
+    ];
+
+    private const MAX_TEXT_CHARS    = 200;
+    private const MAX_QUOTE_CHARS   = 280;
+    private const MAX_INSIGHTS      = 5;
+
+    public function __construct(
+        private readonly OpenRouterClient|FakeLlmClient $llmClient,
+        private readonly LoggerInterface $logger,
+    ) {}
+
+    /**
+     * @param string $transcriptSoFar  concatenated final transcript chunks
+     * @param string $chartContextJson  pre-rendered chart-context JSON blob
+     *                                  (already token-budgeted upstream)
+     * @return list<array{kind: string, text: string, quote: string, confidence: float}>
+     */
+    public function generate(string $transcriptSoFar, string $chartContextJson): array
+    {
+        $transcriptSoFar = trim($transcriptSoFar);
+        if ($transcriptSoFar === '') {
+            return [];
+        }
+
+        $messages = [
+            [
+                'role'    => 'system',
+                'content' => $this->systemPrompt(),
+            ],
+            [
+                'role'    => 'user',
+                'content' => $this->buildUserPrompt($transcriptSoFar, $chartContextJson),
+            ],
+        ];
+
+        try {
+            $response = $this->llmClient->complete($messages);
+        } catch (\Throwable $e) {
+            $this->logger->warning('InsightGenerator: LLM call failed', ['exception' => $e]);
+            return [];
+        }
+
+        return $this->parseAndValidate($response);
+    }
+
+    private function systemPrompt(): string
+    {
+        return <<<PROMPT
+You are a real-time clinical scribe assistant supporting a doctor during
+an active patient visit. Read the transcript-so-far and the patient's
+chart context, then surface up to {$this->maxInsightsLabel()} short, high-signal insights the
+doctor can act on RIGHT NOW.
+
+Output requirements (strict — non-conforming output will be discarded):
+
+- Return ONLY a JSON object: {"insights": [...]}.
+- Each insight is an object with keys:
+    "kind"       (string, one of: red_flag, follow_up_question, chart_update, medication_check, patient_education)
+    "text"       (string, <= 200 chars, the actionable insight)
+    "quote"      (string, <= 280 chars, a SHORT verbatim quote from the transcript or a chart fact that grounds the insight)
+    "confidence" (number between 0 and 1)
+- No markdown, no prose, no commentary outside the JSON object.
+- If the transcript so far is too thin to extract anything safely, return {"insights": []}.
+
+Hard rules:
+- NEVER invent symptoms, medications, or chart facts.
+- NEVER recommend a specific drug, dose, or imaging order — defer to the doctor.
+- Prefer "follow_up_question" when uncertain.
+PROMPT;
+    }
+
+    private function buildUserPrompt(string $transcript, string $chartContextJson): string
+    {
+        $transcript = mb_substr($transcript, max(0, mb_strlen($transcript) - 4000));
+        // Keep the chart context lean — InsightGenerator is called on a tight
+        // loop, so we only include the first ~6KB of the pre-rendered chart
+        // JSON. The full chart goes through the briefing/clarify path.
+        $chart = mb_substr($chartContextJson, 0, 6000);
+
+        return "TRANSCRIPT_SO_FAR:\n" . $transcript . "\n\nCHART_CONTEXT_JSON:\n" . $chart;
+    }
+
+    /**
+     * @return list<array{kind: string, text: string, quote: string, confidence: float}>
+     */
+    private function parseAndValidate(LlmResponse $response): array
+    {
+        $raw = trim($response->text);
+        // Strip a leading ```json fence and trailing ``` if the model added one.
+        if (str_starts_with($raw, '```')) {
+            $raw = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', $raw) ?? $raw;
+        }
+
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded) || !is_array($decoded['insights'] ?? null)) {
+            $this->logger->info('InsightGenerator: LLM output not parseable as insight set');
+            return [];
+        }
+
+        $out = [];
+        foreach ($decoded['insights'] as $entry) {
+            $normalized = $this->normalizeOne($entry);
+            if ($normalized !== null) {
+                $out[] = $normalized;
+                if (count($out) >= self::MAX_INSIGHTS) {
+                    break;
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param mixed $entry
+     * @return array{kind: string, text: string, quote: string, confidence: float}|null
+     */
+    private function normalizeOne(mixed $entry): ?array
+    {
+        if (!is_array($entry)) {
+            return null;
+        }
+
+        $kind = is_string($entry['kind'] ?? null) ? $entry['kind'] : null;
+        if ($kind === null || !in_array($kind, self::ALLOWED_KINDS, true)) {
+            return null;
+        }
+
+        $text = is_string($entry['text'] ?? null) ? trim($entry['text']) : '';
+        if ($text === '' || mb_strlen($text) > self::MAX_TEXT_CHARS) {
+            return null;
+        }
+
+        $quote = is_string($entry['quote'] ?? null) ? trim($entry['quote']) : '';
+        if ($quote === '' || mb_strlen($quote) > self::MAX_QUOTE_CHARS) {
+            return null;
+        }
+
+        $confidence = match (true) {
+            is_int($entry['confidence'] ?? null), is_float($entry['confidence'] ?? null)
+                => (float) $entry['confidence'],
+            default => 0.5,
+        };
+        $confidence = max(0.0, min(1.0, $confidence));
+
+        return [
+            'kind'       => $kind,
+            'text'       => $text,
+            'quote'      => $quote,
+            'confidence' => $confidence,
+        ];
+    }
+
+    private function maxInsightsLabel(): string
+    {
+        return (string) self::MAX_INSIGHTS;
+    }
+}

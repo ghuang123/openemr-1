@@ -61,6 +61,24 @@ enum ClaimFlagKind: string
     case PastDueReminder = 'past_due_reminder';
 
     /**
+     * Patient has an active medication whose drug class is in the high-risk set
+     * (warfarin/anticoagulants, insulin, opioids, chemotherapy,
+     * immunosuppressants, antiarrhythmics). Surfaces a urgent-tier prompt to
+     * verify dose + adherence at this visit. The verifier owns the rule so the
+     * briefing cannot drop a high-risk med without surfacing it.
+     */
+    case HighRiskMedication = 'high_risk_medication';
+
+    /**
+     * Patient's active medication list contains a drug whose generic name
+     * matches a documented allergy (e.g. "Penicillin V" med + "Penicillin"
+     * allergy). Critical-tier — must be reconciled before prescribing or
+     * continuing the medication. Substring-matched in both directions to
+     * tolerate trade-name vs class-name documentation drift.
+     */
+    case DrugAllergyConflict = 'drug_allergy_conflict';
+
+    /**
      * Returns the urgency tier this kind maps to for UI sorting and color-coding.
      *
      * Mapping (see docs/TaskQueue.md "Color-coded urgency tiers"):
@@ -78,9 +96,11 @@ enum ClaimFlagKind: string
     {
         return match ($this) {
             self::CriticalVitalSign,
+            self::DrugAllergyConflict,
             self::PatientContextLost     => 'critical',
             self::ElevatedVitalSign,
             self::PastDueReminder,
+            self::HighRiskMedication,
             self::MissingReactionDetail  => 'urgent',
             self::MissingTemporalData,
             self::NoteSourcedClaim,

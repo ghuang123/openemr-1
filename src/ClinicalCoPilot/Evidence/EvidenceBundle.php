@@ -67,6 +67,16 @@ namespace OpenEMR\ClinicalCoPilot\Evidence;
  *     activity: int|null
  * }
  *
+ * @phpstan-type VitalsSeriesPoint array{date: string|null, value: float|int|null}
+ *
+ * @phpstan-type VitalsTrends array{
+ *     bp: 'up'|'down'|'stable'|'insufficient_data',
+ *     weight: 'up'|'down'|'stable'|'insufficient_data',
+ *     bmi: 'up'|'down'|'stable'|'insufficient_data',
+ *     pulse: 'up'|'down'|'stable'|'insufficient_data',
+ *     temperature: 'up'|'down'|'stable'|'insufficient_data'
+ * }
+ *
  * @phpstan-type VitalsRecord array{
  *     date: string|null,
  *     bps: int|null,
@@ -74,7 +84,14 @@ namespace OpenEMR\ClinicalCoPilot\Evidence;
  *     weight: float|null,
  *     BMI: float|null,
  *     pulse: int|null,
- *     temperature: float|null
+ *     temperature: float|null,
+ *     bps_series: list<VitalsSeriesPoint>,
+ *     bpd_series: list<VitalsSeriesPoint>,
+ *     weight_series: list<VitalsSeriesPoint>,
+ *     bmi_series: list<VitalsSeriesPoint>,
+ *     pulse_series: list<VitalsSeriesPoint>,
+ *     temperature_series: list<VitalsSeriesPoint>,
+ *     trend: VitalsTrends
  * }
  *
  * @phpstan-type ReminderRecord array{

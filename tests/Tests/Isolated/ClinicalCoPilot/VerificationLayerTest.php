@@ -408,6 +408,120 @@ final class VerificationLayerTest extends TestCase
     }
 
     // -----------------------------------------------------------------
+    // Rule 9: High-risk medication → urgent flag
+    // -----------------------------------------------------------------
+
+    public function testHighRiskMedicationFiresUrgentFlag(): void
+    {
+        // Warfarin is the canonical R5 case. Active medication (no enddate)
+        // with a recognised high-risk substring must surface an urgent flag.
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Warfarin 5 mg', begdate: '2025-01-01', enddate: null),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $hr = $result->flagsOfKind(ClaimFlagKind::HighRiskMedication);
+        $this->assertCount(1, $hr, 'Active warfarin must fire HighRiskMedication flag');
+        $this->assertSame(ClaimFlagDomain::Medication, $hr[0]->domain);
+        $this->assertSame('urgent', $hr[0]->kind->tier());
+        $this->assertStringContainsString('anticoagulant', $hr[0]->reason);
+        $this->assertNotNull($hr[0]->suggestedPatientQuestion);
+        $this->assertStringContainsString('Warfarin', $hr[0]->suggestedPatientQuestion ?? '');
+    }
+
+    public function testInactiveHighRiskMedicationDoesNotFireFlag(): void
+    {
+        // Med with enddate set → inactive → no flag.
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Warfarin 5 mg', begdate: '2018-01-01', enddate: '2019-06-01'),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::HighRiskMedication));
+    }
+
+    public function testNonHighRiskMedicationDoesNotFireFlag(): void
+    {
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Lisinopril 10 mg', begdate: '2023-01-01', enddate: null),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::HighRiskMedication));
+    }
+
+    // -----------------------------------------------------------------
+    // Rule 10: Drug-allergy conflict → critical flag
+    // -----------------------------------------------------------------
+
+    public function testDrugAllergyConflictFiresCriticalFlag(): void
+    {
+        // Documented allergy "Penicillin" + active prescription "Penicillin V".
+        // Substring match in either direction should trigger a critical flag.
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Penicillin V 500mg', begdate: '2026-04-01', enddate: null, id: 10),
+            ],
+            allergies: [
+                $this->allergy('Penicillin', reaction: 'hives', reactionTitle: 'Hives', id: 20),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $conflicts = $result->flagsOfKind(ClaimFlagKind::DrugAllergyConflict);
+        $this->assertCount(1, $conflicts, 'Penicillin med + Penicillin allergy must fire DrugAllergyConflict');
+        $this->assertSame('critical', $conflicts[0]->kind->tier());
+        $this->assertSame(ClaimFlagDomain::Allergy, $conflicts[0]->domain);
+        $this->assertStringContainsString('POTENTIAL CONFLICT', $conflicts[0]->reason);
+        $this->assertStringContainsString('Penicillin V', $conflicts[0]->reason);
+        $this->assertNotNull($conflicts[0]->suggestedPatientQuestion);
+    }
+
+    public function testDrugAllergyConflictNotTriggeredForUnrelatedNames(): void
+    {
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Lisinopril 10 mg', begdate: '2023-01-01', enddate: null),
+            ],
+            allergies: [
+                $this->allergy('Sulfa', reaction: 'rash', reactionTitle: 'Rash'),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::DrugAllergyConflict));
+    }
+
+    public function testDrugAllergyConflictSkipsInactiveMedication(): void
+    {
+        // Conflict only applies to ACTIVE meds; expired prescription must not
+        // fire the flag (the patient is no longer exposed).
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Penicillin V 500mg', begdate: '2018-04-01', enddate: '2018-05-01'),
+            ],
+            allergies: [
+                $this->allergy('Penicillin', reaction: null, reactionTitle: null),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::DrugAllergyConflict));
+    }
+
+    // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
 
