@@ -883,6 +883,79 @@
     color: var(--cp-muted);
     font-style: italic;
 }
+.cp-transcript-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+}
+.cp-transcript-header .cp-section-eyebrow {
+    margin-bottom: 0;
+}
+.cp-transcript-edit-btn,
+.cp-transcript-save-btn,
+.cp-transcript-cancel-btn {
+    padding: 2px 8px;
+    border-radius: 3px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid var(--cp-border);
+    background: var(--cp-surface);
+    color: var(--cp-text-secondary);
+    line-height: 1.6;
+}
+.cp-transcript-edit-btn:hover {
+    border-color: var(--cp-navy);
+    color: var(--cp-navy);
+}
+.cp-transcript-save-btn {
+    border-color: var(--cp-teal);
+    background: var(--cp-teal);
+    color: #fff;
+    margin-right: 4px;
+}
+.cp-transcript-save-btn:hover {
+    opacity: .88;
+}
+.cp-transcript-cancel-btn:hover {
+    border-color: var(--cp-muted);
+    color: var(--cp-muted);
+}
+.cp-transcript-edit-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.cp-transcript-edit-status {
+    font-size: 11px;
+    color: var(--cp-muted);
+    margin-left: 4px;
+}
+.cp-transcript-edit-status--ok  { color: var(--cp-teal); }
+.cp-transcript-edit-status--err { color: #dc2626; }
+#cp-transcript-edit {
+    width: 100%;
+    min-height: 150px;
+    padding: 10px 12px;
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-sm);
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.65;
+    color: var(--cp-text);
+    background: var(--cp-ground);
+    resize: vertical;
+    margin-bottom: 6px;
+    box-sizing: border-box;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+#cp-transcript-edit:focus {
+    border-color: #aac0e4;
+    outline: none;
+    background: #eaf2ff;
+}
 
 /* ── Voice-Scribe Insight Rail ────────────────────────────────────────── */
 .cp-insight-rail {
@@ -1609,11 +1682,39 @@
                 {# Live transcript area — shown when session recording is active or has content #}
                 <div id="cp-transcript-section" class="cp-transcript-section" hidden>
                     <hr class="cp-divider">
-                    <p class="cp-section-eyebrow">Session Transcript</p>
+                    <div class="cp-transcript-header">
+                        <p class="cp-section-eyebrow">Session Transcript</p>
+                        <div id="cp-transcript-header-actions">
+                            {# Edit button — shown when not in edit mode #}
+                            <button type="button"
+                                    id="cp-transcript-edit-btn"
+                                    class="cp-transcript-edit-btn"
+                                    aria-label="Edit transcript"
+                                    title="Edit transcript to correct transcription errors">
+                                ✎ Edit
+                            </button>
+                            {# Save/Cancel buttons — shown when in edit mode #}
+                            <span id="cp-transcript-edit-actions" class="cp-transcript-edit-actions" hidden>
+                                <button type="button"
+                                        id="cp-transcript-save-btn"
+                                        class="cp-transcript-save-btn"
+                                        aria-label="Save transcript edits">Save</button>
+                                <button type="button"
+                                        id="cp-transcript-cancel-btn"
+                                        class="cp-transcript-cancel-btn"
+                                        aria-label="Cancel transcript editing">Cancel</button>
+                                <span id="cp-transcript-edit-status" class="cp-transcript-edit-status" aria-live="polite"></span>
+                            </span>
+                        </div>
+                    </div>
                     <div id="cp-transcript"
                          class="cp-transcript"
                          aria-live="polite"
                          aria-atomic="false"></div>
+                    {# Editable textarea — shown only when in transcript edit mode #}
+                    <textarea id="cp-transcript-edit"
+                              aria-label="Edit session transcript"
+                              hidden></textarea>
 
                     {# Voice-scribe insight rail — populated by /session_record_generate_insights polling. #}
                     <div id="cp-insight-rail" class="cp-insight-rail" hidden aria-live="polite">
@@ -1706,6 +1807,16 @@
         $insightEmpty:      null,
         $insightRailPoll:   null,
 
+        /* Transcript inline-edit state */
+        _transcriptEditMode:    false,
+        _lastClosedSessionId:   null,
+        $transcriptEditBtn:     null,
+        $transcriptEditActions: null,
+        $transcriptSaveBtn:     null,
+        $transcriptCancelBtn:   null,
+        $transcriptEditStatus:  null,
+        $transcriptEditArea:    null,
+
         /* Voice-scribe runtime state — populated only when COPILOT_VOICE_SCRIBE_ENABLED=1 */
         _voiceScribeEnabled:    false,
         _voiceMediaRecorder:    null,
@@ -1769,9 +1880,15 @@
         CP.$sessionBtn        = $('#cp-session-btn');
         CP.$sessionBtnLabel   = $('#cp-session-btn-label');
         CP.$sessionTimer      = $('#cp-session-timer');
-        CP.$transcriptSection = $('#cp-transcript-section');
-        CP.$transcript        = $('#cp-transcript');
-        CP.$insightRail       = $('#cp-insight-rail');
+        CP.$transcriptSection   = $('#cp-transcript-section');
+        CP.$transcript          = $('#cp-transcript');
+        CP.$transcriptEditBtn    = $('#cp-transcript-edit-btn');
+        CP.$transcriptEditActions = $('#cp-transcript-edit-actions');
+        CP.$transcriptSaveBtn    = $('#cp-transcript-save-btn');
+        CP.$transcriptCancelBtn  = $('#cp-transcript-cancel-btn');
+        CP.$transcriptEditStatus = $('#cp-transcript-edit-status');
+        CP.$transcriptEditArea   = $('#cp-transcript-edit');
+        CP.$insightRail         = $('#cp-insight-rail');
         CP.$insightList       = $('#cp-insight-list');
         CP.$insightEmpty      = $('#cp-insight-empty');
         CP.$insightRailPoll   = $('#cp-insight-rail-poll');
@@ -1904,6 +2021,21 @@
             CP._postActionEdit($item, 'discarded', null);
         });
 
+        /* Transcript inline edit — open edit mode */
+        CP.$transcriptEditBtn.on('click', function () {
+            CP._openTranscriptEdit();
+        });
+
+        /* Transcript inline edit — save edits */
+        CP.$transcriptSaveBtn.on('click', function () {
+            CP._saveTranscriptEdit();
+        });
+
+        /* Transcript inline edit — cancel without saving */
+        CP.$transcriptCancelBtn.on('click', function () {
+            CP._cancelTranscriptEdit();
+        });
+
         /* Focus trap */
         CP.$panel.on('keydown', function (e) {
             if (e.key !== 'Tab') { return; }
@@ -2023,7 +2155,10 @@
         CP._sessionSecs              = 0;
         CP._sessionFinalEventCount   = 0;
         CP._activeRecordingSessionId = null;
+        CP._lastClosedSessionId      = null;
         CP._chunkSeq                 = 0;
+        /* Exit any open transcript edit mode from a previous session */
+        if (CP._transcriptEditMode) { CP._exitTranscriptEditMode(); }
         CP.proposalSet = null;
         CP.proposalReviewState = {};
         CP._reviewCommitted = false;
@@ -2089,6 +2224,7 @@
         /* Persist session close — fire-and-forget; failure is silent */
         if (CP._activeRecordingSessionId) {
             var closingId = CP._activeRecordingSessionId;
+            CP._lastClosedSessionId = closingId;  /* retained for post-session transcript corrections */
             CP._activeRecordingSessionId = null;
             $.post(CP.ajaxUrl, {
                 csrf_token_form: CP.csrf,
@@ -2241,6 +2377,111 @@
         if (CP._voiceInsightPollTimer) { clearInterval(CP._voiceInsightPollTimer); CP._voiceInsightPollTimer = null; }
         if (CP._voiceSessionMaxTimer) { clearTimeout(CP._voiceSessionMaxTimer); CP._voiceSessionMaxTimer = null; }
         if (CP.$insightRailPoll) { CP.$insightRailPoll.text(''); }
+    };
+
+    /* ── Transcript Inline Edit ─────────────────────────────────────────── */
+    /* Allows the clinician to correct Whisper transcription errors before   */
+    /* insight generation uses the text. Saves to session_record_event with  */
+    /* event_type='transcript_correction' so the correction is persisted.   */
+
+    /**
+     * Switch the transcript display div into edit mode.
+     * Copies CP._sessionText into the textarea and shows the save/cancel controls.
+     */
+    CP._openTranscriptEdit = function () {
+        if (CP._transcriptEditMode) { return; }
+        CP._transcriptEditMode = true;
+
+        /* Pre-fill the textarea with current confirmed text */
+        CP.$transcriptEditArea.val(CP._sessionText);
+
+        /* Swap display: hide the live div, show the editable textarea */
+        CP.$transcript.prop('hidden', true);
+        CP.$transcriptEditArea.prop('hidden', false).trigger('focus');
+
+        /* Swap controls: hide Edit button, show Save/Cancel */
+        CP.$transcriptEditBtn.prop('hidden', true);
+        CP.$transcriptEditActions.prop('hidden', false);
+        CP.$transcriptEditStatus.text('').removeClass(
+            'cp-transcript-edit-status--ok cp-transcript-edit-status--err'
+        );
+    };
+
+    /**
+     * Save the edited transcript: update CP._sessionText, re-render the display
+     * div, and POST the correction to the backend.
+     */
+    CP._saveTranscriptEdit = function () {
+        var corrected = String(CP.$transcriptEditArea.val() || '');
+
+        /* Update in-memory transcript text */
+        CP._sessionText = corrected;
+
+        /* Re-render the read-only display div with the corrected text */
+        CP.$transcript.empty().append($('<span>').text(corrected));
+
+        /* Switch back to display mode immediately so the UI feels responsive */
+        CP._exitTranscriptEditMode();
+
+        /* Flash "Saved" before the async call completes */
+        CP.$transcriptEditStatus.text('Saving…').removeClass(
+            'cp-transcript-edit-status--ok cp-transcript-edit-status--err'
+        );
+        /* Status is currently hidden because we've already exited edit mode;
+         * show it briefly in the edit button area instead */
+        var $flash = $('<span class="cp-transcript-edit-status cp-transcript-edit-status--ok">').text('Saved');
+        CP.$transcriptEditBtn.after($flash);
+        setTimeout(function () { $flash.remove(); }, 2500);
+
+        /* Persist correction to the backend — fire and forget; errors are shown in console */
+        var sessionIdAtSave = CP._activeRecordingSessionId;
+        if (!sessionIdAtSave) {
+            /* Session may already be closed; still attempt with last known ID */
+            sessionIdAtSave = CP._lastClosedSessionId || null;
+        }
+        if (!sessionIdAtSave) {
+            /* No session to save to — correction is kept in memory only */
+            console.warn('[copilot transcript-edit] no active session_id; correction kept in memory only');
+            return;
+        }
+
+        $.post(CP.ajaxUrl, {
+            csrf_token_form:  CP.csrf,
+            action:           'session_record_event',
+            pid:              CP.pid,
+            session_id:       sessionIdAtSave,
+            event_type:       'transcript_correction',
+            content:          corrected,
+            source_timestamp: new Date().toISOString()
+        }).fail(function () {
+            console.warn('[copilot transcript-edit] failed to persist transcript correction');
+            /* Show a non-blocking warning near the edit button */
+            var $errFlash = $('<span class="cp-transcript-edit-status cp-transcript-edit-status--err">').text('Save failed — correction kept locally');
+            CP.$transcriptEditBtn.after($errFlash);
+            setTimeout(function () { $errFlash.remove(); }, 4000);
+        });
+    };
+
+    /**
+     * Cancel editing — discard changes and restore the display div.
+     */
+    CP._cancelTranscriptEdit = function () {
+        CP._exitTranscriptEditMode();
+    };
+
+    /**
+     * Internal helper: leave transcript edit mode without persisting.
+     * Restores the read-only display div and resets control visibility.
+     */
+    CP._exitTranscriptEditMode = function () {
+        CP._transcriptEditMode = false;
+        CP.$transcriptEditArea.prop('hidden', true);
+        CP.$transcript.prop('hidden', false);
+        CP.$transcriptEditBtn.prop('hidden', false);
+        CP.$transcriptEditActions.prop('hidden', true);
+        CP.$transcriptEditStatus.text('').removeClass(
+            'cp-transcript-edit-status--ok cp-transcript-edit-status--err'
+        );
     };
 
     CP._voiceGenerateInsights = function (sessionId) {
@@ -2501,6 +2742,9 @@
         CP.$reviewCommitStatus.text('').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
         CP._sessionStop();
         CP._sessionText = '';
+        CP._lastClosedSessionId = null;
+        /* Exit transcript edit mode if active — discard any unsaved edits */
+        if (CP._transcriptEditMode) { CP._exitTranscriptEditMode(); }
         CP.$transcript.empty();
         CP.$transcriptSection.prop('hidden', true);
         if (CP.$insightList)  { CP.$insightList.empty(); }
