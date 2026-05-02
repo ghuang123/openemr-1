@@ -39,6 +39,7 @@ final class TranscriptPersistenceService
         'injected_test',
         'insight_generated',
         'audio_chunk_transcribed',
+        'transcript_correction',
     ];
 
     private const VALID_REVIEW_STATUSES = ['pending', 'accepted', 'edited', 'dismissed'];
@@ -368,11 +369,30 @@ final class TranscriptPersistenceService
     }
 
     /**
-     * Returns the concatenated final transcript for a session.
+     * Returns the authoritative transcript for a session.
+     *
+     * If the doctor saved a transcript correction, the most recent
+     * `transcript_correction` event is returned as-is (it's a full
+     * replacement, not a delta). Otherwise the STT chunks are concatenated.
      */
     public function getConcatenatedTranscript(string $sessionId): string
     {
         $rows = $this->getSessionTranscript($sessionId);
+
+        // A transcript_correction event replaces all prior STT output.
+        $lastCorrection = null;
+        foreach ($rows as $row) {
+            if (($row['event_type'] ?? '') === 'transcript_correction') {
+                $content = is_string($row['content'] ?? null) ? trim($row['content']) : '';
+                if ($content !== '') {
+                    $lastCorrection = $content;
+                }
+            }
+        }
+        if ($lastCorrection !== null) {
+            return $lastCorrection;
+        }
+
         $parts = [];
         foreach ($rows as $row) {
             $type = is_string($row['event_type'] ?? null) ? $row['event_type'] : '';
