@@ -32,9 +32,13 @@ interface SttServiceInterface
      *                            The implementation may use this to choose a
      *                            file extension when posting to a multipart
      *                            endpoint.
-     * @param string $language    BCP-47 language tag (default 'en').
+     * @param string $language     BCP-47 language tag (default 'en').
+     * @param string $vocabPrompt  Optional Whisper prompt: static patient vocabulary
+     *                             (meds, problems, allergies) + rolling transcript tail
+     *                             from the previous chunk for context continuity.
+     *                             Empty string means no prompt is sent.
      *
      * @throws SttException on network/API failure or invalid input.
      */
-    public function transcribe(string $audioBytes, string $mimeType, string $language = 'en'): SttResult;
+    public function transcribe(string $audioBytes, string $mimeType, string $language = 'en', string $vocabPrompt = ''): SttResult;
 }

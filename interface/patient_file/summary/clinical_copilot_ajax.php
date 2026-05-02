@@ -429,10 +429,14 @@ try {
                     break;
                 }
 
+                $whisperPrompt = is_string($_POST['whisper_prompt'] ?? null)
+                    ? mb_substr(trim($_POST['whisper_prompt']), 0, 900)
+                    : '';
+
                 $sttFactory = new SttServiceFactory($logger);
                 $stt        = $sttFactory->create();
                 try {
-                    $sttResult = $stt->transcribe($audioBytes, $mimeType);
+                    $sttResult = $stt->transcribe($audioBytes, $mimeType, 'en', $whisperPrompt);
                 } catch (SttException $sttErr) {
                     $logger->warning('Copilot STT transcribe failed', ['exception' => $sttErr]);
                     echo json_encode(['ok' => false, 'error_code' => 'ERR_STT_FAILED', 'error' => 'Transcription failed']);

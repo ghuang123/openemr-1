@@ -2085,7 +2085,19 @@
     CP._VOICE_CHUNK_MS         = 5000;       /* MediaRecorder timeslice (ms) */
     CP._VOICE_INSIGHT_EVERY_MS = 60000;      /* generate insights every 60s  */
     CP._VOICE_POLL_LOAD_MS     = 5000;       /* refresh insights every 5s    */
-    CP._VOICE_MAX_SESSION_MS   = 15 * 60000; /* hard 15-minute session cap   */
+    CP._VOICE_MAX_SESSION_MS   = 30 * 60000; /* 30-minute session cap         */
+
+    CP._buildWhisperVocab = function () {
+        var kc = (CP.briefingData && CP.briefingData.structured && CP.briefingData.structured.key_context) || {};
+        var parts = [];
+        var meds = Array.isArray(kc.active_meds) ? kc.active_meds : [];
+        var probs = Array.isArray(kc.active_problems) ? kc.active_problems : [];
+        var allergies = Array.isArray(kc.allergies) ? kc.allergies : [];
+        if (meds.length)      { parts.push('Medications: ' + meds.join(', ') + '.'); }
+        if (probs.length)     { parts.push('Problems: ' + probs.join(', ') + '.'); }
+        if (allergies.length) { parts.push('Allergies: ' + allergies.map(function(a){ return a.name || a; }).join(', ') + '.'); }
+        return parts.join(' ');
+    };
 
     CP._voiceScribeStart = function (sessionId) {
         if (!CP._voiceScribeEnabled || !sessionId) { return; }
@@ -2097,6 +2109,8 @@
 
         CP._voiceAudioChunkSeq = 0;
         CP._voiceRenderedInsightIds = {};
+        CP._whisperVocabPrompt = CP._buildWhisperVocab(); /* built once; resent with every chunk */
+        CP._whisperLastChunkText = '';                    /* rolling tail for context continuity */
         CP.$insightRail.prop('hidden', false);
         CP.$insightList.empty();
         CP.$insightEmpty.prop('hidden', false);
@@ -2125,6 +2139,9 @@
             CP._voiceMediaRecorder.ondataavailable = function (event) {
                 if (!event.data || event.data.size === 0) { return; }
                 var seq = CP._voiceAudioChunkSeq++;
+                /* Build Whisper prompt: static vocab + last ~120 chars of transcript for continuity. */
+                var tail = CP._whisperLastChunkText.slice(-120).trim();
+                var whisperPrompt = CP._whisperVocabPrompt + (tail ? ' ' + tail : '');
                 var fd  = new FormData();
                 fd.append('csrf_token_form',  CP.csrf);
                 fd.append('action',           'session_record_audio_chunk');
@@ -2132,6 +2149,7 @@
                 fd.append('session_id',       sessionId);
                 fd.append('chunk_seq',        seq);
                 fd.append('source_timestamp', new Date().toISOString());
+                fd.append('whisper_prompt',   whisperPrompt);
                 fd.append('audio',            event.data, 'chunk-' + seq + '.webm');
                 $.ajax({
                     url: CP.ajaxUrl,
@@ -2141,6 +2159,7 @@
                     contentType: false
                 }).done(function (resp) {
                     if (resp && resp.ok && typeof resp.text === 'string' && resp.text.trim() !== '') {
+                        CP._whisperLastChunkText = resp.text;
                         /* Append the cloud-STT transcript so it survives a refresh. */
                         CP._sessionText += resp.text + ' ';
                         CP.$transcript.empty();
@@ -2166,10 +2185,10 @@
                 CP._voiceLoadInsights(sessionId);
             }, CP._VOICE_POLL_LOAD_MS);
 
-            /* Hard 15-minute session cap. */
+            /* 30-minute session cap. */
             CP._voiceSessionMaxTimer = setTimeout(function () {
                 if (CP._sessionActive) {
-                    console.info('[copilot voice-scribe] 15-minute cap reached; closing session');
+                    console.info('[copilot voice-scribe] 30-minute cap reached; closing session');
                     CP._sessionStop();
                 }
             }, CP._VOICE_MAX_SESSION_MS);

@@ -50,7 +50,7 @@ final class OpenAIWhisperSttService implements SttServiceInterface
         ]);
     }
 
-    public function transcribe(string $audioBytes, string $mimeType, string $language = 'en'): SttResult
+    public function transcribe(string $audioBytes, string $mimeType, string $language = 'en', string $vocabPrompt = ''): SttResult
     {
         $bytesIn = strlen($audioBytes);
 
@@ -87,6 +87,13 @@ final class OpenAIWhisperSttService implements SttServiceInterface
                 'contents' => 'json',
             ],
         ];
+
+        if ($vocabPrompt !== '') {
+            $multipart[] = [
+                'name'     => 'prompt',
+                'contents' => mb_substr($vocabPrompt, 0, 900), // Whisper prompt limit ~224 tokens ≈ 900 chars
+            ];
+        }
 
         $startedAt = microtime(true);
 
