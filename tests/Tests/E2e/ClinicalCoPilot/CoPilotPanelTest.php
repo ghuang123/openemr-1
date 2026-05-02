@@ -266,7 +266,7 @@ class CoPilotPanelTest extends PantherTestCase
 
             // Auto-generation starts automatically on 'ready'. If not yet started,
             // wait for the generate button to become enabled, then click it.
-            $briefingXpath = '//*[@id="cp-briefing-text" and string-length(normalize-space(text())) > 10]';
+            $briefingXpath = '//*[@id="cp-briefing-text" and string-length(normalize-space(.)) > 10]';
             $this->crawler = $this->client->refreshCrawler();
             if (!$this->crawler->filterXPath($briefingXpath)->count()) {
                 // Wait until #cp-generate-btn is not disabled (session reached 'ready')
@@ -969,7 +969,7 @@ class CoPilotPanelTest extends PantherTestCase
                 return null;
             }
 
-            $briefingXpath = '//*[@id="cp-briefing-text" and string-length(normalize-space(text())) > 10]';
+            $briefingXpath = '//*[@id="cp-briefing-text" and string-length(normalize-space(.)) > 10]';
             if (!$this->crawler->filterXPath($briefingXpath)->count()) {
                 $this->client->executeScript(
                     'var b=document.getElementById("cp-generate-btn"); if(b && !b.disabled) b.click();'
@@ -1124,7 +1124,7 @@ class CoPilotPanelTest extends PantherTestCase
                 fn($d) => count($d->findElements(WebDriverBy::id('cp-generate-btn'))) > 0
             );
 
-            $briefingXpath = '//*[@id="cp-briefing-text" and string-length(normalize-space(text())) > 10]';
+            $briefingXpath = '//*[@id="cp-briefing-text" and string-length(normalize-space(.)) > 10]';
             $this->crawler = $this->client->refreshCrawler();
             if (!$this->crawler->filterXPath($briefingXpath)->count()) {
                 $this->client->executeScript(
