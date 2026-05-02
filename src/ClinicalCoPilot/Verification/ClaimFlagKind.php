@@ -59,4 +59,33 @@ enum ClaimFlagKind: string
      * Generalizes over time as more reminder types acquire question templates.
      */
     case PastDueReminder = 'past_due_reminder';
+
+    /**
+     * Returns the urgency tier this kind maps to for UI sorting and color-coding.
+     *
+     * Mapping (see docs/TaskQueue.md "Color-coded urgency tiers"):
+     *   - critical → red, ⚠ icon: same-day attention required
+     *   - urgent   → amber, △ icon: needs visit-day attention but not life-threatening
+     *   - standard → blue/teal, ◯ icon: routine information-gathering gap
+     *
+     * The string return type matches the JSON shape consumed by the panel JS;
+     * a backed enum would be tidier but the wire boundary is JS, where the
+     * literal strings are checked directly.
+     *
+     * @return 'critical'|'urgent'|'standard'
+     */
+    public function tier(): string
+    {
+        return match ($this) {
+            self::CriticalVitalSign,
+            self::PatientContextLost     => 'critical',
+            self::ElevatedVitalSign,
+            self::PastDueReminder,
+            self::MissingReactionDetail  => 'urgent',
+            self::MissingTemporalData,
+            self::NoteSourcedClaim,
+            self::NoEncounterBaseline,
+            self::StaleEvidence          => 'standard',
+        };
+    }
 }
