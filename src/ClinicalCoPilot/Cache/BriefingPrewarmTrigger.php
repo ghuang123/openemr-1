@@ -36,7 +36,7 @@ use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetAllocator;
 use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetConfig;
 use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenCounter;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
-use OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient;
+use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use OpenEMR\ClinicalCoPilot\Observability\LangfuseObservabilityFactory;
 use OpenEMR\ClinicalCoPilot\Service\CoPilotService;
 use OpenEMR\ClinicalCoPilot\Session\CoPilotSessionManager;
@@ -73,7 +73,7 @@ final class BriefingPrewarmTrigger
         } catch (\RuntimeException) {
             // Defense in depth: any failure in dependency wiring must not
             // surface to the caller. The trigger has no return value the
-            // caller depends on. \RuntimeException covers OpenRouter
+            // caller depends on. \RuntimeException covers Anthropic API
             // network failures, missing-config exceptions, and the bulk
             // of co-pilot internal exceptions; \Error / \ErrorException /
             // \LogicException all propagate (per ForbiddenCatchTypeRule —
@@ -88,7 +88,7 @@ final class BriefingPrewarmTrigger
 
         $llmBaseUrl = (string) getenv('COPILOT_LLM_BASE_URL');
         $llmModel   = (string) (getenv('COPILOT_MODEL') ?: '');
-        $apiKey     = (string) (getenv('OPENROUTER_API_KEY') ?: '');
+        $apiKey     = (string) (getenv('ANTHROPIC_API_KEY') ?: '');
         $signingKey = (string) (getenv('COPILOT_SESSION_KEY') ?: '');
 
         if ($signingKey === '' || $apiKey === '') {
@@ -119,7 +119,7 @@ final class BriefingPrewarmTrigger
             sessionManager:    new CoPilotSessionManager($clock, $logger, $signingKey),
             evidenceAssembler: $evidenceSourceFactory->forPatient($pid),
             verificationLayer: new VerificationLayer($logger),
-            llmClient:         new OpenRouterClient($apiKey, $logger, $llmModel, $llmBaseUrl),
+            llmClient:         new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
             validator:         new PostGenerationValidator($logger),
             logger:            $logger,
             observability:     $observability,

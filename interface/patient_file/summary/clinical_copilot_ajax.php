@@ -43,7 +43,7 @@ use OpenEMR\ClinicalCoPilot\Evidence\Fhir\FhirSourceFactoryBuilder;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException;
 use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
-use OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient;
+use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use OpenEMR\ClinicalCoPilot\Observability\LangfuseObservabilityFactory;
 use OpenEMR\ClinicalCoPilot\PostVisit\PostVisitChartWriter;
 use OpenEMR\ClinicalCoPilot\Recording\InsightGenerator;
@@ -158,7 +158,7 @@ $logger->pushHandler(new StreamHandler('php://stderr', Logger::WARNING));
 
 $llmBaseUrl = (string) getenv('COPILOT_LLM_BASE_URL');
 $llmModel   = (string) (getenv('COPILOT_MODEL') ?: '');
-$apiKey     = (string) (getenv('OPENROUTER_API_KEY') ?: '');
+$apiKey     = (string) (getenv('ANTHROPIC_API_KEY') ?: '');
 $signingKey = (string) (getenv('COPILOT_SESSION_KEY') ?: '');
 
 // Fail closed: COPILOT_SESSION_KEY must be explicitly configured.
@@ -206,7 +206,7 @@ $service = new CoPilotService(
     sessionManager:    new CoPilotSessionManager($clock, $logger, $signingKey, $copilotTtl),
     evidenceAssembler: $evidenceSourceFactory->forPatient(0),
     verificationLayer: new VerificationLayer($logger),
-    llmClient:         new OpenRouterClient($apiKey, $logger, $llmModel, $llmBaseUrl),
+    llmClient:         new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
     validator:         new PostGenerationValidator($logger),
     logger:            $logger,
     observability:     LangfuseObservabilityFactory::createFromEnvironment($logger),
@@ -501,7 +501,7 @@ try {
                     JSON_UNESCAPED_SLASHES,
                 ) ?: '{}';
 
-                $insightLlm = new OpenRouterClient($apiKey, $logger, $llmModel, $llmBaseUrl);
+                $insightLlm = new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl);
                 $generator  = new InsightGenerator($insightLlm, $logger);
                 $insights   = $generator->generate($transcriptSoFar, $chartContextJson);
 
@@ -785,7 +785,7 @@ try {
                 // single COPILOT_EVIDENCE_SOURCE flag.
                 $postVisitAgent = new \OpenEMR\ClinicalCoPilot\PostVisit\PostVisitSummaryAgent(
                     evidenceAssembler: $evidenceSourceFactory->forPatient($pid),
-                    llmClient: new OpenRouterClient($apiKey, $logger, $llmModel, $llmBaseUrl),
+                    llmClient: new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
                     observability: LangfuseObservabilityFactory::createFromEnvironment($logger),
                     logger: $logger
                 );

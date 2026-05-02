@@ -17,7 +17,7 @@ namespace OpenEMR\ClinicalCoPilot\PostVisit;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceInterface;
 use OpenEMR\ClinicalCoPilot\Llm\FakeLlmClient;
 use OpenEMR\ClinicalCoPilot\Llm\LlmResponse;
-use OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient;
+use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use OpenEMR\ClinicalCoPilot\Observability\ObservabilityServiceInterface;
 use OpenEMR\ClinicalCoPilot\PostVisit\PromptTemplates\PostVisitSummaryPrompt;
 use OpenEMR\Common\Database\QueryUtils;
@@ -51,7 +51,7 @@ class PostVisitSummaryAgent
         // Track 1 Phase 2.4. Renaming would break call sites; type widening
         // is non-breaking.
         private readonly EvidenceSourceInterface $evidenceAssembler,
-        private readonly OpenRouterClient|FakeLlmClient $llmClient,
+        private readonly AnthropicClient|FakeLlmClient $llmClient,
         private readonly ObservabilityServiceInterface $observability,
         private readonly LoggerInterface $logger,
     ) {}

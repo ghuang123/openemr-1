@@ -3,7 +3,7 @@
 /**
  * FakeLlmClient — deterministic LLM client for use in tests.
  *
- * Replaces OpenRouterClient in unit and integration tests. Responses are
+ * Replaces AnthropicClient in unit and integration tests. Responses are
  * configured at construction time, making test assertions deterministic.
  * Supports injection of violation strings to test the post-generation validator.
  *

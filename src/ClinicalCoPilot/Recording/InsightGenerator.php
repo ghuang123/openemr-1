@@ -24,7 +24,7 @@ namespace OpenEMR\ClinicalCoPilot\Recording;
 
 use OpenEMR\ClinicalCoPilot\Llm\FakeLlmClient;
 use OpenEMR\ClinicalCoPilot\Llm\LlmResponse;
-use OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient;
+use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use Psr\Log\LoggerInterface;
 
 final class InsightGenerator
@@ -43,7 +43,7 @@ final class InsightGenerator
     private const MAX_INSIGHTS      = 5;
 
     public function __construct(
-        private readonly OpenRouterClient|FakeLlmClient $llmClient,
+        private readonly AnthropicClient|FakeLlmClient $llmClient,
         private readonly LoggerInterface $logger,
     ) {}
 

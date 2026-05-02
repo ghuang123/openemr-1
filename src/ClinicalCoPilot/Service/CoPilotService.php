@@ -33,7 +33,7 @@ use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceInterface;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
 use OpenEMR\ClinicalCoPilot\Llm\LlmResponse;
-use OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient;
+use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use OpenEMR\ClinicalCoPilot\Llm\PromptRegistry;
 use OpenEMR\ClinicalCoPilot\Observability\ObservabilityServiceInterface;
 use OpenEMR\ClinicalCoPilot\Render\BriefingTemplate;
@@ -107,7 +107,7 @@ final class CoPilotService
         // sites, which is exactly what this 2-phase rollout exists to avoid.
         private readonly EvidenceSourceInterface $evidenceAssembler,
         private readonly VerificationLayer       $verificationLayer,
-        private readonly OpenRouterClient        $llmClient,
+        private readonly AnthropicClient          $llmClient,
         private readonly PostGenerationValidator $validator,
         private readonly LoggerInterface         $logger,
         private readonly ObservabilityServiceInterface $observability,

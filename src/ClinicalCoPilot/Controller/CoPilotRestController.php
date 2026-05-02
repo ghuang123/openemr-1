@@ -40,7 +40,7 @@ use OpenEMR\ClinicalCoPilot\Support\DiagnosticError;
 use OpenEMR\ClinicalCoPilot\Support\LoggingSafetyGate;
 use OpenEMR\ClinicalCoPilot\Validation\PostGenerationValidator;
 use OpenEMR\ClinicalCoPilot\Verification\VerificationLayer;
-use OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient;
+use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use OpenEMR\Common\Http\HttpRestRequest;
 use Monolog\Handler\StreamHandler;
 use Monolog\Logger;
@@ -73,7 +73,7 @@ final class CoPilotRestController
 
         $this->llmBaseUrl = (string) getenv('COPILOT_LLM_BASE_URL');
         $this->llmModel   = (string) (getenv('COPILOT_MODEL') ?: '');
-        $this->apiKey     = (string) (getenv('OPENROUTER_API_KEY') ?: '');
+        $this->apiKey     = (string) (getenv('ANTHROPIC_API_KEY') ?: '');
         $this->signingKey = (string) (getenv('COPILOT_SESSION_KEY') ?: '');
 
         // Fail closed: COPILOT_SESSION_KEY must be explicitly configured.
@@ -119,7 +119,7 @@ final class CoPilotRestController
             sessionManager:    new CoPilotSessionManager($this->clock, $this->logger, $this->signingKey),
             evidenceAssembler: $evidenceSourceFactory->forPatient(0),
             verificationLayer: new VerificationLayer($this->logger),
-            llmClient:         new OpenRouterClient($this->apiKey, $this->logger, $this->llmModel, $this->llmBaseUrl),
+            llmClient:         new AnthropicClient($this->apiKey, $this->logger, $this->llmModel, $this->llmBaseUrl),
             validator:         new PostGenerationValidator($this->logger),
             logger:            $this->logger,
             observability:     LangfuseObservabilityFactory::createFromEnvironment($this->logger),

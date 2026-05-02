@@ -153,9 +153,9 @@ PROMPT;
 
     /**
      * S12: builds the structured-briefing chat-completions messages array. The
-     * companion {@see getBriefingSchema()} provides the response_format payload
-     * that {@see \OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient::complete()}
-     * passes through to the API.
+     * companion {@see getBriefingSchema()} provides the response schema payload
+     * that {@see \OpenEMR\ClinicalCoPilot\Llm\AnthropicClient::complete()}
+     * passes to the Anthropic Messages API as a tool-forcing schema.
      *
      * @return list<array{role: string, content: string}>
      */
