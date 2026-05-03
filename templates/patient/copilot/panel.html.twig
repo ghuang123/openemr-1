@@ -589,17 +589,7 @@
     padding-left: 28px;
 }
 .cp-action-list li.cp-tier-critical::before {
-    content: "\26A0"; /* ⚠ warning sign */
-    background: transparent;
-    border-radius: 0;
-    width: auto;
-    height: auto;
-    left: 8px;
-    top: 6px;
-    color: var(--cp-rose);
-    font-size: 13px;
-    font-weight: 700;
-    line-height: 1;
+    content: none;
 }
 .cp-action-list li.cp-tier-urgent {
     border-left: 3px solid var(--cp-amber);
@@ -607,34 +597,45 @@
     padding-left: 28px;
 }
 .cp-action-list li.cp-tier-urgent::before {
-    content: "\25B3"; /* △ white up-pointing triangle */
-    background: transparent;
-    border-radius: 0;
-    width: auto;
-    height: auto;
-    left: 8px;
-    top: 5px;
-    color: var(--cp-amber);
-    font-size: 13px;
-    font-weight: 700;
-    line-height: 1;
+    content: none;
 }
 .cp-action-list li.cp-tier-standard {
     border-left: 3px solid var(--cp-teal);
     padding-left: 28px;
 }
 .cp-action-list li.cp-tier-standard::before {
-    content: "\25EF"; /* ◯ large circle */
-    background: transparent;
-    border-radius: 0;
-    width: auto;
-    height: auto;
+    content: none;
+}
+.cp-tier-icon {
+    position: absolute;
     left: 8px;
-    top: 4px;
-    color: var(--cp-teal);
+    width: 14px;
+    text-align: center;
     font-size: 13px;
     font-weight: 700;
     line-height: 1;
+    cursor: help;
+}
+.cp-tier-icon--critical {
+    top: 6px;
+    color: var(--cp-rose);
+}
+.cp-tier-icon--critical::before {
+    content: "\26A0"; /* ⚠ warning sign */
+}
+.cp-tier-icon--urgent {
+    top: 5px;
+    color: var(--cp-amber);
+}
+.cp-tier-icon--urgent::before {
+    content: "\25B3"; /* △ white up-pointing triangle */
+}
+.cp-tier-icon--standard {
+    top: 4px;
+    color: var(--cp-teal);
+}
+.cp-tier-icon--standard::before {
+    content: "\25EF"; /* ◯ large circle */
 }
 
 .cp-action-show-more {
@@ -2350,6 +2351,7 @@
             action:          'session_live_query',
             pid:             CP.pid,
             session_id:      CP._activeRecordingSessionId,
+            workflow_session_id: CP._getWorkflowSessionId(),
             question:        question
         }).done(function (data) {
             $loading.remove();
@@ -2445,6 +2447,7 @@
                 fd.append('action',           'session_record_audio_chunk');
                 fd.append('pid',              CP.pid);
                 fd.append('session_id',       sessionId);
+                fd.append('workflow_session_id', CP._getWorkflowSessionId());
                 fd.append('chunk_seq',        seq);
                 fd.append('source_timestamp', new Date().toISOString());
                 fd.append('whisper_prompt',   whisperPrompt);
@@ -2626,7 +2629,8 @@
             csrf_token_form: CP.csrf,
             action:          'session_record_generate_insights',
             pid:             CP.pid,
-            session_id:      sessionId
+            session_id:      sessionId,
+            workflow_session_id: CP._getWorkflowSessionId()
         }).always(function () {
             CP._voiceInsightInFlight = false;
         }).fail(function () {
@@ -3239,6 +3243,24 @@
 
     CP._TIER_RANK = { 'critical': 0, 'urgent': 1, 'standard': 2 };
 
+    CP._tierTitle = function (tier) {
+        var tierTitles = {
+            critical: 'Critical finding — requires immediate clinical assessment',
+            urgent:   'Attention — address during this visit',
+            standard: 'Routine — data gap or stale evidence to review'
+        };
+        return tierTitles[tier] || '';
+    };
+
+    CP._appendTierIcon = function ($item, tier) {
+        var title = CP._tierTitle(tier);
+        $('<span>')
+            .addClass('cp-tier-icon cp-tier-icon--' + tier)
+            .attr('title', title)
+            .attr('aria-hidden', 'true')
+            .prependTo($item);
+    };
+
     CP._renderActionList = function ($card, $list, $moreBtn, items, surface) {
         var normalizedItems;
         $list.empty();
@@ -3284,20 +3306,14 @@
             CP.briefingData.trace_metadata &&
             CP.briefingData.trace_metadata.trace_id) || '';
 
-        var tierTitles = {
-            critical: 'Critical finding — requires immediate clinical assessment',
-            urgent:   'Attention — address during this visit',
-            standard: 'Routine — data gap or stale evidence to review'
-        };
-
         classified.forEach(function (entry, displayIndex) {
             // <li class="cp-tier-{tier}"> ... </li>
-            // Icon is supplied via ::before pseudo-element in CSS so screen
-            // readers do not double-announce the glyph alongside the text.
-            // title= gives sighted users a hover explanation of the tier icon.
+            // Render a real icon span instead of CSS-only generated content so
+            // the hover target and the visible glyph are the same element.
             var $item = $('<li>')
                 .addClass('cp-tier-' + entry.tier)
-                .attr('title', tierTitles[entry.tier] || '');
+                .attr('title', CP._tierTitle(entry.tier));
+            CP._appendTierIcon($item, entry.tier);
 
             if (editEnabled) {
                 // Stopgap: derive a UUIDv4-shaped draft id client-side. Once
@@ -3932,10 +3948,20 @@
         }
         var model = traceMetadata.model_id || '–';
         var cost = traceMetadata.estimated_cost_usd;
+        var inputTokens = Number(traceMetadata.input_tokens || 0);
+        var outputTokens = Number(traceMetadata.output_tokens || 0);
+        var totalTokens = Number(traceMetadata.total_tokens || (inputTokens + outputTokens) || 0);
         var costStr = (typeof cost === 'number' && Number.isFinite(cost))
             ? '$' + cost.toFixed(4)
             : 'cost pending';
-        CP.$traceMeta.text('Model: ' + model + ' Cost: ' + costStr).prop('hidden', false);
+        var parts = ['Model: ' + model];
+        if (totalTokens > 0 || inputTokens > 0 || outputTokens > 0) {
+            parts.push('Input: ' + inputTokens);
+            parts.push('Output: ' + outputTokens);
+            parts.push('Total: ' + totalTokens);
+        }
+        parts.push('Cost: ' + costStr);
+        CP.$traceMeta.text(parts.join('  |  ')).prop('hidden', false);
     };
 
     CP._renderMarkdownInto = function ($target, text) {
@@ -4173,7 +4199,11 @@
                     var $li = $('<li>');
                     if (isReminderSection) {
                         var rendered = CP._renderReminderBullet(item);
-                        $li.addClass('cp-tier-' + rendered.tier).text(rendered.text);
+                        $li
+                            .addClass('cp-tier-' + rendered.tier)
+                            .attr('title', CP._tierTitle(rendered.tier))
+                            .text(rendered.text);
+                        CP._appendTierIcon($li, rendered.tier);
                     } else {
                         $li.text(item);
                     }
@@ -4258,12 +4288,12 @@
                 tier = 'standard';
             }
             var text = (typeof item.text === 'string') ? item.text : '';
-            var tierTitles = {
-                critical: 'Critical finding — requires immediate clinical assessment',
-                urgent:   'Attention — address during this visit',
-                standard: 'Routine — data gap or stale evidence to review'
-            };
-            $('<li>').addClass('cp-tier-' + tier).attr('title', tierTitles[tier] || '').text(text).appendTo($list);
+            var $item = $('<li>')
+                .addClass('cp-tier-' + tier)
+                .attr('title', CP._tierTitle(tier))
+                .text(text);
+            CP._appendTierIcon($item, tier);
+            $item.appendTo($list);
         });
     };
 

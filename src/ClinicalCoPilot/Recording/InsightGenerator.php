@@ -60,7 +60,12 @@ final class InsightGenerator
      *                                  (already token-budgeted upstream)
      * @return list<array{kind: string, text: string, quote: string, confidence: float, chart_target: array<string, mixed>}>
      */
-    public function generate(string $transcriptSoFar, string $chartContextJson, string $sessionId = ''): array
+    public function generate(
+        string $transcriptSoFar,
+        string $chartContextJson,
+        string $sessionId = '',
+        string $workflowSessionId = '',
+    ): array
     {
         $transcriptSoFar = trim($transcriptSoFar);
         if ($transcriptSoFar === '') {
@@ -85,7 +90,12 @@ final class InsightGenerator
         ];
         if ($sessionId !== '') {
             $spanInit['openemr.copilot.session_id'] = $sessionId;
-            $spanInit['langfuse.session_id']         = $sessionId;
+        }
+        if ($workflowSessionId !== '') {
+            $spanInit['openemr.copilot.workflow_session_id'] = $workflowSessionId;
+            $spanInit['langfuse.session.id'] = $workflowSessionId;
+        } elseif ($sessionId !== '') {
+            $spanInit['langfuse.session.id'] = $sessionId;
         }
 
         $insights = [];

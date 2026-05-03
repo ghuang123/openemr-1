@@ -41,7 +41,12 @@ final class LiveVisitQueryService
      *
      * @throws \OpenEMR\ClinicalCoPilot\Exception\CoPilotException on LLM failure.
      */
-    public function query(int $pid, string $question, string $sessionId = ''): LiveQueryResponse
+    public function query(
+        int $pid,
+        string $question,
+        string $sessionId = '',
+        string $workflowSessionId = '',
+    ): LiveQueryResponse
     {
         $messages = [
             ['role' => 'system', 'content' => PromptRegistry::getLiveQuerySystemPrompt()],
@@ -57,7 +62,12 @@ final class LiveVisitQueryService
         ];
         if ($sessionId !== '') {
             $spanInit['openemr.copilot.session_id'] = $sessionId;
-            $spanInit['langfuse.session_id']        = $sessionId;
+        }
+        if ($workflowSessionId !== '') {
+            $spanInit['openemr.copilot.workflow_session_id'] = $workflowSessionId;
+            $spanInit['langfuse.session.id'] = $workflowSessionId;
+        } elseif ($sessionId !== '') {
+            $spanInit['langfuse.session.id'] = $sessionId;
         }
 
         /** @var LiveQueryResponse $response */
