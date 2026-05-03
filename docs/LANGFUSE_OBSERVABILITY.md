@@ -45,9 +45,34 @@ Set these in the Railway dashboard → your project → **openemr service** →
 
 ---
 
+## How Langfuse Cost Works (and Why Manual Config Was Needed)
+
+**Langfuse does not connect to the Anthropic API.** It has no access to your
+`ANTHROPIC_API_KEY`. Cost display works via a static model price registry that
+Langfuse's team maintains internally. For models not yet in that registry (like
+`claude-sonnet-4-6`, which is new to the Claude 4 family), Langfuse showed $0
+even though tokens were counted correctly.
+
+**This is now fixed in code.** The co-pilot sets three OTel span attributes that
+Langfuse reads to bypass its registry:
+
+| Attribute | Value |
+|---|---|
+| `usage.total_cost` | Full cost in USD (input + output) |
+| `usage.input_cost` | Input tokens × $3/M |
+| `usage.output_cost` | Output tokens × $15/M |
+
+These are set on every `clinical_copilot.llm.complete` span. Cost should appear
+in Langfuse **without** any dashboard configuration.
+
+---
+
 ## One-Time Langfuse Dashboard Setup
 
-### 1. Add model pricing (required for cost display)
+### 1. Add model pricing (optional — belt-and-suspenders)
+
+The code now injects cost directly via span attributes (see above), so the
+model registry entry is no longer required. You can add it anyway as a fallback:
 
 Langfuse → **Settings → Models → Add model**
 
@@ -58,8 +83,6 @@ Langfuse → **Settings → Models → Add model**
 | Output price | `15.00` per 1M tokens |
 | Unit | `TOKENS` |
 | Match pattern | `claude-sonnet-4-6` |
-
-Without this, token counts appear in traces but the cost column stays `$0.00`.
 
 ### 2. Verify keys are correct
 

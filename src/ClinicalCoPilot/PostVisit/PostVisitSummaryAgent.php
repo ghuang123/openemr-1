@@ -118,6 +118,7 @@ class PostVisitSummaryAgent
                             // Set gen_ai.* token/model attributes on THIS span so Langfuse
                             // classifies it as a GENERATION and infers cost correctly.
                             // Must be inside the callback — the span is closed when trace() returns.
+                            $costUsd = $resp->costUsd ?? 0.0;
                             $this->observability->setCurrentSpanAttributes([
                                 'gen_ai.request.model'           => $resp->modelId,
                                 'gen_ai.response.model'          => $resp->modelId,
@@ -126,7 +127,10 @@ class PostVisitSummaryAgent
                                 'gen_ai.usage.prompt_tokens'     => $resp->inputTokens,
                                 'gen_ai.usage.completion_tokens' => $resp->outputTokens,
                                 'gen_ai.usage.total_tokens'      => $resp->inputTokens + $resp->outputTokens,
-                                'openemr.copilot.estimated_cost_usd' => $resp->costUsd ?? 0.0,
+                                'openemr.copilot.estimated_cost_usd' => $costUsd,
+                                'usage.total_cost'  => $costUsd,
+                                'usage.input_cost'  => round($resp->inputTokens  * 3.0 / 1_000_000.0, 8),
+                                'usage.output_cost' => round($resp->outputTokens * 15.0 / 1_000_000.0, 8),
                             ]);
                             return $resp;
                         },
@@ -151,6 +155,7 @@ class PostVisitSummaryAgent
                                 $resp = $this->llmClient->complete($messages);
                                 // Set gen_ai.* token/model attributes on THIS retry span so
                                 // Langfuse can attribute cost to the retry generation as well.
+                                $costUsd = $resp->costUsd ?? 0.0;
                                 $this->observability->setCurrentSpanAttributes([
                                     'gen_ai.request.model'           => $resp->modelId,
                                     'gen_ai.response.model'          => $resp->modelId,
@@ -159,7 +164,10 @@ class PostVisitSummaryAgent
                                     'gen_ai.usage.prompt_tokens'     => $resp->inputTokens,
                                     'gen_ai.usage.completion_tokens' => $resp->outputTokens,
                                     'gen_ai.usage.total_tokens'      => $resp->inputTokens + $resp->outputTokens,
-                                    'openemr.copilot.estimated_cost_usd' => $resp->costUsd ?? 0.0,
+                                    'openemr.copilot.estimated_cost_usd' => $costUsd,
+                                    'usage.total_cost'  => $costUsd,
+                                    'usage.input_cost'  => round($resp->inputTokens  * 3.0 / 1_000_000.0, 8),
+                                    'usage.output_cost' => round($resp->outputTokens * 15.0 / 1_000_000.0, 8),
                                 ]);
                                 return $resp;
                             },

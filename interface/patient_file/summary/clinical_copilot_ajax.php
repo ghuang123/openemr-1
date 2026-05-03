@@ -681,8 +681,10 @@ try {
 
                 // Edit-delta telemetry — Langfuse scores. PHI-clean: only the
                 // distance and outcome leave; raw text stays in MySQL.
+                // Reuse $reviewObs — creating a second factory instance registers
+                // another shutdown flush and adds a second synchronous OTLP export.
                 try {
-                    $obs = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                    $obs = $reviewObs;
                     $outcomeValue = match ($reviewStatus) {
                         'accepted'  => 1.0,
                         'edited'    => 0.5,
@@ -754,9 +756,9 @@ try {
                                 'note' => 'pnotes',
                                 default => null,
                             };
-                            // Track in Langfuse.
+                            // Track in Langfuse — reuse $reviewObs for the same reason.
                             try {
-                                $chartObs = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                                $chartObs = $reviewObs;
                                 $chartObs->emitTraceScore(
                                     name: 'copilot_insight_chart_write',
                                     value: ($writeResult['status'] ?? '') === 'committed' ? 1.0 : 0.0,

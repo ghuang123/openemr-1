@@ -425,6 +425,14 @@ final class CoPilotService
                         ];
                         if ($resp->costUsd !== null) {
                             $attrs['openemr.copilot.estimated_cost_usd'] = $resp->costUsd;
+                            // Langfuse reads usage.total_cost / usage.input_cost /
+                            // usage.output_cost from OTel spans to bypass the model
+                            // registry lookup. Without these, new models (claude-sonnet-4-6
+                            // is not yet in Langfuse's static registry) show $0 in the
+                            // Cost column even though tokens are counted correctly.
+                            $attrs['usage.total_cost']  = $resp->costUsd;
+                            $attrs['usage.input_cost']  = round($resp->inputTokens  * 3.0 / 1_000_000.0, 8);
+                            $attrs['usage.output_cost'] = round($resp->outputTokens * 15.0 / 1_000_000.0, 8);
                         }
                         $this->observability->setCurrentSpanAttributes($attrs);
                         return $resp;
