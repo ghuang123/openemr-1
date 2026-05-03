@@ -424,7 +424,8 @@ final class TranscriptPersistenceService
                 . ' ORDER BY id ASC',
                 [$sessionId, 'final', 'audio_chunk_transcribed'],
             );
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            $this->logger->warning('TranscriptPersistenceService: getOriginalSttTranscript failed', ['exception' => $e]);
             return '';
         }
 
@@ -474,7 +475,8 @@ final class TranscriptPersistenceService
                 'INSERT INTO copilot_transcript_quality'
                 . ' (session_id, correction_event_id, original_length, corrected_length, similarity_score)'
                 . ' VALUES (?, ?, ?, ?, ?)'
-                . ' ON DUPLICATE KEY UPDATE similarity_score = VALUES(similarity_score)',
+                . ' ON DUPLICATE KEY UPDATE similarity_score = VALUES(similarity_score)'
+                . ', original_length = VALUES(original_length), corrected_length = VALUES(corrected_length)',
                 [$sessionId, $correctionEventId, $origLen, $corrLen, $score],
             );
         } catch (\Throwable $e) {

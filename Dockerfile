@@ -108,6 +108,12 @@ COPY sql/copilot_session.sql \
      sql/copilot_transcript_quality.sql \
      /copilot-sql/
 
+# ── Verification script ───────────────────────────────────────────────────────
+# Confirms chart DB writes land in the right tables.
+# Run with: docker compose exec openemr php /var/www/localhost/htdocs/openemr/scripts/verify_chart_writes.php
+#           railway run php /var/www/localhost/htdocs/openemr/scripts/verify_chart_writes.php
+COPY scripts/verify_chart_writes.php /var/www/localhost/htdocs/openemr/scripts/verify_chart_writes.php
+
 # ── Default env (override at runtime via Railway dashboard) ───────────────────
 ENV COPILOT_LLM_BASE_URL="" \
     COPILOT_MODEL="meta-llama/llama-3.3-8b-instruct:free" \
