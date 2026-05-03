@@ -519,13 +519,11 @@ final class CoPilotService
                     'openemr.copilot.cache_hit' => false,
                     'openemr.copilot.used_fallback' => $usedFallback,
                     'openemr.copilot.llm_called' => true,
+                    // Token counts live on the inner KIND_CLIENT span (clinical_copilot.llm.complete).
+                    // Only the model name is set here so Langfuse shows it at the trace level
+                    // without creating a second "generation" that confuses cost inference.
                     self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $llmResponse->modelId,
                     self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $llmResponse->modelId,
-                    self::semConvAttr('GEN_AI_USAGE_INPUT_TOKENS', 'gen_ai.usage.input_tokens') => $llmResponse->inputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_OUTPUT_TOKENS', 'gen_ai.usage.output_tokens') => $llmResponse->outputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_PROMPT_TOKENS', 'gen_ai.usage.prompt_tokens') => $llmResponse->inputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_COMPLETION_TOKENS', 'gen_ai.usage.completion_tokens') => $llmResponse->outputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_TOTAL_TOKENS', 'gen_ai.usage.total_tokens') => $llmResponse->inputTokens + $llmResponse->outputTokens,
                     'openemr.copilot.usage_details' => 'input=' . $llmResponse->inputTokens
                         . ',output=' . $llmResponse->outputTokens
                         . ',total=' . ($llmResponse->inputTokens + $llmResponse->outputTokens),
@@ -534,7 +532,7 @@ final class CoPilotService
                     'openemr.copilot.confidence_label' => $confidenceSignal['label'],
                     'openemr.copilot.score_definition_version' => $confidenceSignal['definition_version'],
                     'openemr.copilot.score_source' => $confidenceSignal['source'],
-                    'openemr.copilot.estimated_cost_usd' => $this->estimateCostUsd(
+                    'openemr.copilot.estimated_cost_usd' => $llmResponse->costUsd ?? $this->estimateCostUsd(
                         $llmResponse->modelId,
                         $llmResponse->inputTokens + $llmResponse->outputTokens
                     ),
@@ -839,11 +837,6 @@ final class CoPilotService
                     'openemr.copilot.llm_called' => true,
                     self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $llmResponse->modelId,
                     self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $llmResponse->modelId,
-                    self::semConvAttr('GEN_AI_USAGE_INPUT_TOKENS', 'gen_ai.usage.input_tokens') => $llmResponse->inputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_OUTPUT_TOKENS', 'gen_ai.usage.output_tokens') => $llmResponse->outputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_PROMPT_TOKENS', 'gen_ai.usage.prompt_tokens') => $llmResponse->inputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_COMPLETION_TOKENS', 'gen_ai.usage.completion_tokens') => $llmResponse->outputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_TOTAL_TOKENS', 'gen_ai.usage.total_tokens') => $llmResponse->inputTokens + $llmResponse->outputTokens,
                     'openemr.copilot.usage_details' => 'input=' . $llmResponse->inputTokens
                         . ',output=' . $llmResponse->outputTokens
                         . ',total=' . ($llmResponse->inputTokens + $llmResponse->outputTokens),
@@ -852,7 +845,7 @@ final class CoPilotService
                     'openemr.copilot.confidence_label' => $confidenceSignal['label'],
                     'openemr.copilot.score_definition_version' => $confidenceSignal['definition_version'],
                     'openemr.copilot.score_source' => $confidenceSignal['source'],
-                    'openemr.copilot.estimated_cost_usd' => $this->estimateCostUsd(
+                    'openemr.copilot.estimated_cost_usd' => $llmResponse->costUsd ?? $this->estimateCostUsd(
                         $llmResponse->modelId,
                         $llmResponse->inputTokens + $llmResponse->outputTokens
                     ),

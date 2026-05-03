@@ -116,7 +116,7 @@ COPY scripts/verify_chart_writes.php /var/www/localhost/htdocs/openemr/scripts/v
 
 # ── Default env (override at runtime via Railway dashboard) ───────────────────
 ENV COPILOT_LLM_BASE_URL="" \
-    COPILOT_MODEL="meta-llama/llama-3.3-8b-instruct:free" \
+    COPILOT_MODEL="claude-sonnet-4-6" \
     COPILOT_LANGFUSE_ENABLED=0 \
     COPILOT_OBSERVABILITY_SERVICE_NAME=openemr-clinical-copilot \
     COPILOT_OBSERVABILITY_ENVIRONMENT=production \

@@ -213,7 +213,11 @@ final class AnthropicClient
         $text         = $this->extractText($decoded, $responseSchema !== null);
         $inputTokens  = $this->extractInt($decoded, ['usage', 'input_tokens']);
         $outputTokens = $this->extractInt($decoded, ['usage', 'output_tokens']);
-        $modelId      = is_string($decoded['model'] ?? null) ? (string) $decoded['model'] : $this->resolvedModel;
+        // Normalize the model ID returned by the API: strip provider prefix and
+        // replace dots with dashes so the value matches what we sent in the
+        // request (resolvedModel) and what Langfuse expects for cost inference.
+        $rawModelId = is_string($decoded['model'] ?? null) ? (string) $decoded['model'] : $this->resolvedModel;
+        $modelId    = str_replace('.', '-', preg_replace('#^anthropic/#', '', $rawModelId) ?? $rawModelId);
 
         // Deterministic cost from published token pricing — no provider round-trip needed.
         $costUsd = ($inputTokens * self::INPUT_COST_PER_MTOK + $outputTokens * self::OUTPUT_COST_PER_MTOK)
