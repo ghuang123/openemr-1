@@ -59,3 +59,4 @@ ai-interviewer/.env
 output/evals/diff.md
 output/evals/diff_*.md
 .env.railway
+.worktrees/

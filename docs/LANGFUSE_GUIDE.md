@@ -16,8 +16,6 @@
 
 ## 1. Quick Start
 
-You landed on this page because you need to do one of these:
-
 | If you want to… | Read section |
 |---|---|
 | Understand what we track and why | §3 |
@@ -33,11 +31,13 @@ You landed on this page because you need to do one of these:
 
 ## 2. What is Langfuse and why we use it
 
+Every time a doctor asks the Co-Pilot a question, a lot happens under the hood — chart data is pulled, rules are checked, an AI model is called, and an answer is validated before it's shown. **Langfuse is how we watch all of that.** It gives us a structured record of every request: what the pipeline decided, how long each step took, how confident the system was, and what it cost. Without this, we'd be flying blind about whether the Co-Pilot is actually working well.
+
 **Langfuse** is an open-source LLM observability platform. We use the **HIPAA tier of Langfuse Cloud** (`hipaa.cloud.langfuse.com`) to capture three streams of data per Co-Pilot request:
 
-1. **Traces** — distributed-trace spans that record the full pipeline: session validation → evidence assembly → verification → LLM call → post-generation validation → optional fallback.
-2. **Scores** — typed numeric/categorical/boolean records that quantify quality dimensions of each request (confidence, verification status, fallback usage, etc.).
-3. **Trace metadata** — IDs and version stamps that make traces correlatable to logs, the database, and (eventually) the doctor's UI.
+1. **Traces** — a timeline of every step in the pipeline (session validation → evidence assembly → verification → LLM call → output validation → optional fallback), with timing for each step.
+2. **Scores** — numeric and categorical quality grades we assign to each request automatically (how confident were we? did we fall back to the safe answer? did the doctor get something actionable?).
+3. **Trace metadata** — unique IDs and version stamps that let us connect a Langfuse trace back to a doctor's report, a server log, or a database row.
 
 **Why Langfuse over plain logs:**
 
@@ -52,11 +52,13 @@ You landed on this page because you need to do one of these:
 - Prompt or completion content
 - Doctor identity (raw `userId`)
 
-The export path is **metadata-only by design**. The single guard is `isAllowedTelemetryKey()` at `src/ClinicalCoPilot/Service/CoPilotService.php:1004-1064` — only attribute keys prefixed with `openemr.copilot.` or `gen_ai.` pass.
+The export path is **metadata-only by design.** This matters because Langfuse is a third-party system — even on the HIPAA tier, we want the minimum possible data leaving the OpenEMR trust boundary. The single guard is `isAllowedTelemetryKey()` at `src/ClinicalCoPilot/Service/CoPilotService.php:1004-1064` — only attribute keys prefixed with `openemr.copilot.` or `gen_ai.` pass. Everything else is blocked at the source.
 
 ---
 
 ## 3. Architecture (how data gets to Langfuse)
+
+The diagram below shows the path data takes from a doctor's request all the way to Langfuse. You don't need to follow every arrow — the key point is that observability is woven into every step automatically, not bolted on at the end.
 
 ```
 [OpenEMR PHP request]
@@ -92,6 +94,8 @@ Key implementation files:
 
 ### 4.1 Spans (the trace pipeline)
 
+Think of spans as timestamped checkpoints — every time the pipeline reaches a new step, it opens a span, does its work, and closes it with a result. This lets us see exactly where time was spent, where a failure happened, and what each step decided.
+
 Every briefing or clarify request produces this span tree under one **root trace**:
 
 ```
@@ -106,22 +110,22 @@ clinical_copilot.briefing  (or  clinical_copilot.clarify)
 
 Session-issuance is its own one-span trace: `clinical_copilot.session.issue`.
 
-**Span purposes (plain English):**
+**Span purposes and why each matters:**
 
-| Span | What it does |
-|---|---|
-| `session.issue` | Issues a short-lived auth token bound to user+patient |
-| `session.validate` | Verifies the token+user+pid triplet is still valid |
-| `evidence.assemble` | Pulls problem list, meds, allergies, vitals, labs from OpenEMR |
-| `verification.run` | Runs claim-verification rules; produces `VerifiedBundle` with flags |
-| `llm.complete` | HTTP call to OpenRouter (model: `google/gemini-2.0-flash:free` typically) |
-| `validation.post_generation` | Runs deterministic validator on LLM text; flags violations |
-| `fallback.build` | Builds the safe deterministic response when validator rejected LLM |
-| `briefing` / `clarify` | Root span — wraps the whole pipeline, carries final attributes |
+| Span | What it does | Why we track it |
+|---|---|---|
+| `session.issue` | Issues a short-lived auth token bound to user+patient | Tells us whether auth failures are happening before any clinical work starts |
+| `session.validate` | Verifies the token+user+pid triplet is still valid | A failed validation here means the doctor's session expired or was tampered with — a security event, not a data quality event |
+| `evidence.assemble` | Pulls problem list, meds, allergies, vitals, labs from OpenEMR | Slow assembly usually means a slow database query; this is where we catch latency problems before they hit the LLM |
+| `verification.run` | Runs claim-verification rules; produces `VerifiedBundle` with flags | This step decides what the AI is allowed to say — tracking it lets us see how often the chart data is thin or ambiguous |
+| `llm.complete` | HTTP call to OpenRouter (model: `google/gemini-2.0-flash:free` typically) | The most expensive step in cost and latency; only fires when we have enough chart evidence to justify it |
+| `validation.post_generation` | Runs deterministic validator on LLM text; flags violations | Catches cases where the AI said something the chart didn't support, before that answer reaches the doctor |
+| `fallback.build` | Builds the safe deterministic response when validator rejected LLM | When this fires, it means the AI's first answer failed safety checks — important signal for prompt improvement |
+| `briefing` / `clarify` | Root span — wraps the whole pipeline, carries final attributes | The top-level view of one complete doctor interaction |
 
 ### 4.2 Trace metadata contract (returned in every response)
 
-Every `BriefingResponse.trace_metadata` and `ClarifyResponse.trace_metadata` carries this contract. **Schema version: `1.0.0`**.
+Think of this as the receipt for each request. Every time the Co-Pilot responds to a doctor, it attaches a small metadata block to the response. This block gives engineers and support staff everything they need to look up exactly what happened — the trace in Langfuse, the log entry on the server, the database row. **Schema version: `1.0.0`** — when this contract changes, the version bumps so old and new clients don't get confused.
 
 | Field | Type | Purpose |
 |---|---|---|
@@ -141,24 +145,26 @@ Every `BriefingResponse.trace_metadata` and `ClarifyResponse.trace_metadata` car
 
 ### 4.3 Native Langfuse scores (six dimensions per request)
 
+Scores are how we quantify whether the Co-Pilot did a good job. After every request, the system grades itself automatically across several dimensions and sends those grades to Langfuse. This is what lets us ask questions like "is the system getting better over time?" or "which patients tend to produce low-confidence answers?"
+
 Emitted by `emitLangfuseTraceScores()` at `src/ClinicalCoPilot/Service/CoPilotService.php:897-958`. All linked to the root trace_id.
 
-| Score name | Type | Range | Clinical meaning |
+| Score name | Type | Range | What it measures and why it matters |
 |---|---|---|---|
-| `copilot_confidence` | NUMERIC | 5..99 | Composite quality score: verification base − gap penalty − fallback penalty − action penalty |
-| `copilot_confidence_normalized` | NUMERIC | 0.0..1.0 | Same divided by 100 (analytics-friendly) |
-| `copilot_verification_status` | CATEGORICAL | `supported`, `supported_with_uncertainty`, `partial`, `cannot_answer` | Output of the claim-verification layer |
-| `copilot_used_fallback` | BOOLEAN | 0 / 1 | Whether deterministic fallback replaced LLM output |
-| `copilot_doctor_actionability` | BOOLEAN | 0 / 1 | Whether the response contains ≥1 patient question or clinician action |
-| `copilot_helpfulness_band` | CATEGORICAL | `high_actionable`, `high_informational`, `moderate_actionable`, `moderate_informational`, `guarded_actionable`, `guarded_informational` | 6-bucket composite of confidence + actionability + fallback state |
-| `copilot_proposal_outcome` | NUMERIC | 0.0 / 0.5 / 1.0 | **W5 — closed-loop signal.** Doctor's review of a single AI-proposed chart update: 1.0 accepted, 0.5 edited, 0.0 rejected. Emitted per proposal with `proposal_id` as discriminator so N proposals per visit produce N independent score rows. |
-| `copilot_proposal_edit_distance` | NUMERIC | 0..N | **W5.** Count of fields changed between AI proposal and doctor's edited version. Only emitted when `proposal_outcome=0.5` (edited). Cheap proxy for "how much rework did the AI cause." |
+| `copilot_confidence` | NUMERIC | 5..99 | **The system's overall self-grade for this answer.** Computed from the verification result, minus penalties for chart gaps, fallback use, and high action counts. High scores (≥85) mean the chart evidence was solid and the answer came through cleanly. Low scores (< 50) mean something went wrong — thin data, a fallback, or too many unanswered gaps. Monitoring this over time is how we detect silent quality regressions. |
+| `copilot_confidence_normalized` | NUMERIC | 0.0..1.0 | Same score divided by 100. Useful for analytics tools that prefer a 0–1 scale. |
+| `copilot_verification_status` | CATEGORICAL | `supported`, `supported_with_uncertainty`, `partial`, `cannot_answer` | **The evidence verdict before the AI writes a word.** `supported` = the chart had enough to answer confidently. `supported_with_uncertainty` = there's an answer, but with caveats (e.g., a medication with no start or end date). `partial` = some evidence exists but key fields are missing. `cannot_answer` = the verifier refused to let the AI proceed — the chart data was too thin and a confident answer would have been a guess. A rising `cannot_answer` rate is a signal that chart data quality is degrading. |
+| `copilot_used_fallback` | BOOLEAN | 0 / 1 | **Did the AI write the final answer, or did the safety net?** When this is `1`, the AI generated a response but the post-generation validator rejected it (for example, it made a claim the chart didn't support), and the system automatically substituted a safe, deterministic response instead. A persistently high fallback rate means the AI keeps overstepping what the chart can support — a signal to improve prompts or tighten verifier rules. |
+| `copilot_doctor_actionability` | BOOLEAN | 0 / 1 | **Did the doctor get something to actually do?** This is `1` when the response contained at least one patient question or clinician action. An answer that's technically accurate but gives the doctor nothing to act on isn't serving the core use case — the whole point is to help the physician decide what to check in the room. Tracking this tells us whether we're delivering visit prep or just a fancier chart display. |
+| `copilot_helpfulness_band` | CATEGORICAL | `high_actionable`, `high_informational`, `moderate_actionable`, `moderate_informational`, `guarded_actionable`, `guarded_informational` | **A single-glance verdict combining confidence, actionability, and fallback state.** `high_actionable` is the target — high confidence and at least one thing for the doctor to do. `guarded_informational` is the watch state — the system had low confidence and produced no actionable output. Useful for dashboards and daily monitoring without needing to look at individual scores. |
+| `copilot_proposal_outcome` | NUMERIC | 0.0 / 0.5 / 1.0 | **W5 — the most direct doctor-feedback signal we have.** When the co-pilot proposes a chart update after a visit (a medication, problem, or allergy entry), and the doctor reviews it in the Accept/Edit/Reject UI, this records what they chose: `1.0` = accepted as-is, `0.5` = accepted with edits, `0.0` = rejected. Emitted per proposal with `proposal_id` as discriminator, so a visit with three proposals produces three independent score rows. A pattern of rejections means the proposals aren't reliable; a pattern of edits means they're directionally right but need tuning. |
+| `copilot_proposal_edit_distance` | NUMERIC | 0..N | **W5.** How many fields did the doctor change when editing a proposal? A small number means minor cleanup; a large number means the AI's proposal was mostly wrong and the doctor rebuilt it from scratch. This is our "how much rework did we cause?" proxy — only emitted when `proposal_outcome=0.5` (edited). |
 
-**Important caveat:** These six scores are **system-judged**, not doctor-judged. They reflect what the verifier and validator concluded, not whether the doctor found the output useful. Closing this gap is the single highest-priority workstream in §8.
+**Important caveat:** All six core scores are **system-judged**, not doctor-judged. They reflect what the verifier and validator concluded — not whether the doctor actually found the output useful. Closing this gap (getting real doctor feedback into Langfuse) is the single highest-priority workstream in §8.
 
 ### 4.4 Trace attributes glossary
 
-All keys must pass `isAllowedTelemetryKey()` (prefix `openemr.copilot.` or `gen_ai.`).
+Most readers won't need to work with these directly — they're the machine-readable labels Langfuse uses for filtering and search. Engineers use these to write custom queries or debug specific trace behavior. All keys must pass `isAllowedTelemetryKey()` (prefix `openemr.copilot.` or `gen_ai.`).
 
 **Identity group** — for correlation across systems:
 
@@ -206,15 +212,17 @@ All keys must pass `isAllowedTelemetryKey()` (prefix `openemr.copilot.` or `gen_
 
 ### 4.5 Trace events (point-in-time markers)
 
-Events are emitted on root spans. Whitelisted in `ALLOWED_EVENT_NAMES` at `CoPilotService.php:50-61`.
+Events are different from spans — instead of a timed duration, they're instantaneous markers that say "this thing happened here." Think of them as flags planted at key decision points in the pipeline. They're useful for finding specific behaviors quickly without reading the full trace.
 
-| Event | When |
+Whitelisted in `ALLOWED_EVENT_NAMES` at `CoPilotService.php:50-61`.
+
+| Event | When it fires |
 |---|---|
-| `clinical_copilot.verification_blocked` | Verifier returned `cannot_answer` before LLM was called |
-| `clinical_copilot.cache_lookup` / `cache_hit` / `cache_miss` / `cache_stale_schema` | Cache lifecycle |
+| `clinical_copilot.verification_blocked` | Verifier returned `cannot_answer` — the LLM was never called |
+| `clinical_copilot.cache_lookup` / `cache_hit` / `cache_miss` / `cache_stale_schema` | Cache lifecycle checkpoints |
 | `clinical_copilot.fallback_used` | Validator forced fallback after LLM call |
 | `clinical_copilot.validator_violation_detected` | Any post-gen violation count > 0 |
-| `clinical_copilot.briefing_generated` / `clarify_generated` | Final terminal success |
+| `clinical_copilot.briefing_generated` / `clarify_generated` | Final terminal success — the doctor got an answer |
 | `clinical_copilot.clarify_fallback_without_llm` | Clarify took the `cannot_answer` early-exit path |
 
 ---
@@ -233,7 +241,7 @@ A doctor reports a problem and gives you a fragment from the trust rail (e.g., `
 
 Open the trace → **Scores** tab on the trace page.
 
-You'll see all 6 score names. Read in this order:
+You'll see all score names. Read in this order:
 
 1. **`copilot_used_fallback`** — was this the deterministic safe path? (1 = yes, the LLM did NOT directly answer)
 2. **`copilot_verification_status`** — was the chart evidence sufficient? (`cannot_answer` is the worst)
@@ -282,7 +290,7 @@ To aggregate, use Langfuse's built-in cost view (Traces → Cost). For now, sinc
 
 ## 6. The closed-loop story (current state)
 
-A "closed loop" means: AI produces output → doctor judges it → judgment is stored and used to improve future output.
+A "closed loop" means: the AI produces output → a doctor judges it → that judgment feeds back to improve future output. We're not fully there yet — here's exactly where we stand.
 
 **What the loop looks like today:**
 
@@ -326,6 +334,8 @@ These five are the focus of the Tier 2 implementation plan (see `docs/TaskQueue.
 ---
 
 ## 7. Langfuse Sessions — why and how
+
+Right now, every request (briefing, clarify) shows up as its own isolated trace in Langfuse. If a doctor's visit involves three back-and-forth turns with the Co-Pilot, you have to find all three traces manually. **Langfuse Sessions fix this** — they group all traces from one visit into a single page with a combined timeline, cost rollup, and score summary.
 
 **What a Langfuse Session is:** a first-class platform feature that groups multiple traces under one timeline view. You set the attribute `langfuse.session.id` on a span, and Langfuse automatically aggregates all traces with that ID into a session page with cost rollups, score rollups, and a session timeline.
 
