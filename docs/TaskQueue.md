@@ -15,6 +15,22 @@
 - `docs/COPILOT_PROPOSAL_SCHEMA.md` — canonical schema for the post-visit agent flow
 - `docs/superpowers/specs/2026-05-01-tomorrow-planning-input.md` — **research stash for next planning session** (LLM-judge eval, schema drift, latency, audit-log hardening, alerting design)
 
+---
+
+## Production Verification Queue
+
+> **Rule:** These items CANNOT be checked off until manually confirmed in the live Railway production environment. Code being correct is necessary but not sufficient — each requires a human eyeball on the deployed site.
+
+- [ ] **P-1 Commit tooltip visible on Railway** — After clicking "Commit Accepted" on proposals, each card must show green text: `Updated by session summary • [date/time]`. Steps to verify: (1) ensure Railway rebuilt from commit `66e3981` (not just restarted); (2) open a patient, generate proposals, accept one, click Commit; (3) confirm green inline text appears below the proposal card. **Blocked until Railway redeploy from latest push completes.**
+
+- [ ] **P-2 Langfuse model pricing configured** — No code change needed. In Langfuse Project Settings → Models, add input/output price per token for each model used (e.g. `claude-3-5-sonnet-20241022`). Langfuse auto-computes cost from token counts × price. After configuring, trigger a briefing and verify cost appears non-zero in Langfuse trace detail. **Blocked until operator adds model pricing in Langfuse dashboard.**
+
+- [ ] **P-3 In-visit insights visible on Railway** — Requires `COPILOT_VOICE_SCRIBE_ENABLED=1` set in Railway dashboard → Variables. Without it, backend returns `voice_scribe_enabled: false`, JS disables the insight rail entirely. After setting and redeploying: start a session, speak for 15s, confirm insight cards appear in the "In-Visit Insights" rail. **Blocked until env var is set + Railway redeploy.**
+
+- [ ] **P-4 STT quality delta + Langfuse tracking confirmed end-to-end** — Code in `TranscriptPersistenceService::recordTranscriptQuality()` and `copilot_transcript_quality` table is deployed. Verify by: (1) running `railway run php /var/www/localhost/htdocs/openemr/scripts/verify_chart_writes.php` and confirming all assertions pass; (2) checking Langfuse for trace spans that include `openemr.copilot.stt_similarity_score` attribute (if wired). **Blocked until Railway has latest image.**
+
+---
+
 ## Deferred to next planning session (acknowledged, not lost)
 
 These are intentionally **not done tonight**. Each has a research-backed plan in the planning-input doc above.
@@ -1260,6 +1276,292 @@ git commit -m "feat(eval): emit doctor_eval_* scores to Langfuse linked to live 
   - Force token expiry mid-visit; briefing survives; renewal works
 - [ ] **4.G.4** All three alerts confirmed firing in synthetic tests.
 - [ ] **4.G.5** Final commit: `chore(eval): tier 4 final closed-loop evidence`.
+
+---
+
+## Task 4.7 — In-visit insights closed loop: edit → confirm → chart write → Langfuse delta
+
+**Why:** Today in-visit insights appear in the UI but are read-only and silently discarded when the session ends. The doctor has no way to confirm, edit, or send an insight to the chart. The AI has no signal about which insights were useful. This task closes both gaps: (1) confirmed insights land in the chart; (2) the original-vs-edited delta is scored in Langfuse so the system can learn which insight types need editing.
+
+**Flow:**
+```
+AI generates insight → doctor sees it in rail → doctor:
+  (a) Accepts as-is → write original text to chart (pnotes) → score copilot_insight_outcome=accepted
+  (b) Edits → textarea → Save to Chart → compute edit_delta → write confirmed text → score copilot_insight_outcome=edited
+  (c) Dismisses → no chart write → score copilot_insight_outcome=dismissed
+```
+
+**Files:**
+- Create: `sql/copilot_insight_confirmed.sql`
+- Create: `src/ClinicalCoPilot/Recording/InsightReviewService.php`
+- Modify: `interface/patient_file/summary/clinical_copilot_ajax.php` (new action `session_record_insight_review`)
+- Modify: `templates/patient/copilot/panel.html.twig` (insight card Accept/Edit/Dismiss buttons + edit textarea)
+- Modify: `docker/copilot-start.sh` (add `copilot_insight_confirmed.sql` to schema loop)
+- Modify: `Dockerfile` (COPY the new SQL file)
+
+**DB schema (`sql/copilot_insight_confirmed.sql`):**
+```sql
+CREATE TABLE IF NOT EXISTS `copilot_insight_confirmed` (
+    `id`               BIGINT       NOT NULL AUTO_INCREMENT,
+    `session_id`       VARCHAR(36)  NOT NULL,
+    `insight_id`       VARCHAR(36)  NOT NULL,
+    `kind`             VARCHAR(32)  NOT NULL DEFAULT '',
+    `pid`              BIGINT       NOT NULL,
+    `user_id`          BIGINT       NOT NULL,
+    `action`           ENUM('accepted','edited','dismissed') NOT NULL,
+    `original_text`    TEXT         NOT NULL,
+    `confirmed_text`   TEXT         NOT NULL DEFAULT '',
+    `edit_delta_pct`   DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+    `chart_note_id`    BIGINT       NULL,
+    `confirmed_at_utc` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uniq_insight` (`session_id`, `insight_id`),
+    INDEX `idx_pid` (`pid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+**Steps:**
+
+- [ ] **4.7.1** Create `sql/copilot_insight_confirmed.sql` with the schema above. Apply locally via `docker compose exec openemr mysql -u root openemr < /var/www/.../sql/copilot_insight_confirmed.sql`. Verify table exists.
+
+- [ ] **4.7.2** Create `src/ClinicalCoPilot/Recording/InsightReviewService.php`:
+```php
+<?php
+declare(strict_types=1);
+namespace OpenEMR\ClinicalCoPilot\Recording;
+use OpenEMR\Common\Database\QueryUtils;
+use Psr\Log\LoggerInterface;
+
+final class InsightReviewService
+{
+    public function __construct(private readonly LoggerInterface $logger) {}
+
+    public function record(
+        string $sessionId,
+        string $insightId,
+        string $kind,
+        int $pid,
+        int $userId,
+        string $action,        // 'accepted' | 'edited' | 'dismissed'
+        string $originalText,
+        string $confirmedText, // same as originalText if accepted/dismissed
+    ): int {
+        $deltaPercent = 0.0;
+        if ($action === 'edited' && $originalText !== '') {
+            similar_text($originalText, $confirmedText, $deltaPercent);
+            $deltaPercent = round(100.0 - $deltaPercent, 2); // distance, not similarity
+        }
+
+        $noteId = null;
+        if ($action !== 'dismissed') {
+            $noteId = $this->writeToChart($pid, $userId, $kind, $confirmedText);
+        }
+
+        QueryUtils::sqlStatementThrowException(
+            'INSERT INTO copilot_insight_confirmed'
+            . ' (session_id, insight_id, kind, pid, user_id, action, original_text,'
+            . '  confirmed_text, edit_delta_pct, chart_note_id)'
+            . ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            . ' ON DUPLICATE KEY UPDATE action = VALUES(action),'
+            . '   confirmed_text = VALUES(confirmed_text),'
+            . '   edit_delta_pct = VALUES(edit_delta_pct),'
+            . '   chart_note_id  = VALUES(chart_note_id)',
+            [$sessionId, $insightId, $kind, $pid, $userId, $action,
+             $originalText, $confirmedText, $deltaPercent, $noteId],
+        );
+
+        return (int) QueryUtils::lastInsertId();
+    }
+
+    private function writeToChart(int $pid, int $userId, string $kind, string $text): ?int
+    {
+        try {
+            $title = 'AI Co-Pilot Insight (' . $kind . ')';
+            QueryUtils::sqlStatementThrowException(
+                "INSERT INTO pnotes (pid, user, groupname, date, body, title, authorized, activity)"
+                . " VALUES (?, ?, 'Default', NOW(), ?, ?, 1, 1)",
+                [$pid, $userId, $text, $title],
+            );
+            return (int) QueryUtils::lastInsertId();
+        } catch (\Throwable $e) {
+            $this->logger->warning('InsightReviewService: pnotes write failed', ['exception' => $e]);
+            return null;
+        }
+    }
+}
+```
+
+- [ ] **4.7.3** Write a unit test `tests/Tests/Isolated/ClinicalCoPilot/InsightReviewServiceTest.php` that mocks `QueryUtils` (or uses a test DB) and asserts: (a) `edit_delta_pct > 0` when confirmed differs from original; (b) `edit_delta_pct = 0` when confirmed = original; (c) no chart write when `action = 'dismissed'`.
+
+- [ ] **4.7.4** In `clinical_copilot_ajax.php`, add the `session_record_insight_review` action:
+```php
+case 'session_record_insight_review':
+    copilot_check_csrf();
+    $insightId    = $_POST['insight_id']    ?? '';
+    $kind         = $_POST['kind']          ?? '';
+    $action       = $_POST['action']        ?? '';
+    $originalText = $_POST['original_text'] ?? '';
+    $confirmedText= $_POST['confirmed_text'] ?? $originalText;
+    $sessionIdIn  = $_POST['session_id']    ?? '';
+
+    if (!in_array($action, ['accepted', 'edited', 'dismissed'], true)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'invalid_action']);
+        exit;
+    }
+    if (!preg_match('/^[0-9a-f-]{36}$/', $insightId)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'invalid_insight_id']);
+        exit;
+    }
+
+    $reviewService = new InsightReviewService(CoPilotLogger::get());
+    $reviewService->record($sessionIdIn, $insightId, $kind, $pid, $userId,
+                           $action, $originalText, $confirmedText);
+    echo json_encode(['ok' => true, 'action' => $action]);
+    exit;
+```
+
+- [ ] **4.7.5** In `panel.html.twig`, update `_renderInsights` (around line 2500+) to add three buttons on each insight card:
+```javascript
+var $actions = $('<div class="cp-insight-actions">');
+$actions.append(
+    $('<button type="button" class="cp-insight-btn cp-insight-accept">Accept to Chart</button>'),
+    $('<button type="button" class="cp-insight-btn cp-insight-edit">Edit & Save</button>'),
+    $('<button type="button" class="cp-insight-btn cp-insight-dismiss">Dismiss</button>')
+);
+var $editArea = $('<div class="cp-insight-edit-area">').append(
+    $('<textarea class="cp-insight-edit-textarea">').val(insight.text),
+    $('<button type="button" class="cp-insight-save-btn">Save to Chart</button>')
+);
+$card.append($actions).append($editArea);
+```
+
+- [ ] **4.7.6** Add the click handlers:
+```javascript
+CP.$insightList.on('click', '.cp-insight-accept', function () {
+    var $card = $(this).closest('.cp-insight-item');
+    var id    = $card.data('insight-id');
+    var kind  = $card.data('kind');
+    var text  = $card.find('.cp-insight-text').text();
+    CP._submitInsightReview(id, kind, 'accepted', text, text);
+});
+
+CP.$insightList.on('click', '.cp-insight-edit', function () {
+    var $card = $(this).closest('.cp-insight-item');
+    $card.find('.cp-insight-edit-area').toggleClass('cp-insight-edit-area--open');
+});
+
+CP.$insightList.on('click', '.cp-insight-save-btn', function () {
+    var $card = $(this).closest('.cp-insight-item');
+    var id    = $card.data('insight-id');
+    var kind  = $card.data('kind');
+    var original  = $card.find('.cp-insight-text').text();
+    var confirmed = $card.find('.cp-insight-edit-textarea').val();
+    CP._submitInsightReview(id, kind, 'edited', original, confirmed);
+});
+
+CP.$insightList.on('click', '.cp-insight-dismiss', function () {
+    var $card = $(this).closest('.cp-insight-item');
+    var id   = $card.data('insight-id');
+    var kind = $card.data('kind');
+    var text = $card.find('.cp-insight-text').text();
+    CP._submitInsightReview(id, kind, 'dismissed', text, text);
+});
+
+CP._submitInsightReview = function (insightId, kind, action, originalText, confirmedText) {
+    $.post(ajaxUrl, {
+        csrf_token_form: CP.csrfToken,
+        action: 'session_record_insight_review',
+        session_id: CP._currentSessionId,
+        insight_id: insightId,
+        kind: kind,
+        action: action,
+        original_text: originalText,
+        confirmed_text: confirmedText,
+    }).done(function () {
+        // Mark card as acted on
+        var $card = CP.$insightList.find('[data-insight-id="' + insightId + '"]');
+        $card.addClass('cp-insight-item--' + action);
+        $card.find('.cp-insight-actions button').prop('disabled', true);
+        $card.find('.cp-insight-edit-area').removeClass('cp-insight-edit-area--open');
+    });
+};
+```
+
+- [ ] **4.7.7** Add `copilot_insight_confirmed.sql` to `docker/copilot-start.sh`'s `apply_copilot_schema()` loop. Add the COPY line to `Dockerfile`.
+
+- [ ] **4.7.8** Run isolated tests: `composer phpunit-isolated` — green.
+
+- [ ] **4.7.9** Manual test in local Docker: open a patient, enable voice scribe, speak, let an insight generate, click Accept — verify (a) the card shows accepted state; (b) `pnotes` has a new row; (c) `copilot_insight_confirmed` has a row with `action='accepted'`.
+
+- [ ] **4.7.10** Commit:
+```bash
+git add sql/copilot_insight_confirmed.sql src/ClinicalCoPilot/Recording/InsightReviewService.php \
+        interface/patient_file/summary/clinical_copilot_ajax.php \
+        templates/patient/copilot/panel.html.twig \
+        docker/copilot-start.sh Dockerfile
+git commit -m "feat(copilot/insights): accept/edit/dismiss insight → chart write + delta tracking"
+```
+
+**Acceptance criteria:**
+- Accept: pnotes row created; `copilot_insight_confirmed.action = 'accepted'`; card shows accepted state
+- Edit: pnotes row created with confirmed (edited) text; `edit_delta_pct > 0` when text changed; card shows edited state
+- Dismiss: no pnotes row; `copilot_insight_confirmed.action = 'dismissed'`; card shows dismissed state
+- Re-clicking is idempotent (card buttons disabled after first action)
+- All isolated tests green
+
+> **Langfuse scoring (Phase 2 — deferred):** Once this task ships, add `copilot_insight_outcome` score emission (see Task 4.2 pattern) and `copilot_insight_edit_delta_pct` numeric score so Langfuse can surface which insight kinds require the most editing.
+
+---
+
+## Task 4.8 — Track insight + transcript deltas in Langfuse
+
+**Why:** We store both the STT correction delta (`copilot_transcript_quality`) and the insight edit delta (`copilot_insight_confirmed.edit_delta_pct`) in the DB, but neither surfaces in Langfuse. Wiring these creates the full closed loop: the system can see, per session, how much the doctor trusted the AI's output.
+
+**Scope:**
+- After `recordTranscriptQuality()` succeeds, emit `copilot_stt_similarity_score` Langfuse score linked to the session's briefing trace_id
+- After `InsightReviewService::record()` succeeds for `accepted` or `edited`, emit `copilot_insight_outcome` (CATEGORICAL) and `copilot_insight_edit_delta_pct` (NUMERIC) Langfuse scores
+- Both scores use stable idempotency ids (pattern from Task 1.3)
+
+**Files:**
+- Modify: `src/ClinicalCoPilot/VisitCapture/TranscriptPersistenceService.php`
+- Modify: `src/ClinicalCoPilot/Recording/InsightReviewService.php`
+- Modify: `src/ClinicalCoPilot/Observability/LangfuseScoreEmitter.php` (add interface if absent)
+
+**Steps:**
+
+- [ ] **4.8.1** Inject `LangfuseScoreEmitter` into `TranscriptPersistenceService` (or pass trace_id to `recordTranscriptQuality`). Emit `copilot_stt_similarity_score` after successful insert.
+
+- [ ] **4.8.2** Inject `LangfuseScoreEmitter` into `InsightReviewService`. After successful insert emit:
+  - `copilot_insight_outcome` (CATEGORICAL: `accepted`/`edited`/`dismissed`)
+  - `copilot_insight_edit_delta_pct` (NUMERIC, only for `edited`)
+
+- [ ] **4.8.3** Tests: assert emitter calls with correct score names and values.
+
+- [ ] **4.8.4** Deploy, trigger a correction and an insight review, verify both scores appear in Langfuse.
+
+- [ ] **4.8.5** Add both score names to the Production Verification Queue (P-4 above).
+
+- [ ] **4.8.6** Commit: `feat(copilot/observability): emit STT similarity + insight edit delta to Langfuse`
+
+**Acceptance:** Two new score families visible in Langfuse under the session's trace IDs.
+
+---
+
+## ✅ TIER 4 VALIDATION GATE
+
+- [ ] **4.G.1** Run full PHP test suite — green.
+- [ ] **4.G.2** Run golden cohort eval — rank A.
+- [ ] **4.G.3** End-to-end manual test:
+  - Persist a 2-minute recording, refresh page, transcript reappears
+  - Generate insights, accept one → pnotes row appears; Langfuse shows `copilot_insight_outcome=accepted`
+  - Edit an insight → Langfuse shows `copilot_insight_edit_delta_pct > 0`
+  - Open Co-Pilot in a fresh tab; multi-turn clarify with 3 questions; turn_index increments correctly
+  - Force token expiry mid-visit; briefing survives; renewal works
+- [ ] **4.G.4** All three alerts confirmed firing in synthetic tests.
+- [ ] **4.G.5** Production Verification Queue: all P-1 through P-4 checked.
+- [ ] **4.G.6** Final commit: `chore(eval): tier 4 final closed-loop evidence`.
 
 ---
 
