@@ -745,7 +745,7 @@ final class CoPilotService
                     return new ClarifyResponse(
                         answer: $fallbackAnswer,
                         verificationStatus: $bundle->status->value,
-                        suggestedPatientQuestion: $questions[0] ?? null,
+                        suggestedPatientQuestion: isset($questions[0]['text']) ? (string) $questions[0]['text'] : null,
                         clinicianActions: [],
                         promptVersion: PromptRegistry::getVersion(),
                         usedFallback: true,
@@ -894,7 +894,7 @@ final class CoPilotService
                 return new ClarifyResponse(
                     answer: $answerText,
                     verificationStatus: $bundle->status->value,
-                    suggestedPatientQuestion: count($questions) > 0 ? $questions[0] : null,
+                    suggestedPatientQuestion: isset($questions[0]['text']) ? (string) $questions[0]['text'] : null,
                     clinicianActions: $clinicianActions,
                     promptVersion: PromptRegistry::getVersion(),
                     usedFallback: $usedFallback,
