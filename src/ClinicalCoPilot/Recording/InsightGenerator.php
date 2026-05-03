@@ -88,9 +88,11 @@ final class InsightGenerator
                     // classifies it as a GENERATION and infers cost correctly.
                     // Must be inside the callback — the span is closed when trace() returns.
                     $costUsd = $resp->costUsd ?? 0.0;
+                    $langfuseModel = preg_replace('/-\d{8}$/', '', str_replace('.', '-', $resp->modelId))
+                        ?? str_replace('.', '-', $resp->modelId);
                     $this->observability->setCurrentSpanAttributes([
-                        'gen_ai.request.model'           => $resp->modelId,
-                        'gen_ai.response.model'          => $resp->modelId,
+                        'gen_ai.request.model'           => $langfuseModel,
+                        'gen_ai.response.model'          => $langfuseModel,
                         'gen_ai.usage.input_tokens'      => $resp->inputTokens,
                         'gen_ai.usage.output_tokens'     => $resp->outputTokens,
                         'gen_ai.usage.prompt_tokens'     => $resp->inputTokens,
@@ -99,12 +101,9 @@ final class InsightGenerator
                         'openemr.copilot.estimated_cost_usd' => $costUsd,
                         'openemr.copilot.input_tokens'   => $resp->inputTokens,
                         'openemr.copilot.output_tokens'  => $resp->outputTokens,
-                        // Langfuse reads usage.total_cost to bypass its model registry.
-                        // Without this, claude-sonnet-4-6 (not yet in Langfuse's static
-                        // registry) always shows $0 in the Cost column.
-                        'usage.total_cost'  => $costUsd,
-                        'usage.input_cost'  => round($resp->inputTokens  * 3.0 / 1_000_000.0, 8),
-                        'usage.output_cost' => round($resp->outputTokens * 15.0 / 1_000_000.0, 8),
+                        // gen_ai.usage.cost is the confirmed Langfuse OTel attribute for
+                        // direct cost injection (issue #11030). Bypasses model registry.
+                        'gen_ai.usage.cost' => $costUsd,
                     ]);
                     return $resp;
                 },

@@ -51,7 +51,7 @@ final class CoPilotService
 {
     private const AGENT_NAME = 'clinical_copilot';
     private const AGENT_DESCRIPTION = 'OpenEMR physician pre-visit briefing and clarification assistant';
-    private const LLM_PROVIDER_NAME = 'openrouter';
+    private const LLM_PROVIDER_NAME = 'anthropic';
     private const TRACE_SCHEMA_VERSION = '1.0.0';
     private const ALLOWED_EVENT_NAMES = [
         'clinical_copilot.verification_blocked',
@@ -413,7 +413,11 @@ final class CoPilotService
                         // Set gen_ai.* token/model attributes on THIS span so Langfuse
                         // classifies it as a GENERATION and infers cost correctly.
                         // Must be inside the callback — the span is closed when trace() returns.
-                        $langfuseModel = str_replace('.', '-', $resp->modelId);
+                        // Strip any date suffix (e.g. "-20250514") from the Anthropic model ID
+                        // so it matches the model config entry in the Langfuse UI
+                        // (which is registered as "claude-sonnet-4-6", not "claude-sonnet-4-6-20250514").
+                        $langfuseModel = preg_replace('/-\d{8}$/', '', str_replace('.', '-', $resp->modelId))
+                            ?? str_replace('.', '-', $resp->modelId);
                         $attrs = [
                             self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $langfuseModel,
                             self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $langfuseModel,
@@ -425,14 +429,12 @@ final class CoPilotService
                         ];
                         if ($resp->costUsd !== null) {
                             $attrs['openemr.copilot.estimated_cost_usd'] = $resp->costUsd;
-                            // Langfuse reads usage.total_cost / usage.input_cost /
-                            // usage.output_cost from OTel spans to bypass the model
-                            // registry lookup. Without these, new models (claude-sonnet-4-6
-                            // is not yet in Langfuse's static registry) show $0 in the
-                            // Cost column even though tokens are counted correctly.
-                            $attrs['usage.total_cost']  = $resp->costUsd;
-                            $attrs['usage.input_cost']  = round($resp->inputTokens  * 3.0 / 1_000_000.0, 8);
-                            $attrs['usage.output_cost'] = round($resp->outputTokens * 15.0 / 1_000_000.0, 8);
+                            // Langfuse reads gen_ai.usage.cost from OTel spans to bypass
+                            // the model registry lookup and show cost directly in the UI.
+                            // Confirmed working attribute per Langfuse issue #11030.
+                            // (The previously used usage.total_cost / usage.input_cost /
+                            // usage.output_cost names are not recognized by Langfuse OTel.)
+                            $attrs['gen_ai.usage.cost'] = $resp->costUsd;
                         }
                         $this->observability->setCurrentSpanAttributes($attrs);
                         return $resp;
@@ -778,7 +780,10 @@ final class CoPilotService
                     'clinical_copilot.llm.complete',
                     function () use ($messages): LlmResponse {
                         $resp = $this->llmClient->complete($messages);
-                        $langfuseModel = str_replace('.', '-', $resp->modelId);
+                        // Strip date suffix (e.g. "-20250514") — same normalization
+                        // as the briefing path so model matches Langfuse model config.
+                        $langfuseModel = preg_replace('/-\d{8}$/', '', str_replace('.', '-', $resp->modelId))
+                            ?? str_replace('.', '-', $resp->modelId);
                         $clarifyAttrs = [
                             self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $langfuseModel,
                             self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $langfuseModel,
@@ -790,6 +795,7 @@ final class CoPilotService
                         ];
                         if ($resp->costUsd !== null) {
                             $clarifyAttrs['openemr.copilot.estimated_cost_usd'] = $resp->costUsd;
+                            $clarifyAttrs['gen_ai.usage.cost'] = $resp->costUsd;
                         }
                         $this->observability->setCurrentSpanAttributes($clarifyAttrs);
                         return $resp;
