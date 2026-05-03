@@ -136,6 +136,7 @@ def main():
     conditions = index_by_patient("conditions.csv")
     encounters = index_by_patient("encounters.csv")
     observations = index_by_patient("observations.csv")
+    immunizations_csv = index_by_patient("immunizations.csv")
 
     # ---- Pick most recent vitals per patient (one row in form_vitals) ----
     def latest_vitals(pid):
@@ -187,6 +188,11 @@ def main():
     out.append("")
     out.append("-- Idempotent: skips patients whose pubpid already exists.")
     out.append("")
+    # Disable strict mode so NOT NULL varchar columns without defaults accept ''.
+    # We restore the original mode after the seed completes.
+    out.append("SET @saved_sql_mode := @@sql_mode;")
+    out.append("SET sql_mode = REPLACE(REPLACE(@@sql_mode, 'STRICT_TRANS_TABLES,', ''), 'STRICT_TRANS_TABLES', '');")
+    out.append("")
 
     for idx, p in enumerate(chosen):
         sid = p["Id"]
@@ -215,7 +221,7 @@ def main():
                    f"{sql_str(dob)}, {sql_str(sex)}, {sql_str(street)}, {sql_str(city)}, "
                    f"{sql_str(state)}, {sql_str(zip_code)}, 'NO', 'NO', NOW(), "
                    f"UNHEX(REPLACE(UUID(), '-', '')));")  # cross-compat MySQL+MariaDB
-        out.append(f"SET @pid := (SELECT pid FROM patient_data WHERE pubpid = {sql_str(pubpid)});")
+        out.append(f"SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = {sql_str(pubpid)});")
         out.append("")
 
         # ---- Medications (lists.type='medication') ----
@@ -317,7 +323,153 @@ def main():
                        f"VALUES ({', '.join(vals)});")
             out.append("")
 
+        # ---- Immunizations ----
+        MAX_IMMUNIZATIONS = 5
+        immun_rows = immunizations_csv.get(sid, [])[:MAX_IMMUNIZATIONS]
+        if immun_rows:
+            out.append(f"-- {len(immun_rows)} immunizations")
+            for imm in immun_rows:
+                cvx_code = imm.get("CODE", "").strip()
+                desc = imm.get("DESCRIPTION", "").strip()
+                imm_date = date_only(imm.get("DATE", ""))
+                if not cvx_code or not imm_date:
+                    continue
+                out.append(
+                    f"INSERT IGNORE INTO immunizations "
+                    f"(patient_id, administered_date, cvx_code, note, create_date) "
+                    f"VALUES (@pid, {sql_str(imm_date)}, {sql_str(cvx_code)}, "
+                    f"{sql_str(desc)}, NOW());"
+                )
+            out.append("")
+
+        # ---- History data (social hx + family hx) ----
+        TOBACCO_CODES = {"449868002", "428041000124106", "8517006", "160603005",
+                         "230056004", "77176002"}
+        ALCOHOL_CODES = {"160573003", "228273003", "228272008"}
+        DIABETES_CODES = {"44054006", "73211009", "10754981000119106"}
+        HTN_CODES = {"38341003", "444818009"}
+
+        patient_conditions = conditions.get(sid, [])
+        tobacco_val = None
+        alcohol_val = None
+        relatives_diabetes = "0"
+        relatives_htn = "0"
+        history_mother = ""
+        history_father = ""
+
+        for c in patient_conditions:
+            code = c.get("CODE", "").strip()
+            desc = c.get("DESCRIPTION", "").strip()
+            if code in TOBACCO_CODES and tobacco_val is None:
+                if code in ("449868002", "428041000124106"):
+                    tobacco_val = f"Current smoker: {desc}"
+                else:
+                    tobacco_val = "Ex-smoker"
+            if code in ALCOHOL_CODES and alcohol_val is None:
+                alcohol_val = "Social drinker"
+            if code in DIABETES_CODES:
+                relatives_diabetes = "1"
+                if not history_mother:
+                    history_mother = "Type 2 Diabetes"
+            if code in HTN_CODES:
+                relatives_htn = "1"
+
+        tobacco_sql = sql_str(tobacco_val) if tobacco_val else "NULL"
+        alcohol_sql = sql_str(alcohol_val) if alcohol_val else "NULL"
+
+        out.append("-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE")
+        out.append(
+            f"INSERT INTO history_data "
+            f"(pid, date, tobacco, alcohol, exercise_patterns, "
+            f"relatives_diabetes, relatives_high_blood_pressure, "
+            f"history_mother, history_father) "
+            f"VALUES (@pid, NOW(), {tobacco_sql}, {alcohol_sql}, "
+            f"'Sedentary (Synthea)', "
+            f"'{relatives_diabetes}', '{relatives_htn}', "
+            f"{sql_str(history_mother)}, {sql_str(history_father)}) "
+            f"ON DUPLICATE KEY UPDATE "
+            f"tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), "
+            f"exercise_patterns=VALUES(exercise_patterns), "
+            f"relatives_diabetes=VALUES(relatives_diabetes), "
+            f"relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), "
+            f"history_mother=VALUES(history_mother), "
+            f"history_father=VALUES(history_father);"
+        )
         out.append("")
+
+        # ---- Lab results: procedure_order → procedure_report → procedure_result ----
+        LAB_MAP = {
+            "4548-4":  ("Hemoglobin A1c",       "%",     "4.0-5.6",  5.7),
+            "2339-0":  ("Glucose",               "mg/dL", "70-99",    100.0),
+            "2089-1":  ("LDL Cholesterol",       "mg/dL", "0-99",     100.0),
+            "2093-3":  ("Total Cholesterol",     "mg/dL", "0-199",    200.0),
+            "2085-9":  ("HDL Cholesterol",       "mg/dL", "40-99",    40.0),
+            "3094-0":  ("BUN",                   "mg/dL", "7-20",     21.0),
+            "2160-0":  ("Creatinine",            "mg/dL", "0.7-1.3",  1.4),
+        }
+        MAX_LABS = 5
+        obs_all = observations.get(sid, [])
+        lab_obs = [r for r in obs_all
+                   if r.get("CATEGORY", "").lower() == "laboratory"
+                   and r.get("CODE", "") in LAB_MAP
+                   and r.get("VALUE", "").strip() != ""]
+        lab_obs_sorted = sorted(lab_obs, key=lambda r: r.get("DATE", ""), reverse=True)
+        seen_codes: set = set()
+        lab_obs_deduped = []
+        for r in lab_obs_sorted:
+            c = r.get("CODE", "")
+            if c not in seen_codes:
+                seen_codes.add(c)
+                lab_obs_deduped.append(r)
+            if len(lab_obs_deduped) >= MAX_LABS:
+                break
+
+        if lab_obs_deduped:
+            out.append(f"-- {len(lab_obs_deduped)} lab results")
+            for lab in lab_obs_deduped:
+                lab_code = lab.get("CODE", "")
+                lab_name, lab_units, lab_range, abnormal_thresh = LAB_MAP[lab_code]
+                lab_date = date_only(lab.get("DATE", "")) or "2024-01-01"
+                try:
+                    lab_val = float(lab.get("VALUE", "0"))
+                except (ValueError, TypeError):
+                    continue
+                abnormal = "high" if lab_val > abnormal_thresh else ""
+                # abnormal column is NOT NULL — use empty string literal, not NULL
+                abnormal_sql = sql_str(abnormal) if abnormal else "''"
+                out.append(
+                    f"INSERT INTO procedure_order "
+                    f"(provider_id, patient_id, encounter_id, date_ordered, "
+                    f"order_status, control_id, lab_id, order_priority, "
+                    f"specimen_type, specimen_location, specimen_volume, clinical_hx) "
+                    f"VALUES (1, @pid, 0, {sql_str(lab_date)}, 'complete', "
+                    f"{sql_str('SYN-LAB-' + lab_code)}, 0, '', '', '', '', '');"
+                )
+                out.append("SET @po_id := LAST_INSERT_ID();")
+                out.append(
+                    f"INSERT INTO procedure_report "
+                    f"(procedure_order_id, date_collected, date_report, "
+                    f"report_status, specimen_num) "
+                    f"VALUES (@po_id, {sql_str(lab_date)}, {sql_str(lab_date)}, "
+                    f"'final', '');"
+                )
+                out.append("SET @pr_id := LAST_INSERT_ID();")
+                out.append(
+                    f"INSERT INTO procedure_result "
+                    f"(procedure_report_id, result_data_type, result_code, result_text, "
+                    f"date, facility, units, result, `range`, abnormal, result_status) "
+                    f"VALUES (@pr_id, 'N', {sql_str(lab_code)}, {sql_str(lab_name)}, "
+                    f"{sql_str(lab_date)}, '', {sql_str(lab_units)}, "
+                    f"{sql_str(str(round(lab_val, 2)))}, {sql_str(lab_range)}, "
+                    f"{abnormal_sql}, 'final');"
+                )
+            out.append("")
+
+        out.append("")
+
+    # Restore original sql_mode after seeding.
+    out.append("SET sql_mode = @saved_sql_mode;")
+    out.append("")
 
     with open(OUTPUT, "w", encoding="utf-8") as f:
         f.write("\n".join(out))

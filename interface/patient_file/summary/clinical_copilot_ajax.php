@@ -1,0 +1,1236 @@
+<?php
+
+/**
+ * Clinical Co-Pilot AJAX handler.
+ *
+ * Session-authenticated internal endpoint. Mirrors the REST controller's logic
+ * but uses OpenEMR session credentials instead of OAuth2 Bearer tokens, making
+ * it suitable for calls from within the patient chart UI.
+ *
+ * Actions (POST field `action`):
+ *   session         — issue a short-lived co-pilot session token
+ *   briefing        — generate the pre-visit briefing
+ *   clarify         — answer a same-session follow-up question
+ *   langfuse_health — admin-only Langfuse connectivity probe (no pid required)
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    Grace Huang <gracexiyuan@gmail.com>
+ * @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+declare(strict_types=1);
+
+if (empty($_GET['site'])) {
+    $_GET['site'] = 'default';
+}
+
+require_once('../../globals.php');
+
+use Monolog\Handler\StreamHandler;
+use Monolog\Logger;
+use OpenEMR\Common\Acl\AclMain;
+use OpenEMR\Common\Csrf\CsrfInvalidException;
+use OpenEMR\Common\Csrf\CsrfUtils;
+use OpenEMR\Common\Session\SessionWrapperFactory;
+use OpenEMR\ClinicalCoPilot\Cache\BriefingCache;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetAllocator;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetConfig;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenCounter;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
+use OpenEMR\ClinicalCoPilot\Evidence\Fhir\FhirSourceFactoryBuilder;
+use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
+use OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException;
+use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
+use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
+use OpenEMR\ClinicalCoPilot\Observability\LangfuseObservabilityFactory;
+use OpenEMR\ClinicalCoPilot\PostVisit\PostVisitChartWriter;
+use OpenEMR\ClinicalCoPilot\Recording\InsightGenerator;
+use OpenEMR\ClinicalCoPilot\Recording\SttException;
+use OpenEMR\ClinicalCoPilot\Recording\SttServiceFactory;
+use OpenEMR\ClinicalCoPilot\Recording\VoiceScribeService;
+use OpenEMR\ClinicalCoPilot\Service\CoPilotService;
+use OpenEMR\ClinicalCoPilot\Support\DiagnosticError;
+use OpenEMR\ClinicalCoPilot\Support\LoggingSafetyGate;
+use OpenEMR\ClinicalCoPilot\Session\CoPilotSessionManager;
+use OpenEMR\ClinicalCoPilot\Validation\PostGenerationValidator;
+use OpenEMR\ClinicalCoPilot\Verification\VerificationLayer;
+use OpenEMR\ClinicalCoPilot\VisitCapture\TranscriptPersistenceService;
+use OpenEMR\Common\Crypto\CryptoGen;
+use Psr\Clock\ClockInterface;
+
+header('Content-Type: application/json; charset=utf-8');
+
+const COPILOT_MAX_CLARIFY_QUESTION_CHARS = 500;
+const COPILOT_ALLOWED_REVIEW_STATUSES = ['accepted', 'edited', 'rejected'];
+const COPILOT_VOICE_INSIGHT_REVIEW_STATUSES = ['accepted', 'edited', 'dismissed'];
+const COPILOT_VOICE_MAX_AUDIO_BYTES = 12 * 1024 * 1024; // 12 MiB cap on a single audio chunk
+const COPILOT_VOICE_MAX_EDITED_TEXT_CHARS = 2000;
+
+function copilot_voice_scribe_enabled(): bool
+{
+    $flag = (string) (getenv('COPILOT_VOICE_SCRIBE_ENABLED') ?: '0');
+    return in_array(strtolower(trim($flag)), ['1', 'true', 'on', 'yes'], true);
+}
+
+function copilot_error(int $code, string $errorCode, string $message, bool $retryable = false, array $extra = []): never
+{
+    http_response_code($code);
+    echo json_encode(DiagnosticError::payload($code, $errorCode, $message, $retryable, $extra));
+    exit;
+}
+
+function copilot_check_csrf(): void
+{
+    CsrfUtils::checkCsrfInput(INPUT_POST);
+}
+
+$sessionFactory = SessionWrapperFactory::getInstance();
+$session = method_exists($sessionFactory, 'getActiveSession')
+    ? $sessionFactory->getActiveSession()
+    : $sessionFactory->getWrapper();
+
+try {
+    copilot_check_csrf();
+} catch (CsrfInvalidException) {
+    copilot_error(403, 'ERR_CSRF_INVALID', 'CSRF validation failed');
+}
+
+// Admin-only health probe — answered before the patient ACL/squad gate so
+// operators without per-patient access can verify Langfuse connectivity.
+if (($_POST['action'] ?? '') === 'langfuse_health') {
+    if (!AclMain::aclCheckCore('admin', 'super')) {
+        copilot_error(403, 'ERR_PERMISSION_DENIED', 'Admin permission required');
+    }
+    try {
+        $healthLogger = new Logger('clinical_copilot');
+        $healthLogger->pushHandler(new StreamHandler('php://stderr', Logger::WARNING));
+        echo json_encode((new LangfuseObservabilityFactory())->healthProbe($healthLogger));
+    } catch (\Throwable) {
+        // Defensive: never 500 from this endpoint.
+        echo json_encode(['ok' => false, 'enabled' => true, 'reason' => 'internal_error']);
+    }
+    exit;
+}
+
+if (!AclMain::aclCheckCore('patients', 'demo') && !AclMain::aclCheckCore('patients', 'med')) {
+    copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions');
+}
+
+// Validate patient-level access (IDOR prevention via squad-based authorization).
+// First extract pid early for authorization check before any patient data access.
+$pidForAuth = isset($_POST['pid']) && is_numeric($_POST['pid']) ? (int) $_POST['pid'] : 0;
+if ($pidForAuth > 0) {
+    $patientData = getPatientData($pidForAuth, 'squad');
+    if (!empty($patientData['squad']) && !AclMain::aclCheckCore('squads', $patientData['squad'])) {
+        copilot_error(403, 'ERR_PATIENT_ACCESS_DENIED', 'Access to this patient is restricted');
+    }
+}
+
+$userId = (int) ($session->get('authUserID') ?? 0);
+if ($userId <= 0) {
+    copilot_error(401, 'ERR_AUTH_REQUIRED', 'Not authenticated');
+}
+
+$loggingError = LoggingSafetyGate::check();
+if ($loggingError !== null) {
+    copilot_error(503, 'ERR_LOGGING_UNSAFE', $loggingError);
+}
+
+$action = is_string($_POST['action'] ?? null) ? $_POST['action'] : '';
+$pid    = isset($_POST['pid']) && is_numeric($_POST['pid']) ? (int) $_POST['pid'] : 0;
+
+if ($pid <= 0) {
+    copilot_error(400, 'ERR_INVALID_PID', 'A positive integer pid is required');
+}
+
+// Build service (mirrors CoPilotRestController::__construct).
+$clock = new class implements ClockInterface {
+    public function now(): \DateTimeImmutable
+    {
+        return new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+    }
+};
+
+$logger    = new Logger('clinical_copilot');
+$logger->pushHandler(new StreamHandler('php://stderr', Logger::WARNING));
+
+$llmBaseUrl = (string) getenv('COPILOT_LLM_BASE_URL');
+$llmModel   = (string) (getenv('COPILOT_MODEL') ?: '');
+$apiKey     = (string) (getenv('ANTHROPIC_API_KEY') ?: '');
+$signingKey = (string) (getenv('COPILOT_SESSION_KEY') ?: '');
+
+// Fail closed: COPILOT_SESSION_KEY must be explicitly configured.
+// Do not derive a fallback key from API credentials.
+if ($signingKey === '') {
+    copilot_error(
+        503,
+        'ERR_CONFIG_MISSING',
+        'Co-pilot is not configured: COPILOT_SESSION_KEY environment variable is required.'
+    );
+}
+
+// Token TTL: defaults to 3600s (60 min) to cover the full in-visit workflow
+// (briefing read → 15-min voice scribe → insight review → chart write).
+// Tunable per environment via COPILOT_SESSION_TTL_SECONDS (clamped 60s..7200s).
+$copilotTtl = (int) (getenv('COPILOT_SESSION_TTL_SECONDS') ?: 3600);
+if ($copilotTtl < 60 || $copilotTtl > 7200) {
+    $copilotTtl = 3600;
+}
+
+// Track 1 Phase 2.3: resolve the read-side evidence source via the factory.
+// Pid is not yet known at boot for the briefing/clarify path; pass 0 as a
+// placeholder — flag resolution is pid-independent in v1. The factory is
+// also injected so CoPilotService can tag the active span with the
+// PHI-clean closed-set openemr.copilot.evidence_source attribute.
+//
+// Track 5 deviation #2 wiring: when COPILOT_FHIR_CLIENT_ENABLED=1 the
+// builder returns a closure that constructs a SmartFhirClient-backed
+// FhirEvidenceSource on demand. When the flag is off the closure is null
+// and the factory falls back to SQL — no SmartFhirClient is constructed.
+$fhirSourceFactory = FhirSourceFactoryBuilder::build($userId, $clock, $logger);
+$evidenceSourceFactory = new EvidenceSourceFactory($clock, $logger, $fhirSourceFactory);
+
+// Track 7 #1 Phase 2.1: deterministic chart-context token budget allocator.
+// Constructed inline because TokenBudgetConfig reads COPILOT_CHART_TOKEN_BUDGET
+// from the environment at construction (single-tenant v1).
+$tokenBudgetAllocator = new TokenBudgetAllocator(
+    tokenCounter: new TokenCounter(),
+    config: TokenBudgetConfig::fromEnvironment(),
+    clock: $clock,
+    logger: $logger,
+);
+
+$service = new CoPilotService(
+    sessionManager:    new CoPilotSessionManager($clock, $logger, $signingKey, $copilotTtl),
+    evidenceAssembler: $evidenceSourceFactory->forPatient(0),
+    verificationLayer: new VerificationLayer($logger),
+    llmClient:         new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
+    validator:         new PostGenerationValidator($logger),
+    logger:            $logger,
+    observability:     LangfuseObservabilityFactory::createFromEnvironment($logger),
+    tokenBudgetAllocator: $tokenBudgetAllocator,
+    cache:             new BriefingCache($logger),
+    evidenceSourceFactory: $evidenceSourceFactory,
+);
+
+try {
+    switch ($action) {
+        case 'session':
+            echo json_encode($service->issueSession($userId, $pid)->toArray());
+            break;
+
+        case 'briefing':
+            $token = is_string($_POST['token'] ?? null) ? $_POST['token'] : '';
+            if ($token === '') {
+                copilot_error(400, 'ERR_MISSING_TOKEN', 'A co-pilot session token is required');
+            }
+            echo json_encode($service->getBriefing($token, $userId, $pid)->toArray());
+            break;
+
+        case 'briefing_stream':
+            $token = is_string($_POST['token'] ?? null) ? $_POST['token'] : '';
+            if ($token === '') {
+                copilot_error(400, 'ERR_MISSING_TOKEN', 'A co-pilot session token is required');
+            }
+            // SSE setup — disable all output buffering for real-time delivery.
+            header('Content-Type: text/event-stream');
+            header('Cache-Control: no-cache');
+            header('X-Accel-Buffering: no');
+            while (ob_get_level() > 0) {
+                ob_end_flush();
+            }
+
+            $sendSse = static function (string $event, mixed $data): void {
+                $json = json_encode($data, JSON_UNESCAPED_UNICODE);
+                echo "event: {$event}\ndata: {$json}\n\n";
+                flush();
+            };
+
+            try {
+                $onProgress = static function (string $msg) use ($sendSse): void {
+                    $sendSse('progress', ['message' => $msg]);
+                };
+                $response = $service->getBriefingWithProgress($token, $userId, $pid, $onProgress);
+                $sendSse('result', $response->toArray());
+            } catch (\Throwable $e) {
+                $sendSse('error', ['error' => 'ERR_BRIEFING_FAILED', 'message' => 'Briefing generation failed']);
+            }
+            $sendSse('done', ['ok' => true]);
+            exit;
+
+        case 'clarify':
+            $token    = is_string($_POST['token'] ?? null) ? $_POST['token'] : '';
+            $question = trim(is_string($_POST['question'] ?? null) ? $_POST['question'] : '');
+            if ($token === '' || $question === '') {
+                copilot_error(400, 'ERR_MISSING_INPUT', 'Token and question are required');
+            }
+            if (mb_strlen($question) > COPILOT_MAX_CLARIFY_QUESTION_CHARS) {
+                copilot_error(
+                    400,
+                    'ERR_QUESTION_TOO_LONG',
+                    'Clarification questions must be 500 characters or fewer.',
+                    false,
+                    ['max_question_chars' => COPILOT_MAX_CLARIFY_QUESTION_CHARS]
+                );
+            }
+            echo json_encode($service->clarify($token, $userId, $pid, $question)->toArray());
+            break;
+
+        // ── Session recording persistence ─────────────────────────────────
+
+        case 'session_record_start':
+            try {
+                $workflowSessionId = is_string($_POST['workflow_session_id'] ?? null)
+                    ? $_POST['workflow_session_id']
+                    : '';
+                $mode        = is_string($_POST['mode'] ?? null) ? $_POST['mode'] : 'persisted';
+                $persistence = new TranscriptPersistenceService($logger);
+                $startObs    = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                $sessionId   = $startObs->trace(
+                    'clinical_copilot.session.start',
+                    static function () use ($persistence, $pid, $userId, $workflowSessionId, $mode): ?string {
+                        return $persistence->startSession($pid, $userId, $workflowSessionId, $mode);
+                    },
+                    ['openemr.copilot.request_type' => 'session_start'],
+                    0,
+                );
+                if ($sessionId === null) {
+                    echo json_encode(['ok' => false, 'error' => 'Failed to start recording session']);
+                } else {
+                    $startObs->setCurrentSpanAttributes(['openemr.copilot.session_id' => $sessionId]);
+                    echo json_encode([
+                        'ok' => true,
+                        'session_id' => $sessionId,
+                        'voice_scribe_enabled' => copilot_voice_scribe_enabled(),
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                error_log('copilot session_record_start error: ' . $e->getMessage());
+                echo json_encode(['ok' => false, 'error' => 'Internal error starting recording session']);
+            }
+            break;
+
+        case 'session_record_event':
+            try {
+                $sessionIdIn     = is_string($_POST['session_id'] ?? null) ? $_POST['session_id'] : '';
+                $eventType       = is_string($_POST['event_type'] ?? null) ? $_POST['event_type'] : '';
+                $content         = is_string($_POST['content'] ?? null) ? $_POST['content'] : '';
+                $sourceTimestamp = is_string($_POST['source_timestamp'] ?? null)
+                    ? $_POST['source_timestamp']
+                    : gmdate('Y-m-d H:i:s');
+                $chunkSeq = isset($_POST['chunk_seq']) && is_numeric($_POST['chunk_seq'])
+                    ? (int) $_POST['chunk_seq']
+                    : 0;
+
+                if ($sessionIdIn === '' || $eventType === '') {
+                    echo json_encode(['ok' => false, 'error' => 'session_id and event_type are required']);
+                    break;
+                }
+
+                $persistence = new TranscriptPersistenceService($logger);
+                $eventId = $persistence->recordEvent($sessionIdIn, $eventType, $content, $sourceTimestamp, $chunkSeq);
+                echo json_encode(['ok' => true]);
+
+                // When the doctor saves a corrected transcript, compute and
+                // persist a similarity score against the original STT output.
+                // Done after the response is assembled (but before break) so
+                // any quality-write failure never affects the HTTP response.
+                if ($eventType === 'transcript_correction' && $eventId !== null) {
+                    $original = $persistence->getOriginalSttTranscript($sessionIdIn);
+                    $persistence->recordTranscriptQuality($sessionIdIn, $eventId, $original, $content);
+                }
+            } catch (\Throwable $e) {
+                error_log('copilot session_record_event error: ' . $e->getMessage());
+                echo json_encode(['ok' => false, 'error' => 'Internal error recording event']);
+            }
+            break;
+
+        case 'session_record_close':
+            try {
+                $sessionIdIn = is_string($_POST['session_id'] ?? null) ? $_POST['session_id'] : '';
+                $status      = is_string($_POST['status'] ?? null) ? $_POST['status'] : 'completed';
+
+                if ($sessionIdIn === '') {
+                    echo json_encode(['ok' => false, 'error' => 'session_id is required']);
+                    break;
+                }
+
+                $closeObs    = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                $persistence = new TranscriptPersistenceService($logger);
+                $closeObs->trace(
+                    'clinical_copilot.session.end',
+                    static function () use ($persistence, $sessionIdIn, $status): void {
+                        $persistence->closeSession($sessionIdIn, $status);
+                    },
+                    [
+                        'openemr.copilot.request_type' => 'session_end',
+                        'openemr.copilot.session_id'   => $sessionIdIn,
+                        'openemr.copilot.close_status' => $status,
+                    ],
+                    0,
+                );
+
+                // Telemetry: emit session-level review counters when at least one
+                // voice-scribe insight existed. PHI-clean — only counts and
+                // rates leave the process. Best-effort; never breaks a close.
+                try {
+                    $voiceScribeForCounts = new VoiceScribeService($logger, new CryptoGen());
+                    $counts = $voiceScribeForCounts->reviewCounts($sessionIdIn);
+                    $total = $counts['generated'];
+                    if ($total > 0) {
+                        $obs = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                        $obs->setCurrentSpanAttributes([
+                            'openemr.copilot.recording.persisted'         => true,
+                            'openemr.copilot.recording.event_count'       => $total,
+                            'openemr.copilot.insight.generated_count'     => $total,
+                            'openemr.copilot.insight.accept_rate'         => round($counts['accepted'] / $total, 3),
+                            'openemr.copilot.insight.edit_rate'           => round($counts['edited']   / $total, 3),
+                            'openemr.copilot.insight.dismiss_rate'        => round($counts['dismissed'] / $total, 3),
+                        ]);
+                    }
+                } catch (\Throwable $telemetryErr) {
+                    $logger->warning('session_record_close telemetry failed', ['exception' => $telemetryErr]);
+                }
+
+                echo json_encode(['ok' => true]);
+            } catch (\Throwable $e) {
+                error_log('copilot session_record_close error: ' . $e->getMessage());
+                echo json_encode(['ok' => false, 'error' => 'Internal error closing recording session']);
+            }
+            break;
+
+        // ── Voice-scribe (in-visit STT + insight loop) ──────────────────
+        // Audio bytes flow: browser MediaRecorder → POST audio_chunk →
+        // SttServiceFactory → cloud Whisper → persisted as transcript event.
+        // Audio is discarded immediately after STT returns (no disk, no log).
+
+        case 'session_record_audio_chunk':
+            if (!copilot_voice_scribe_enabled()) {
+                echo json_encode([
+                    'ok' => false,
+                    'error_code' => 'ERR_FEATURE_DISABLED',
+                    'error' => 'Voice-scribe is disabled. Set COPILOT_VOICE_SCRIBE_ENABLED=1 to enable.',
+                ]);
+                break;
+            }
+
+            try {
+                $sessionIdIn = is_string($_POST['session_id'] ?? null) ? $_POST['session_id'] : '';
+                $sourceTimestamp = is_string($_POST['source_timestamp'] ?? null)
+                    ? $_POST['source_timestamp']
+                    : gmdate('Y-m-d H:i:s');
+                $chunkSeq = isset($_POST['chunk_seq']) && is_numeric($_POST['chunk_seq'])
+                    ? (int) $_POST['chunk_seq']
+                    : 0;
+
+                if ($sessionIdIn === '') {
+                    echo json_encode(['ok' => false, 'error' => 'session_id is required']);
+                    break;
+                }
+
+                if (!isset($_FILES['audio']) || !is_array($_FILES['audio'])) {
+                    echo json_encode(['ok' => false, 'error' => 'audio file part is required']);
+                    break;
+                }
+                $upload = $_FILES['audio'];
+                $errCode = is_numeric($upload['error'] ?? null) ? (int) $upload['error'] : UPLOAD_ERR_NO_FILE;
+                if ($errCode !== UPLOAD_ERR_OK || !is_string($upload['tmp_name'] ?? null) || !is_uploaded_file($upload['tmp_name'])) {
+                    echo json_encode(['ok' => false, 'error' => 'audio upload failed']);
+                    break;
+                }
+                $audioSize = is_numeric($upload['size'] ?? null) ? (int) $upload['size'] : 0;
+                if ($audioSize <= 0 || $audioSize > COPILOT_VOICE_MAX_AUDIO_BYTES) {
+                    @unlink($upload['tmp_name']);
+                    echo json_encode(['ok' => false, 'error' => 'audio chunk out of bounds']);
+                    break;
+                }
+                $mimeType = is_string($upload['type'] ?? null) && $upload['type'] !== ''
+                    ? $upload['type']
+                    : 'audio/webm';
+
+                // Read audio bytes into memory ONCE then immediately delete the
+                // tmp file. STT call sends the buffer and discards it on return.
+                $audioBytes = @file_get_contents($upload['tmp_name']);
+                @unlink($upload['tmp_name']);
+                if (!is_string($audioBytes) || $audioBytes === '') {
+                    echo json_encode(['ok' => false, 'error' => 'audio read failed']);
+                    break;
+                }
+
+                $whisperPrompt = is_string($_POST['whisper_prompt'] ?? null)
+                    ? mb_substr(trim($_POST['whisper_prompt']), 0, 900)
+                    : '';
+
+                $sttFactory  = new SttServiceFactory($logger);
+                $stt         = $sttFactory->create();
+                $sttObs      = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                try {
+                    /** @var \OpenEMR\ClinicalCoPilot\Recording\SttResult $sttResult */
+                    $sttResult = $sttObs->trace(
+                        'clinical_copilot.voice_scribe.stt_chunk',
+                        fn() => $stt->transcribe($audioBytes, $mimeType, 'en', $whisperPrompt),
+                        [
+                            'openemr.copilot.request_type'       => 'stt_chunk',
+                            'openemr.copilot.chunk_seq'          => $chunkSeq,
+                            'openemr.copilot.whisper_prompt_len' => mb_strlen($whisperPrompt),
+                        ],
+                        0,
+                    );
+                } catch (SttException $sttErr) {
+                    $logger->warning('Copilot STT transcribe failed', ['exception' => $sttErr]);
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_STT_FAILED', 'error' => 'Transcription failed']);
+                    break;
+                } finally {
+                    // Belt-and-braces: drop the audio buffer before returning.
+                    unset($audioBytes);
+                }
+
+                $voiceScribe = new VoiceScribeService($logger, new CryptoGen());
+                $eventId = $voiceScribe->recordTranscribedChunk(
+                    $sessionIdIn,
+                    $sttResult->text,
+                    $sourceTimestamp,
+                    $chunkSeq,
+                );
+                echo json_encode([
+                    'ok' => true,
+                    'event_id' => $eventId,
+                    'text' => $sttResult->text,
+                    'model_id' => $sttResult->modelId,
+                    'latency_ms' => round($sttResult->latencyMs, 1),
+                ]);
+            } catch (\Throwable $e) {
+                $logger->error('copilot session_record_audio_chunk error', ['exception' => $e]);
+                echo json_encode(['ok' => false, 'error' => 'Internal error processing audio chunk']);
+            }
+            break;
+
+        case 'session_record_generate_insights':
+            if (!copilot_voice_scribe_enabled()) {
+                echo json_encode([
+                    'ok' => false,
+                    'error_code' => 'ERR_FEATURE_DISABLED',
+                    'error' => 'Voice-scribe is disabled.',
+                ]);
+                break;
+            }
+
+            try {
+                $sessionIdIn = is_string($_POST['session_id'] ?? null) ? $_POST['session_id'] : '';
+                if ($sessionIdIn === '') {
+                    echo json_encode(['ok' => false, 'error' => 'session_id is required']);
+                    break;
+                }
+
+                $voiceScribe = new VoiceScribeService($logger, new CryptoGen());
+                $sessionRow  = $voiceScribe->getSession($sessionIdIn);
+                if ($sessionRow === null || (int) ($sessionRow['pid'] ?? 0) !== $pid) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_SESSION_NOT_FOUND', 'error' => 'Session not found']);
+                    break;
+                }
+
+                $transcriptSoFar = $voiceScribe->getConcatenatedTranscript($sessionIdIn);
+                if (trim($transcriptSoFar) === '') {
+                    echo json_encode(['ok' => true, 'insights_generated' => 0, 'insights_persisted' => 0, 'reason' => 'transcript_empty']);
+                    break;
+                }
+
+                $chartContextJson = json_encode(
+                    $evidenceSourceFactory->forPatient($pid)->assemble($pid),
+                    JSON_UNESCAPED_SLASHES,
+                ) ?: '{}';
+
+                $insightLlm = new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl);
+                $generator  = new InsightGenerator(
+                    $insightLlm,
+                    $logger,
+                    LangfuseObservabilityFactory::createFromEnvironment($logger),
+                );
+                $insights   = $generator->generate($transcriptSoFar, $chartContextJson);
+
+                $persistedIds = [];
+                $now = gmdate('Y-m-d H:i:s');
+                foreach ($insights as $insight) {
+                    $eventId = $voiceScribe->recordInsight($sessionIdIn, $insight, $now);
+                    if ($eventId !== null) {
+                        $persistedIds[] = $eventId;
+                    }
+                }
+
+                echo json_encode([
+                    'ok' => true,
+                    'insights_generated' => count($insights),
+                    'insights_persisted' => count($persistedIds),
+                ]);
+            } catch (\Throwable $e) {
+                $logger->error('copilot session_record_generate_insights error', ['exception' => $e]);
+                echo json_encode(['ok' => false, 'error' => 'Internal error generating insights']);
+            }
+            break;
+
+        case 'session_record_load':
+            try {
+                $sessionIdIn = is_string($_POST['session_id'] ?? null) ? $_POST['session_id'] : '';
+                if ($sessionIdIn === '') {
+                    echo json_encode(['ok' => false, 'error' => 'session_id is required']);
+                    break;
+                }
+
+                $voiceScribe = new VoiceScribeService($logger, new CryptoGen());
+                $sessionRow  = $voiceScribe->getSession($sessionIdIn);
+                if ($sessionRow === null || (int) ($sessionRow['pid'] ?? 0) !== $pid) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_SESSION_NOT_FOUND', 'error' => 'Session not found']);
+                    break;
+                }
+
+                $persistence = new TranscriptPersistenceService($logger);
+                $events      = $persistence->getSessionTranscript($sessionIdIn);
+                $insights    = $voiceScribe->getSessionInsights($sessionIdIn);
+
+                // Project transcript-only events back to the client (skip
+                // insight rows — those go in their own bucket).
+                $transcriptOut = [];
+                foreach ($events as $row) {
+                    $type = is_string($row['event_type'] ?? null) ? $row['event_type'] : '';
+                    if ($type === 'insight_generated') {
+                        continue;
+                    }
+                    $transcriptOut[] = [
+                        'id'         => is_numeric($row['id'] ?? null) ? (int) $row['id'] : 0,
+                        'event_type' => $type,
+                        'content'    => is_string($row['content'] ?? null) ? $row['content'] : '',
+                        'chunk_seq'  => is_numeric($row['chunk_seq'] ?? null) ? (int) $row['chunk_seq'] : 0,
+                        'source_timestamp_utc' => is_string($row['source_timestamp_utc'] ?? null) ? $row['source_timestamp_utc'] : null,
+                    ];
+                }
+
+                echo json_encode([
+                    'ok' => true,
+                    'session' => [
+                        'id'                  => $sessionRow['id'] ?? '',
+                        'status'              => $sessionRow['status'] ?? 'active',
+                        'mode'                => $sessionRow['mode'] ?? 'persisted',
+                        'started_at_utc'      => $sessionRow['started_at_utc'] ?? null,
+                        'ended_at_utc'        => $sessionRow['ended_at_utc'] ?? null,
+                        'workflow_session_id' => $sessionRow['workflow_session_id'] ?? '',
+                    ],
+                    'transcript' => $transcriptOut,
+                    'insights'   => $insights,
+                ]);
+            } catch (\Throwable $e) {
+                $logger->error('copilot session_record_load error', ['exception' => $e]);
+                echo json_encode(['ok' => false, 'error' => 'Internal error loading session']);
+            }
+            break;
+
+        case 'session_record_review':
+            try {
+                $insightIdIn = isset($_POST['insight_event_id']) && is_numeric($_POST['insight_event_id'])
+                    ? (int) $_POST['insight_event_id']
+                    : 0;
+                $reviewStatus = is_string($_POST['review_status'] ?? null) ? $_POST['review_status'] : '';
+                $editedText   = is_string($_POST['edited_text'] ?? null) ? $_POST['edited_text'] : null;
+
+                if ($insightIdIn <= 0 || !in_array($reviewStatus, COPILOT_VOICE_INSIGHT_REVIEW_STATUSES, true)) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_INVALID_REVIEW', 'error' => 'insight_event_id and review_status are required']);
+                    break;
+                }
+                if ($reviewStatus === 'edited' && ($editedText === null || trim($editedText) === '')) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_MISSING_EDIT', 'error' => 'edited_text required for review_status=edited']);
+                    break;
+                }
+                if (is_string($editedText) && mb_strlen($editedText) > COPILOT_VOICE_MAX_EDITED_TEXT_CHARS) {
+                    $editedText = mb_substr($editedText, 0, COPILOT_VOICE_MAX_EDITED_TEXT_CHARS);
+                }
+
+                $voiceScribe  = new VoiceScribeService($logger, new CryptoGen());
+                $reviewObs    = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                /** @var \OpenEMR\ClinicalCoPilot\Recording\VoiceScribeReviewResult $result */
+                $result       = $reviewObs->trace(
+                    'clinical_copilot.voice_scribe.insight_review',
+                    static fn() => $voiceScribe->reviewInsight($insightIdIn, $reviewStatus, $editedText, $userId),
+                    [
+                        'openemr.copilot.request_type'      => 'insight_review',
+                        'openemr.copilot.review_action'     => $reviewStatus,
+                        'openemr.copilot.insight_event_id'  => $insightIdIn,
+                    ],
+                    0,
+                );
+                $ok          = $result->success;
+                $editDistance = $result->editDistance;
+
+                // R6 evidence-quote guard: the service returns a structured
+                // error code when the insight's quote is not a substring of
+                // the persisted transcript. Surface that to the caller so
+                // the panel can show a "rejected — quote does not match
+                // transcript" message and the doctor can edit before retry.
+                if (
+                    !$ok
+                    && $result->errorCode
+                        === \OpenEMR\ClinicalCoPilot\Recording\VoiceScribeReviewResult::ERR_EVIDENCE_QUOTE_NOT_IN_TRANSCRIPT
+                ) {
+                    echo json_encode([
+                        'ok'         => false,
+                        'error_code' => 'ERR_EVIDENCE_QUOTE_NOT_IN_TRANSCRIPT',
+                        'error'      => 'Insight evidence_quote is not a substring of the persisted transcript.',
+                    ]);
+                    break;
+                }
+
+                // Edit-delta telemetry — Langfuse scores. PHI-clean: only the
+                // distance and outcome leave; raw text stays in MySQL.
+                // Reuse $reviewObs — creating a second factory instance registers
+                // another shutdown flush and adds a second synchronous OTLP export.
+                try {
+                    $obs = $reviewObs;
+                    $outcomeValue = match ($reviewStatus) {
+                        'accepted'  => 1.0,
+                        'edited'    => 0.5,
+                        'dismissed' => 0.0,
+                        default     => 0.0,
+                    };
+                    $traceId = is_string($_POST['trace_id'] ?? null) && preg_match('/^[a-f0-9]{32}$/', $_POST['trace_id'])
+                        ? $_POST['trace_id']
+                        : null;
+                    $obs->emitTraceScore(
+                        name: 'copilot_doctor_edit_outcome',
+                        value: $outcomeValue,
+                        dataType: 'NUMERIC',
+                        comment: sprintf('insight=%d | %s | user=%d', $insightIdIn, $reviewStatus, $userId),
+                        traceId: $traceId,
+                        discriminator: (string) $insightIdIn,
+                    );
+                    if ($editDistance !== null) {
+                        $obs->emitTraceScore(
+                            name: 'copilot_doctor_edit_distance',
+                            value: (float) $editDistance,
+                            dataType: 'NUMERIC',
+                            comment: sprintf('insight=%d | levenshtein=%d', $insightIdIn, $editDistance),
+                            traceId: $traceId,
+                            discriminator: (string) $insightIdIn,
+                        );
+                    }
+                } catch (\Throwable $telemetryErr) {
+                    $logger->warning('session_record_review telemetry failed', ['exception' => $telemetryErr]);
+                }
+
+                // Chart write: if accepted/edited and insight has a chart_target, commit it now.
+                $chartWriteSection = null;
+                if ($ok && in_array($reviewStatus, ['accepted', 'edited'], true)) {
+                    try {
+                        $payload      = $voiceScribe->getInsightPayload($insightIdIn);
+                        $chartTarget  = is_array($payload['chart_target'] ?? null) ? $payload['chart_target'] : null;
+                        $insightPid   = isset($payload['pid']) && (int) $payload['pid'] > 0
+                            ? (int) $payload['pid']
+                            : $pid;
+                        if ($chartTarget !== null && is_string($chartTarget['category'] ?? null)) {
+                            $category = $chartTarget['category'];
+                            // Generate a proper UUIDv4 as proposal_id (required by validateProposal).
+                            $uuidBytes    = random_bytes(16);
+                            $uuidBytes[6] = chr((ord($uuidBytes[6]) & 0x0f) | 0x40);
+                            $uuidBytes[8] = chr((ord($uuidBytes[8]) & 0x3f) | 0x80);
+                            $uuidHex      = bin2hex($uuidBytes);
+                            $proposalId   = sprintf(
+                                '%s-%s-%s-%s-%s',
+                                substr($uuidHex, 0, 8),
+                                substr($uuidHex, 8, 4),
+                                substr($uuidHex, 12, 4),
+                                substr($uuidHex, 16, 4),
+                                substr($uuidHex, 20, 12)
+                            );
+                            $proposal = [
+                                'proposal_id'  => $proposalId,
+                                'patient_pid'  => $insightPid,
+                                'category'     => $category,
+                                'operation'    => is_string($chartTarget['operation'] ?? null) ? $chartTarget['operation'] : 'add',
+                                'fields'       => is_array($chartTarget['fields'] ?? null) ? $chartTarget['fields'] : [],
+                            ];
+                            $auditSvc   = new \OpenEMR\ClinicalCoPilot\Audit\ChartWriteAuditService(new CryptoGen());
+                            $writer     = new \OpenEMR\ClinicalCoPilot\PostVisit\PostVisitChartWriter($auditSvc);
+                            $writeResult = $writer->commitProposal($proposal, $userId);
+                            // Set chart_section so JS knows which fragment to refresh.
+                            $chartWriteSection = match ($category) {
+                                'problem', 'medication', 'allergy' => 'stats',
+                                'note' => 'pnotes',
+                                default => null,
+                            };
+                            // Track in Langfuse — reuse $reviewObs for the same reason.
+                            try {
+                                $chartObs = $reviewObs;
+                                $chartObs->emitTraceScore(
+                                    name: 'copilot_insight_chart_write',
+                                    value: ($writeResult['status'] ?? '') === 'committed' ? 1.0 : 0.0,
+                                    dataType: 'NUMERIC',
+                                    comment: sprintf(
+                                        'insight=%d | category=%s | status=%s',
+                                        $insightIdIn,
+                                        $category,
+                                        $writeResult['status'] ?? 'unknown'
+                                    ),
+                                    traceId: isset($traceId) && is_string($traceId) ? $traceId : null,
+                                    discriminator: (string) $insightIdIn,
+                                );
+                            } catch (\Throwable) {}
+                        }
+                    } catch (\Throwable $chartErr) {
+                        $logger->warning('session_record_review chart write failed', ['exception' => $chartErr]);
+                    }
+                }
+
+                echo json_encode([
+                    'ok'               => $ok,
+                    'insight_event_id' => $insightIdIn,
+                    'review_status'    => $reviewStatus,
+                    'edit_distance'    => $editDistance,
+                    'chart_section'    => $chartWriteSection,
+                ]);
+            } catch (\Throwable $e) {
+                $logger->error('copilot session_record_review error', ['exception' => $e]);
+                echo json_encode(['ok' => false, 'error' => 'Internal error recording review']);
+            }
+            break;
+
+        case 'session_record_inject_test_transcript':
+            $evalKeyHeader = $_SERVER['HTTP_X_COPILOT_EVAL_KEY'] ?? '';
+            $evalKeyEnv    = (string) (getenv('COPILOT_EVAL_KEY') ?: '');
+            if ($evalKeyEnv === '' || !hash_equals($evalKeyEnv, $evalKeyHeader)) {
+                http_response_code(403);
+                echo json_encode(['ok' => false, 'error' => 'Forbidden']);
+                exit;
+            }
+
+            try {
+                $workflowSessionId = is_string($_POST['workflow_session_id'] ?? null)
+                    ? $_POST['workflow_session_id']
+                    : '';
+                $transcript = is_string($_POST['transcript'] ?? null) ? $_POST['transcript'] : '';
+
+                $persistence = new TranscriptPersistenceService($logger);
+                $sessionId   = $persistence->startSession($pid, $userId, $workflowSessionId, 'persisted');
+                if ($sessionId === null) {
+                    echo json_encode(['ok' => false, 'error' => 'Failed to create injected session']);
+                    break;
+                }
+
+                $chunks = str_split($transcript, 5000) ?: [''];
+                $now    = gmdate('Y-m-d H:i:s');
+                foreach ($chunks as $seq => $chunk) {
+                    $persistence->recordEvent($sessionId, 'injected_test', $chunk, $now, $seq);
+                }
+
+                $persistence->closeSession($sessionId, 'completed');
+                echo json_encode(['ok' => true, 'session_id' => $sessionId]);
+            } catch (\Throwable $e) {
+                error_log('copilot session_record_inject_test_transcript error: ' . $e->getMessage());
+                echo json_encode(['ok' => false, 'error' => 'Internal error injecting test transcript']);
+            }
+            break;
+
+        case 'chart_commit':
+            try {
+                $proposalSetRaw = $_POST['proposal_set'] ?? null;
+                $proposalSet = is_string($proposalSetRaw)
+                    ? json_decode($proposalSetRaw, true)
+                    : $proposalSetRaw;
+
+                if (!is_array($proposalSet)) {
+                    echo json_encode([
+                        'ok' => false,
+                        'error_code' => 'ERR_INVALID_PROPOSAL_SET',
+                        'message' => 'proposal_set must be a JSON object or array.',
+                    ]);
+                    break;
+                }
+
+                if (!isset($proposalSet['patient_pid'])) {
+                    $proposalSet['patient_pid'] = $pid;
+                }
+
+                // Wire encrypted audit service backed by upstream OpenEMR CryptoGen.
+                // Keys live in sites/<site>/documents/logs_and_misc/methods/ (auto-
+                // generated on first use). The new() ctor reads logger + siteDir
+                // from the active OEGlobalsBag — both safely defaulted.
+                $auditService   = new \OpenEMR\ClinicalCoPilot\Audit\ChartWriteAuditService(
+                    new \OpenEMR\Common\Crypto\CryptoGen()
+                );
+                $writer         = new PostVisitChartWriter($auditService);
+                $commitObs      = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                $proposalCount  = is_array($proposalSet['proposals'] ?? null) ? count($proposalSet['proposals']) : 0;
+                /** @var array<string, mixed> $writerResult */
+                $writerResult   = $commitObs->trace(
+                    'clinical_copilot.post_visit.chart_commit',
+                    static fn() => $writer->commitProposalSet($proposalSet, $userId),
+                    [
+                        'openemr.copilot.request_type'      => 'chart_commit',
+                        'openemr.copilot.proposals_count'   => $proposalCount,
+                    ],
+                    0,
+                );
+                echo json_encode([
+                    'ok' => true,
+                    'results' => is_array($writerResult['results'] ?? null) ? $writerResult['results'] : [],
+                    'result' => $writerResult,
+                ]);
+            } catch (\Throwable $e) {
+                $logger->error('ClinicalCoPilot chart_commit error', [
+                    'exception' => $e,
+                    'pid' => $pid,
+                    'user_id' => $userId,
+                ]);
+                echo json_encode([
+                    'ok' => false,
+                    'error_code' => 'ERR_CHART_COMMIT_FAILED',
+                    'message' => 'Chart commit failed.',
+                ]);
+            }
+            break;
+
+        case 'summarize_visit':
+            $sessionId = trim(is_string($_POST['session_id'] ?? null) ? $_POST['session_id'] : '');
+            $workflowSessionId = trim(is_string($_POST['workflow_session_id'] ?? null) ? $_POST['workflow_session_id'] : '');
+            $traceId = substr(hash('sha256', microtime(true) . '|' . $pid . '|' . $userId), 0, 32);
+            $fallbackProposalSet = [
+                'schema_version' => '1.0.0',
+                'trace_id' => $traceId,
+                'workflow_session_id' => preg_match('/^[a-f0-9]{32}$/', strtolower($workflowSessionId)) === 1
+                    ? strtolower($workflowSessionId)
+                    : substr(hash('sha256', $sessionId . '|' . $pid . '|' . $userId), 0, 32),
+                'patient_pid' => $pid,
+                'encounter_id' => null,
+                'user_id' => $userId,
+                'generated_at_utc' => gmdate('Y-m-d\TH:i:s\Z'),
+                'summary_text' => 'Post-visit summary unavailable; returning deterministic empty proposals.',
+                'proposals' => [],
+            ];
+            if ($sessionId === '' || $workflowSessionId === '') {
+                echo json_encode(array_merge($fallbackProposalSet, [
+                    'error' => [
+                        'code' => 'ERR_MISSING_INPUT',
+                        'message' => 'session_id and workflow_session_id are required',
+                    ],
+                ]));
+                break;
+            }
+            // Fetch accepted/edited in-session insights to include in the post-visit prompt.
+            $acceptedInsights = [];
+            if ($sessionId !== '') {
+                try {
+                    $insightRows = \OpenEMR\Common\Database\QueryUtils::fetchRecords(
+                        'SELECT e.content, r.review_status, r.edited_text'
+                        . ' FROM copilot_transcript_event e'
+                        . ' JOIN copilot_insight_review r ON r.insight_event_id = e.id'
+                        . ' WHERE e.session_id = ? AND e.event_type = ?'
+                        . ' AND r.review_status IN (?, ?)'
+                        . ' ORDER BY e.id ASC',
+                        [$sessionId, 'insight_generated', 'accepted', 'edited'],
+                    );
+                    if (is_array($insightRows)) {
+                        $insightCrypto = new \OpenEMR\Common\Crypto\CryptoGen();
+                        foreach ($insightRows as $insightRow) {
+                            $rawContent = is_string($insightRow['content'] ?? null) ? $insightRow['content'] : '';
+                            try { $rawContent = $insightCrypto->decryptFromDatabase($rawContent); } catch (\Throwable) {}
+                            $insightPayload = json_decode($rawContent, true);
+                            if (!is_array($insightPayload)) {
+                                continue;
+                            }
+                            $editedText = null;
+                            if (is_string($insightRow['edited_text'] ?? null) && $insightRow['edited_text'] !== '') {
+                                try { $editedText = $insightCrypto->decryptFromDatabase($insightRow['edited_text']); } catch (\Throwable) { $editedText = $insightRow['edited_text']; }
+                            }
+                            $acceptedInsights[] = [
+                                'kind'          => is_string($insightPayload['kind'] ?? null) ? $insightPayload['kind'] : '',
+                                'text'          => is_string($insightPayload['text'] ?? null) ? $insightPayload['text'] : '',
+                                'quote'         => is_string($insightPayload['quote'] ?? null) ? $insightPayload['quote'] : '',
+                                'review_status' => is_string($insightRow['review_status'] ?? null) ? $insightRow['review_status'] : 'accepted',
+                                'edited_text'   => $editedText,
+                            ];
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    $logger->warning('summarize_visit: failed to fetch accepted insights', ['exception' => $e]);
+                }
+            }
+
+            try {
+                // Track 1 Phase 2.4: post-visit path now uses the same
+                // factory the briefing/clarify path uses. Both share the
+                // single COPILOT_EVIDENCE_SOURCE flag.
+                $postVisitAgent = new \OpenEMR\ClinicalCoPilot\PostVisit\PostVisitSummaryAgent(
+                    evidenceAssembler: $evidenceSourceFactory->forPatient($pid),
+                    llmClient: new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
+                    observability: LangfuseObservabilityFactory::createFromEnvironment($logger),
+                    logger: $logger
+                );
+                $proposalSet = $postVisitAgent->summarizeVisit(
+                    pid: $pid,
+                    userId: $userId,
+                    sessionId: $sessionId,
+                    workflowSessionId: $workflowSessionId,
+                    acceptedInsights: $acceptedInsights,
+                );
+                echo json_encode($proposalSet);
+            } catch (\Throwable $e) {
+                $logger->error('ClinicalCoPilot summarize_visit failed', [
+                    'exception' => $e,
+                    'action' => $action,
+                ]);
+                echo json_encode(array_merge($fallbackProposalSet, [
+                    'error' => [
+                        'code' => 'ERR_SUMMARIZE_VISIT_FAILED',
+                        'message' => 'summarize_visit failed; fallback response returned',
+                    ],
+                ]));
+            }
+            break;
+        case 'proposal_review':
+            $proposalId = trim(is_string($_POST['proposal_id'] ?? null) ? $_POST['proposal_id'] : '');
+            $reviewStatus = trim(is_string($_POST['review_status'] ?? null) ? $_POST['review_status'] : '');
+            $doctorEditedFieldsRaw = $_POST['doctor_edited_fields'] ?? null;
+
+            if ($proposalId === '' || $reviewStatus === '') {
+                copilot_error(400, 'ERR_MISSING_INPUT', 'proposal_id and review_status are required');
+            }
+            if (!preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i', $proposalId)) {
+                copilot_error(400, 'ERR_INVALID_PROPOSAL_ID', 'proposal_id must be a valid UUIDv4');
+            }
+            if (!in_array($reviewStatus, COPILOT_ALLOWED_REVIEW_STATUSES, true)) {
+                copilot_error(400, 'ERR_INVALID_REVIEW_STATUS', 'review_status must be accepted, edited, or rejected');
+            }
+
+            $doctorEditedFieldsJson = null;
+            if ($doctorEditedFieldsRaw !== null && $doctorEditedFieldsRaw !== '') {
+                $decoded = $doctorEditedFieldsRaw;
+                if (is_string($doctorEditedFieldsRaw)) {
+                    $decoded = json_decode($doctorEditedFieldsRaw, true);
+                }
+                if (!is_array($decoded)) {
+                    copilot_error(400, 'ERR_INVALID_EDITED_FIELDS', 'doctor_edited_fields must be a JSON object');
+                }
+                $doctorEditedFieldsJson = json_encode($decoded);
+                if ($doctorEditedFieldsJson === false) {
+                    copilot_error(400, 'ERR_INVALID_EDITED_FIELDS', 'doctor_edited_fields contains invalid data');
+                }
+            }
+            if ($reviewStatus === 'edited' && $doctorEditedFieldsJson === null) {
+                copilot_error(400, 'ERR_MISSING_EDITED_FIELDS', 'doctor_edited_fields is required when review_status is edited');
+            }
+
+            $reviewedAtUtc = (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format('Y-m-d H:i:s');
+            sqlStatement(
+                "INSERT INTO copilot_proposal_review (
+                    proposal_id,
+                    review_status,
+                    doctor_edited_fields_json,
+                    reviewed_by,
+                    reviewed_at_utc
+                ) VALUES (?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    review_status = VALUES(review_status),
+                    doctor_edited_fields_json = VALUES(doctor_edited_fields_json),
+                    reviewed_by = VALUES(reviewed_by),
+                    reviewed_at_utc = VALUES(reviewed_at_utc)",
+                [
+                    $proposalId,
+                    $reviewStatus,
+                    $doctorEditedFieldsJson,
+                    $userId,
+                    $reviewedAtUtc,
+                ]
+            );
+
+            // W5: emit Langfuse scores capturing the doctor's review decision.
+            // This is the closed-loop signal — converts pre-visit AI proposals
+            // from "what the AI thought" into "what the doctor judged." Each
+            // proposal gets its own score row via the proposal_id discriminator
+            // so a visit with N proposals produces N independent score records.
+            try {
+                $traceId = trim(is_string($_POST['trace_id'] ?? null) ? $_POST['trace_id'] : '');
+                if ($traceId !== '' && preg_match('/^[a-f0-9]{32}$/', $traceId)) {
+                    $observability = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                    $outcomeValue = match ($reviewStatus) {
+                        'accepted' => 1.0,
+                        'edited'   => 0.5,
+                        'rejected' => 0.0,
+                        default    => 0.0,
+                    };
+                    $observability->emitTraceScore(
+                        name: 'copilot_proposal_outcome',
+                        value: $outcomeValue,
+                        dataType: 'NUMERIC',
+                        comment: sprintf('proposal=%s | %s | user=%d', $proposalId, $reviewStatus, $userId),
+                        traceId: $traceId,
+                        discriminator: $proposalId,
+                    );
+
+                    // Edit-delta: count of changed fields (cheap proxy for impact).
+                    // A future refinement could compute Levenshtein per string field
+                    // and emit copilot_proposal_edit_distance as NUMERIC.
+                    if ($reviewStatus === 'edited' && $doctorEditedFieldsJson !== null) {
+                        $originalRaw = $_POST['original_fields'] ?? null;
+                        $original = is_string($originalRaw) ? json_decode($originalRaw, true) : null;
+                        $edited = json_decode($doctorEditedFieldsJson, true);
+                        if (is_array($original) && is_array($edited)) {
+                            $changed = 0;
+                            foreach ($edited as $key => $val) {
+                                if (!array_key_exists($key, $original) || $original[$key] !== $val) {
+                                    $changed++;
+                                }
+                            }
+                            $observability->emitTraceScore(
+                                name: 'copilot_proposal_edit_distance',
+                                value: $changed,
+                                dataType: 'NUMERIC',
+                                comment: sprintf('proposal=%s | %d fields edited', $proposalId, $changed),
+                                traceId: $traceId,
+                                discriminator: $proposalId,
+                            );
+                        }
+                    }
+                }
+            } catch (\Throwable $e) {
+                // Score emission failure must not break the review write —
+                // the review is already persisted to copilot_proposal_review.
+                $logger->warning('ClinicalCoPilot proposal_review score emission failed', [
+                    'error' => $e->getMessage(),
+                    'proposal_id' => $proposalId,
+                ]);
+            }
+
+            echo json_encode([
+                'ok' => true,
+                'proposal_id' => $proposalId,
+                'review_status' => $reviewStatus,
+                'reviewed_at_utc' => $reviewedAtUtc,
+            ]);
+            break;
+
+        case 'record_action_edit':
+            // Closed-loop edit-delta capture. Gated by COPILOT_EDIT_DELTA_ENABLED;
+            // when off we 404 so the surface area is invisible.
+            if ((string) (getenv('COPILOT_EDIT_DELTA_ENABLED') ?: '0') !== '1') {
+                copilot_error(404, 'ERR_FEATURE_DISABLED', 'Edit-delta capture is not enabled.');
+            }
+
+            $traceIdIn   = trim(is_string($_POST['trace_id'] ?? null)   ? $_POST['trace_id']   : '');
+            $surfaceIn   = trim(is_string($_POST['surface'] ?? null)    ? $_POST['surface']    : '');
+            $fieldPath   = trim(is_string($_POST['field_path'] ?? null) ? $_POST['field_path'] : '');
+            $draftId     = trim(is_string($_POST['draft_id'] ?? null)   ? $_POST['draft_id']   : '');
+            $aiDraft     = is_string($_POST['ai_draft'] ?? null)        ? $_POST['ai_draft']     : '';
+            $doctorFinal = is_string($_POST['doctor_final'] ?? null)    ? $_POST['doctor_final'] : null;
+            $outcomeIn   = trim(is_string($_POST['outcome'] ?? null)    ? $_POST['outcome']    : '');
+            $workflowSession = trim(is_string($_POST['workflow_session'] ?? null) ? $_POST['workflow_session'] : '');
+
+            if ($traceIdIn === '' || $surfaceIn === '' || $fieldPath === '' || $draftId === '' || $aiDraft === '' || $outcomeIn === '') {
+                copilot_error(400, 'ERR_MISSING_INPUT', 'trace_id, surface, field_path, draft_id, ai_draft, and outcome are required');
+            }
+
+            // 32-char hex trace id (matches the format used elsewhere in this file).
+            if (preg_match('/^[a-f0-9]{32}$/', $traceIdIn) !== 1) {
+                copilot_error(400, 'ERR_INVALID_TRACE_ID', 'trace_id must be 32 lowercase hex characters');
+            }
+
+            // UUIDv4 draft id — same regex used by the proposal_review handler above.
+            if (preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i', $draftId) !== 1) {
+                copilot_error(400, 'ERR_INVALID_DRAFT_ID', 'draft_id must be a valid UUIDv4');
+            }
+
+            $surface = \OpenEMR\ClinicalCoPilot\Feedback\DoctorEditSurface::tryFromWire($surfaceIn);
+            if ($surface === null) {
+                copilot_error(400, 'ERR_INVALID_SURFACE', 'surface must be one of: clinician_action, clarify_answer, briefing_bullet, post_visit_proposal_field');
+            }
+
+            $outcome = \OpenEMR\ClinicalCoPilot\Feedback\DoctorEditOutcome::tryFromWire($outcomeIn);
+            if ($outcome === null) {
+                copilot_error(400, 'ERR_INVALID_OUTCOME', 'outcome must be one of: accepted_unedited, accepted_edited, discarded');
+            }
+
+            // Hard caps — 16 KB per text field, 120 chars on field_path.
+            $hardCap = \OpenEMR\ClinicalCoPilot\Feedback\DoctorEditService::INPUT_HARD_CAP_BYTES;
+            if (strlen($aiDraft) > $hardCap || ($doctorFinal !== null && strlen($doctorFinal) > $hardCap)) {
+                copilot_error(400, 'ERR_INPUT_TOO_LARGE', 'ai_draft and doctor_final must each be 16KB or smaller', false, ['max_bytes' => $hardCap]);
+            }
+            if (strlen($fieldPath) > 120) {
+                copilot_error(400, 'ERR_FIELD_PATH_TOO_LONG', 'field_path must be 120 characters or fewer');
+            }
+            if ($workflowSession !== '' && preg_match('/^[a-f0-9]{32}$/', $workflowSession) !== 1) {
+                copilot_error(400, 'ERR_INVALID_WORKFLOW_SESSION', 'workflow_session must be 32 lowercase hex characters when provided');
+            }
+
+            // accepted_edited requires a non-null doctor_final; accepted_unedited
+            // and discarded normalize to null inside the service.
+            if ($outcome === \OpenEMR\ClinicalCoPilot\Feedback\DoctorEditOutcome::AcceptedEdited && ($doctorFinal === null || $doctorFinal === '')) {
+                copilot_error(400, 'ERR_MISSING_DOCTOR_FINAL', 'doctor_final is required when outcome is accepted_edited');
+            }
+            if ($outcome === \OpenEMR\ClinicalCoPilot\Feedback\DoctorEditOutcome::AcceptedUnedited) {
+                // For an unedited acceptance we still record the AI draft as the doctor's final,
+                // so analytics can compare the two columns without special-casing this row.
+                $doctorFinal = $aiDraft;
+            }
+
+            try {
+                $editService = new \OpenEMR\ClinicalCoPilot\Feedback\DoctorEditService(
+                    crypto:       new \OpenEMR\Common\Crypto\CryptoGen(),
+                    scoreEmitter: new \OpenEMR\ClinicalCoPilot\Observability\ObservabilityScoreEmitterAdapter(
+                        \OpenEMR\ClinicalCoPilot\Observability\LangfuseObservabilityFactory::createFromEnvironment($logger),
+                    ),
+                    clock:        $clock,
+                    logger:       $logger,
+                );
+                $editService->recordEdit(
+                    traceId:        $traceIdIn,
+                    surface:        $surface,
+                    fieldPath:      $fieldPath,
+                    draftId:        $draftId,
+                    aiDraft:        $aiDraft,
+                    doctorFinal:    $doctorFinal,
+                    outcome:        $outcome,
+                    userId:         $userId,
+                    pid:            $pid,
+                    workflowSession: $workflowSession === '' ? null : $workflowSession,
+                    promptVersion:  null,
+                    modelId:        $llmModel === '' ? null : $llmModel,
+                );
+                echo json_encode(['ok' => true]);
+            } catch (\Throwable $e) {
+                $logger->error('ClinicalCoPilot record_action_edit failed', [
+                    'exception' => $e,
+                    'pid' => $pid,
+                    'user_id' => $userId,
+                    'draft_id' => $draftId,
+                ]);
+                copilot_error(500, 'ERR_RECORD_EDIT_FAILED', 'Failed to record doctor edit.');
+            }
+            break;
+
+        default:
+            copilot_error(400, 'ERR_UNKNOWN_ACTION', 'Unknown action');
+    }
+} catch (InvalidSessionException) {
+    copilot_error(
+        401,
+        'ERR_INVALID_SESSION',
+        'Co-pilot session expired. Please re-open the panel.',
+        true,
+        ['expired' => true]
+    );
+} catch (VerificationBlockedException $e) {
+    copilot_error(
+        422,
+        'ERR_EVIDENCE_TOO_THIN',
+        'Insufficient chart data to generate a safe briefing.',
+        false,
+        ['status' => $e->status->value]
+    );
+} catch (CoPilotException) {
+    copilot_error(503, 'ERR_PROVIDER_UNAVAILABLE', 'Co-pilot service unavailable. Please try again.', true);
+} catch (\Throwable $e) {
+    $logger->error('ClinicalCoPilot AJAX unexpected error', [
+        'exception' => $e,
+        'action' => $action,
+        'pid' => $pid,
+        'user_id' => $userId,
+    ]);
+    copilot_error(500, 'ERR_INTERNAL', 'An unexpected error occurred.');
+}

@@ -28,12 +28,13 @@ declare(strict_types=1);
 namespace OpenEMR\ClinicalCoPilot\Verification;
 
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceBundle;
+use OpenEMR\ClinicalCoPilot\Llm\PromptRegistry;
 use Psr\Log\LoggerInterface;
 
 final class VerificationLayer
 {
     /** Prompt registry version string forwarded into every VerifiedBundle. */
-    private const PROMPT_VERSION = '1.0.0';
+    private const PROMPT_VERSION = PromptRegistry::VERSION;
 
     /**
      * Vitals older than this threshold cannot support present-tense framing.
@@ -42,6 +43,51 @@ final class VerificationLayer
      */
     private const VITALS_FRESHNESS_DAYS = 365;
 
+    /**
+     * Substring keywords mapped to the human-readable drug class they belong
+     * to. Values are surfaced in the flag reason text, so they are kept
+     * patient-readable. Keep this list aligned with
+     * `MedicationCompressor::HIGH_RISK_MEDICATION_CLASSES` — if the compressor
+     * cares about a drug, the verifier should too.
+     *
+     * @var array<string, string>
+     */
+    private const HIGH_RISK_DRUG_CLASS_BY_KEYWORD = [
+        // anticoagulants
+        'warfarin'        => 'anticoagulant',
+        'apixaban'        => 'anticoagulant',
+        'rivaroxaban'     => 'anticoagulant',
+        'dabigatran'      => 'anticoagulant',
+        'heparin'         => 'anticoagulant',
+        'enoxaparin'      => 'anticoagulant',
+        // insulin
+        'insulin'         => 'insulin',
+        // opioids
+        'oxycodone'       => 'opioid',
+        'hydrocodone'     => 'opioid',
+        'morphine'        => 'opioid',
+        'fentanyl'        => 'opioid',
+        'methadone'       => 'opioid',
+        'tramadol'        => 'opioid',
+        'buprenorphine'   => 'opioid',
+        // chemotherapy
+        'methotrexate'    => 'chemotherapy',
+        'cyclophosphamide'=> 'chemotherapy',
+        'cisplatin'       => 'chemotherapy',
+        'doxorubicin'     => 'chemotherapy',
+        'paclitaxel'      => 'chemotherapy',
+        // immunosuppressants
+        'tacrolimus'      => 'immunosuppressant',
+        'cyclosporine'    => 'immunosuppressant',
+        'azathioprine'    => 'immunosuppressant',
+        'mycophenolate'   => 'immunosuppressant',
+        // antiarrhythmics
+        'amiodarone'      => 'antiarrhythmic',
+        'digoxin'         => 'antiarrhythmic',
+        'sotalol'         => 'antiarrhythmic',
+        'flecainide'      => 'antiarrhythmic',
+    ];
+
     public function __construct(
         private readonly LoggerInterface $logger,
     ) {}
@@ -49,13 +95,36 @@ final class VerificationLayer
     /**
      * Runs all verification rules against the evidence bundle and returns
      * an annotated VerifiedBundle that the LLM synthesis layer can consume.
+     *
+     * @param int|null $expectedPid Optional pid the caller expects this bundle
+     *     to belong to. When provided, a mismatch fires PatientContextLost and
+     *     the status is hardened to CannotAnswer before any LLM sees the
+     *     bundle. Default null preserves backward compatibility for callers
+     *     that do not yet wire the expected pid.
      */
-    public function verify(EvidenceBundle $evidence): VerifiedBundle
+    public function verify(EvidenceBundle $evidence, ?int $expectedPid = null): VerifiedBundle
     {
         $this->logger->info('ClinicalCoPilot: running verification rules', ['pid' => $evidence->pid]);
 
         /** @var list<ClaimFlag> $flags */
         $flags = [];
+
+        // --- 0. Context integrity: pid match ---
+        // R6 finding: a switched chart context (session expected pid=7 but
+        // bundle assembled for pid=42) must be caught BEFORE the LLM ever
+        // sees mismatched data. This is the highest-severity gate; the
+        // computeStatus() layer already converts any PatientContextLost flag
+        // into VerificationStatus::CannotAnswer.
+        if ($expectedPid !== null && $expectedPid !== $evidence->pid) {
+            $flags[] = new ClaimFlag(
+                kind: ClaimFlagKind::PatientContextLost,
+                domain: ClaimFlagDomain::Session,
+                recordId: null,
+                reason: 'Patient context lost: bundle assembled for pid='
+                    . $evidence->pid . ' but the request was scoped to pid='
+                    . $expectedPid . '. Briefing cannot be produced.',
+            );
+        }
 
         // --- 1. Field completeness rules: medications ---
         foreach ($evidence->medications as $med) {
@@ -77,7 +146,7 @@ final class VerificationLayer
                     kind: ClaimFlagKind::MissingReactionDetail,
                     domain: ClaimFlagDomain::Allergy,
                     recordId: $allergy['id'],
-                    reason: 'Allergy "' . $allergy['title'] . '" has no documented reaction; specific reaction must not be inferred.',
+                    reason: 'Allergy "' . $allergy['title'] . '" has no reaction documented in the chart — confirm type and severity before prescribing.',
                     suggestedPatientQuestion: 'What happens when you are exposed to ' . $allergy['title'] . '?',
                 );
             }
@@ -109,7 +178,7 @@ final class VerificationLayer
                 kind: ClaimFlagKind::NoEncounterBaseline,
                 domain: ClaimFlagDomain::Encounter,
                 recordId: null,
-                reason: 'No prior visible encounters found; comparison language ("what changed") must not be used.',
+                reason: 'No prior visit records found in this chart.',
             );
         }
 
@@ -124,10 +193,12 @@ final class VerificationLayer
                         kind: ClaimFlagKind::StaleEvidence,
                         domain: ClaimFlagDomain::Vitals,
                         recordId: null,
-                        reason: 'Most recent vitals are ' . $ageDays
-                            . ' days old (threshold ' . self::VITALS_FRESHNESS_DAYS
-                            . '); not safe to use in present-tense framing.',
-                        suggestedPatientQuestion: 'We don\'t have recent vitals on file — can we take a fresh set today?',
+                        reason: 'Most recent vitals are ' . $ageDays . ' days old — may not reflect current status.',
+                        suggestedPatientQuestion: sprintf(
+                            'Latest vitals are %d days old (from %s) — can we take a fresh set today?',
+                            $ageDays,
+                            $vitalsDate->format('Y-m-d'),
+                        ),
                     );
                 }
             } catch (\DateMalformedStringException) {
@@ -138,6 +209,156 @@ final class VerificationLayer
                 // over-flagging — the assembler is responsible for upstream shape
                 // correctness.
             }
+        }
+
+        // --- 7. Critical-value rules: severely elevated blood pressure ---
+        // Hypertensive urgency: diastolic >= 110 OR systolic >= 180.
+        // Stage 1-2 hypertension: systolic >= 140 OR diastolic >= 90 (but below urgency).
+        // The verifier surfaces these so the briefing cannot quietly normalize
+        // a dangerous reading. Reading 142/117 (Lekisha Bosco, 2026-05-02)
+        // surfaced this gap: diastolic 117 is hypertensive urgency, was unflagged.
+        if ($evidence->vitals !== null) {
+            $bps = $evidence->vitals['bps'] ?? null;
+            $bpd = $evidence->vitals['bpd'] ?? null;
+            if (is_int($bps) && is_int($bpd) && $bps > 0 && $bpd > 0) {
+                if ($bpd >= 110 || $bps >= 180) {
+                    $flags[] = new ClaimFlag(
+                        kind: ClaimFlagKind::CriticalVitalSign,
+                        domain: ClaimFlagDomain::Vitals,
+                        recordId: null,
+                        reason: 'BP ' . $bps . '/' . $bpd
+                            . ' is in hypertensive urgency range (diastolic ≥ 110 or systolic ≥ 180); requires same-day attention.',
+                        suggestedPatientQuestion: 'BP reading ' . $bps . '/' . $bpd
+                            . ' is severely elevated (hypertensive urgency). Recheck BP today and consider workup if confirmed.',
+                    );
+                } elseif ($bps >= 140 || $bpd >= 90) {
+                    $flags[] = new ClaimFlag(
+                        kind: ClaimFlagKind::ElevatedVitalSign,
+                        domain: ClaimFlagDomain::Vitals,
+                        recordId: null,
+                        reason: 'BP ' . $bps . '/' . $bpd
+                            . ' is in stage 1-2 hypertension range; clinical attention warranted.',
+                        suggestedPatientQuestion: 'BP reading ' . $bps . '/' . $bpd
+                            . ' is elevated. Recheck and review hypertension management.',
+                    );
+                }
+            }
+        }
+
+        // --- 8. Past-due reminder rules: turn high-leverage reminders into questions ---
+        // The reminders engine produces past-due alerts but the briefing previously
+        // displayed them as raw text without surfacing them as actionable patient
+        // questions. Lekisha Bosco (2026-05-02) showed "Assessment: Tobacco" in the
+        // reminders list with no smoking-status question in the patient questions
+        // block. This rule converts high-leverage past-due reminders into a
+        // verifier flag with a clinical question template.
+        foreach ($evidence->reminders as $reminder) {
+            $dueStatus = strtolower((string) ($reminder['due_status'] ?? ''));
+            $item      = (string) ($reminder['item'] ?? '');
+
+            if ($dueStatus !== 'past_due' && $dueStatus !== '[past_due]') {
+                continue;
+            }
+
+            // Tobacco / smoking → smoking-status question.
+            if (stripos($item, 'tobacco') !== false || stripos($item, 'smoking') !== false) {
+                $flags[] = new ClaimFlag(
+                    kind: ClaimFlagKind::PastDueReminder,
+                    domain: ClaimFlagDomain::Reminder,
+                    recordId: null,
+                    reason: 'Tobacco/smoking assessment past due — smoking status must be verified at this visit.',
+                    suggestedPatientQuestion: 'Do you currently smoke or use tobacco? When did you last use tobacco?',
+                );
+            }
+            // Add other high-leverage reminder → question mappings here as needed
+            // (e.g. alcohol, depression screening). Default behavior: no flag,
+            // reminder stays in the evidence display only.
+        }
+
+        // --- 9. High-risk medication rule ---
+        // R5 finding: a chart-grounded briefing must surface high-risk meds
+        // explicitly so the briefing cannot quietly drop them between visits.
+        // Active = activity flag != 0 AND no enddate, OR (active is null and
+        // no enddate); if both flags are unknown we err on the side of
+        // surfacing the question. The compressor uses the same keyword list,
+        // so the verifier and the compressor agree on what "high-risk" means.
+        foreach ($evidence->medications as $med) {
+            $title = (string) ($med['title'] ?? '');
+            if ($title === '') {
+                continue;
+            }
+            // "active" rule: enddate set in the past = inactive; activity=0 = inactive.
+            $hasEndDate = isset($med['enddate']) && $med['enddate'] !== null && $med['enddate'] !== '';
+            $activity   = $med['active'] ?? null;
+            $isInactive = $hasEndDate || $activity === 0;
+            if ($isInactive) {
+                continue;
+            }
+            $klass = $this->highRiskClassFor($title);
+            if ($klass === null) {
+                continue;
+            }
+            $flags[] = new ClaimFlag(
+                kind: ClaimFlagKind::HighRiskMedication,
+                domain: ClaimFlagDomain::Medication,
+                recordId: $med['id'],
+                reason: 'High-risk medication active: ' . $title . ' (class: ' . $klass
+                    . ') — verify dose + adherence.',
+                suggestedPatientQuestion: 'You are listed as taking ' . $title
+                    . ' (' . $klass . '). What dose, how often, and have you missed any doses recently?',
+            );
+        }
+
+        // --- 10. Drug-allergy coherence rule ---
+        // R5 finding: a documented allergy is meaningless if the patient is
+        // also actively prescribed a drug from the same class. Substring-match
+        // both directions (allergy title appears in med title OR vice versa)
+        // to tolerate trade-name vs class-name drift in either direction.
+        // Critical-tier flag: must be reconciled before any prescribing.
+        foreach ($evidence->medications as $med) {
+            $medTitle = (string) ($med['title'] ?? '');
+            if ($medTitle === '') {
+                continue;
+            }
+            $hasEndDate = isset($med['enddate']) && $med['enddate'] !== null && $med['enddate'] !== '';
+            $activity   = $med['active'] ?? null;
+            if ($hasEndDate || $activity === 0) {
+                continue;
+            }
+            foreach ($evidence->allergies as $allergy) {
+                $allergyTitle = (string) ($allergy['title'] ?? '');
+                if ($allergyTitle === '' || mb_strlen($allergyTitle) < 4) {
+                    // Skip very short allergy titles (avoid "egg" matching
+                    // "egg-something" inside a med name as a false positive).
+                    continue;
+                }
+                if (
+                    stripos($medTitle, $allergyTitle) === false
+                    && stripos($allergyTitle, $medTitle) === false
+                ) {
+                    continue;
+                }
+                $flags[] = new ClaimFlag(
+                    kind: ClaimFlagKind::DrugAllergyConflict,
+                    domain: ClaimFlagDomain::Allergy,
+                    recordId: $allergy['id'],
+                    reason: 'POTENTIAL CONFLICT: ' . $medTitle
+                        . ' active despite documented allergy to ' . $allergyTitle . '.',
+                    suggestedPatientQuestion: 'Chart shows you are allergic to ' . $allergyTitle
+                        . ' but also taking ' . $medTitle
+                        . '. Have you actually had a reaction to ' . $allergyTitle . '? Confirm before continuing.',
+                );
+            }
+        }
+
+        // --- 11. Lab criticality rules ---
+        // R6 finding: chart-grounded labs that hit life-threatening thresholds
+        // must surface as critical-tier flags so the briefing cannot quietly
+        // present them as routine. Each rule is a single threshold against the
+        // labs slice; the verifier owns parsing + clamping so the LLM never
+        // gets a chance to normalize the value.
+        foreach ($evidence->labs as $lab) {
+            $this->applyLabCriticalityRules($lab, $flags);
         }
 
         // --- Determine overall verification status ---
@@ -155,6 +376,151 @@ final class VerificationLayer
             flags: $flags,
             promptVersion: self::PROMPT_VERSION,
         );
+    }
+
+    /**
+     * Applies all lab-criticality threshold rules to a single lab row and
+     * appends any fired flags to `$flags`. Each lab name is matched via a
+     * lowercased substring check so the rule tolerates label variants
+     * ("Potassium, Serum", "K+", "POTASSIUM").
+     *
+     * @param array{name: string, value: string, units: string, range: string|null, abnormal: string|null, date: string|null} $lab
+     * @param list<ClaimFlag> $flags Mutated by reference.
+     * @param-out list<ClaimFlag> $flags
+     */
+    private function applyLabCriticalityRules(array $lab, array &$flags): void
+    {
+        $name = strtolower(trim($lab['name']));
+        if ($name === '') {
+            return;
+        }
+
+        // Numeric parse: lab values are strings on the wire; only the leading
+        // numeric portion is interpreted (e.g. "5.2" out of "5.2 (high)").
+        $rawValue = trim($lab['value']);
+        if ($rawValue === '' || !is_numeric($rawValue)) {
+            // Try to extract the leading numeric token if the value carries
+            // trailing qualifiers ("5.2 H", "<3.0").
+            if (preg_match('/-?\d+(?:\.\d+)?/', $rawValue, $m) !== 1) {
+                return;
+            }
+            $rawValue = $m[0];
+        }
+        $value = (float) $rawValue;
+        $units = trim($lab['units']);
+        $date  = $lab['date'];
+        $dateLabel = $date !== null && $date !== '' ? $date : 'date unknown';
+
+        $emit = function (
+            ClaimFlagKind $kind,
+            string $abnormal,
+        ) use ($lab, $value, $units, $dateLabel, &$flags): void {
+            $unitsSuffix = $units !== '' ? ' ' . $units : '';
+            $flags[] = new ClaimFlag(
+                kind: $kind,
+                domain: ClaimFlagDomain::Lab,
+                recordId: null,
+                reason: 'Critical lab: ' . $lab['name'] . ' = ' . $value . $unitsSuffix
+                    . ' on ' . $dateLabel . '. Same-day attention required.',
+                suggestedPatientQuestion: 'Has anyone discussed ' . $abnormal
+                    . ' with you recently?',
+            );
+        };
+
+        // Potassium — rule applies when units are mmol/L or mEq/L (interchangeable
+        // for K+) or units are absent (legacy import). Reject other unit strings
+        // to avoid mistaking a different analyte's "potassium foo" cell.
+        if (str_contains($name, 'potassium') || preg_match('/\bk\+?\b/', $name) === 1) {
+            if ($this->isCompatibleUnits($units, ['mmol/l', 'meq/l', ''])) {
+                if ($value >= 6.0) {
+                    $emit(ClaimFlagKind::CriticalHyperkalemia, 'high potassium (hyperkalemia)');
+                } elseif ($value < 3.0) {
+                    $emit(ClaimFlagKind::CriticalHypokalemia, 'low potassium (hypokalemia)');
+                }
+            }
+            return;
+        }
+
+        // Glucose — accept mg/dL or absent units. Skip mmol/L (different scale).
+        if (str_contains($name, 'glucose')) {
+            if ($this->isCompatibleUnits($units, ['mg/dl', ''])) {
+                if ($value > 400.0) {
+                    $emit(ClaimFlagKind::CriticalHyperglycemia, 'high blood sugar (hyperglycemia)');
+                } elseif ($value < 50.0) {
+                    $emit(ClaimFlagKind::CriticalHypoglycemia, 'low blood sugar (hypoglycemia)');
+                }
+            }
+            return;
+        }
+
+        // INR is unitless (or "ratio").
+        if (str_contains($name, 'inr')) {
+            if ($value > 5.0) {
+                $emit(ClaimFlagKind::CriticalINR, 'a high INR');
+            }
+            return;
+        }
+
+        // Sodium — accept mEq/L or mmol/L (interchangeable).
+        if (str_contains($name, 'sodium') || preg_match('/\bna\+?\b/', $name) === 1) {
+            if ($this->isCompatibleUnits($units, ['mmol/l', 'meq/l', ''])) {
+                if ($value < 130.0) {
+                    $emit(ClaimFlagKind::CriticalHyponatremia, 'low sodium (hyponatremia)');
+                } elseif ($value > 150.0) {
+                    $emit(ClaimFlagKind::CriticalHypernatremia, 'high sodium (hypernatremia)');
+                }
+            }
+            return;
+        }
+
+        // Hemoglobin — accept g/dL or absent units.
+        if (str_contains($name, 'hemoglobin') || str_contains($name, 'haemoglobin') || preg_match('/\bhgb\b|\bhb\b/', $name) === 1) {
+            if ($this->isCompatibleUnits($units, ['g/dl', ''])) {
+                if ($value < 8.0) {
+                    $emit(ClaimFlagKind::CriticalAnemia, 'low hemoglobin (anemia)');
+                } elseif ($value > 20.0) {
+                    $emit(ClaimFlagKind::CriticalPolycythemia, 'high hemoglobin (polycythemia)');
+                }
+            }
+            return;
+        }
+    }
+
+    /**
+     * True if `$units` (case- and whitespace-normalized) matches any of the
+     * acceptable unit strings. Empty string in the allow-list permits
+     * unit-less rows (legacy imports).
+     *
+     * @param list<string> $allowed
+     */
+    private function isCompatibleUnits(string $units, array $allowed): bool
+    {
+        $normalized = strtolower(preg_replace('/\s+/', '', $units) ?? '');
+        foreach ($allowed as $a) {
+            if ($normalized === $a) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Returns the human-readable drug class label when `$title` matches a
+     * high-risk keyword, else null. The keyword list mirrors the one used by
+     * `MedicationCompressor` so the two layers cannot drift on what counts.
+     */
+    private function highRiskClassFor(string $title): ?string
+    {
+        if ($title === '') {
+            return null;
+        }
+        $lower = strtolower($title);
+        foreach (self::HIGH_RISK_DRUG_CLASS_BY_KEYWORD as $needle => $klass) {
+            if (str_contains($lower, $needle)) {
+                return $klass;
+            }
+        }
+        return null;
     }
 
     /**

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         bootstrap="tests/bootstrap.php"
+         colors="true"
+         failOnWarning="true"
+         displayDetailsOnTestsThatTriggerErrors="true"
+         displayDetailsOnTestsThatTriggerWarnings="true"
+         cacheDirectory=".phpunit.cache">
+    <testsuites>
+        <testsuite name="isolated">
+            <directory>tests/Tests/Isolated</directory>
+        </testsuite>
+        <testsuite name="e2e">
+            <directory>tests/Tests/E2e</directory>
+        </testsuite>
+    </testsuites>
+    <php>
+        <!-- Base URI used by Panther when running inside the OpenEMR Docker container -->
+        <env name="PANTHER_EXTERNAL_BASE_URI" value="http://openemr"/>
+        <!-- Remote Selenium WebDriver endpoint (selenium service in docker-compose) -->
+        <env name="PANTHER_REMOTE_WEBDRIVER_URL" value="http://selenium:4444/wd/hub"/>
+    </php>
+</phpunit>

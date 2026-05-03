@@ -2,6 +2,10 @@
 
 Clinical Co-Pilot can emit metadata-only OpenTelemetry traces directly to Langfuse over OTLP/HTTP.
 
+For the implementation rollout checklist (including explicit happy/sad-path validation), see:
+
+- `docs/COPILOT_OBSERVABILITY_EXECUTION_PLAN.md`
+
 ### What Gets Traced
 
 Tracing is intentionally metadata-only. The implementation does not export chart content, prompts, completion text, or physician clarification text.
@@ -36,6 +40,36 @@ Selected attributes include:
 
 Each successful briefing or clarification response also includes `trace_metadata.trace_id` so app logs, API clients, and Langfuse can be correlated.
 
+The response `trace_metadata` contract now also carries:
+
+- `trace_schema_version` (current: `1.0.0`)
+- `request_type` (`briefing` or `clarify`)
+- `copilot_request_id` (unique per request)
+- `copilot_workflow_session_id` (stable across same token + user + patient)
+- `parent_request_id` (reserved for chained requests)
+- `turn_index` (`0` briefing, `1` clarify baseline)
+- cache fields when applicable: `cached`, `cache_source_trace_id`
+
+The `confidence_signal` payload now includes `definition_version` and `source` in addition to `score`, `label`, and `rationale`, so downstream analytics can track score-calibration changes over time.
+
+In addition to span attributes/events, the co-pilot now emits native Langfuse
+scores (via `POST /api/public/scores`) linked to the same trace id:
+
+- `copilot_confidence` (NUMERIC)
+- `copilot_confidence_normalized` (NUMERIC, 0..1)
+- `copilot_verification_status` (CATEGORICAL)
+- `copilot_used_fallback` (BOOLEAN)
+- `copilot_doctor_actionability` (BOOLEAN)
+- `copilot_helpfulness_band` (CATEGORICAL)
+
+The Co-Pilot panel trust rail now surfaces trace metadata directly to clinicians/operators:
+
+- model id
+- input/output/total tokens
+- estimated cost (`cost pending` when pricing is unknown)
+- cache path (`fresh generation` vs `cache hit`)
+- short trace id fragment for quick join with logs/Langfuse
+
 ### Environment Variables
 
 Set these on the `openemr` container:
@@ -48,12 +82,18 @@ Set these on the `openemr` container:
 - `COPILOT_OBSERVABILITY_SERVICE_NAME`
 - `COPILOT_OBSERVABILITY_ENVIRONMENT`
 - `COPILOT_LANGFUSE_TIMEOUT_SECONDS`
+- `LANGFUSE_SCORES_ENDPOINT` (optional; defaults to `LANGFUSE_HOST + /api/public/scores`)
+- `COPILOT_OTEL_BATCH_SCHEDULE_DELAY_MS`
+- `COPILOT_OTEL_BATCH_MAX_QUEUE_SIZE`
+- `COPILOT_OTEL_BATCH_MAX_EXPORT_BATCH_SIZE`
+- `COPILOT_OTEL_BATCH_EXPORT_TIMEOUT_MS`
+- `COPILOT_SESSION_TTL_SECONDS` — Session token lifetime in seconds. Default 900 (15 min), valid range 60–7200. Bumped from 300 in commit `dc0a2ee4a` to support longer in-visit sessions with voice capture.
 
 Behavior notes:
 
-- If `COPILOT_LANGFUSE_ENABLED` is unset, tracing auto-enables when both Langfuse keys are present.
+- Tracing is enabled only when `COPILOT_LANGFUSE_ENABLED=1` (or `true/yes/on`).
 - `LANGFUSE_OTEL_ENDPOINT` wins if set.
-- Otherwise the endpoint is derived as `LANGFUSE_HOST + /api/public/otel`.
+- Otherwise the endpoint is derived as `LANGFUSE_HOST + /api/public/otel/v1/traces`.
 - If `LANGFUSE_HOST` is unset, the default host is `https://cloud.langfuse.com`.
 - When configuration is missing or invalid, the co-pilot falls back to a no-op observability service.
 
@@ -122,3 +162,4 @@ To verify export in Langfuse:
 2. Trigger a session, briefing, or clarify request.
 3. Confirm a trace appears in Langfuse with the root span named `clinical_copilot.briefing` or `clinical_copilot.clarify`.
 4. Confirm the returned `trace_metadata.trace_id` matches the trace ID shown in Langfuse.
+5. Confirm native scores exist for that trace (`copilot_confidence`, `copilot_verification_status`, `copilot_used_fallback`, `copilot_doctor_actionability`).

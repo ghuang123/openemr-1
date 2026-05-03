@@ -16,7 +16,7 @@
 #   MYSQL_USER          — Railway MySQL plugin: ${{MYSQLUSER}}
 #   MYSQL_PASS          — Railway MySQL plugin: ${{MYSQLPASSWORD}}
 #   MYSQL_DATABASE      — Railway MySQL plugin: ${{MYSQLDATABASE}}
-#   OPENROUTER_API_KEY  — Cloud LLM key
+#   ANTHROPIC_API_KEY   — Anthropic API key (https://console.anthropic.com)
 #   COPILOT_SESSION_KEY — Random secret, min 32 chars
 #   OE_USER             — OpenEMR admin username (default: admin)
 #   OE_PASS             — OpenEMR admin password (default: pass)
@@ -99,9 +99,24 @@ RUN chmod +x /copilot-start.sh
 # ensure_synthea_demo_data() in copilot-start.sh on every boot (idempotent).
 COPY docker/synthea-seed.sql /synthea-seed.sql
 
+# ── Copilot DB schema migrations (applied idempotently on every boot) ─────────
+COPY sql/copilot_session.sql \
+     sql/copilot_voice_scribe.sql \
+     sql/copilot_chart_audit.sql \
+     sql/copilot_proposal_review.sql \
+     sql/copilot_doctor_edits.sql \
+     sql/copilot_transcript_quality.sql \
+     /copilot-sql/
+
+# ── Verification script ───────────────────────────────────────────────────────
+# Confirms chart DB writes land in the right tables.
+# Run with: docker compose exec openemr php /var/www/localhost/htdocs/openemr/scripts/verify_chart_writes.php
+#           railway run php /var/www/localhost/htdocs/openemr/scripts/verify_chart_writes.php
+COPY scripts/verify_chart_writes.php /var/www/localhost/htdocs/openemr/scripts/verify_chart_writes.php
+
 # ── Default env (override at runtime via Railway dashboard) ───────────────────
 ENV COPILOT_LLM_BASE_URL="" \
-    COPILOT_MODEL="meta-llama/llama-3.3-8b-instruct:free" \
+    COPILOT_MODEL="claude-sonnet-4-6" \
     COPILOT_LANGFUSE_ENABLED=0 \
     COPILOT_OBSERVABILITY_SERVICE_NAME=openemr-clinical-copilot \
     COPILOT_OBSERVABILITY_ENVIRONMENT=production \

@@ -2,10 +2,14 @@
   Clinical Co-Pilot — patient chart panel.
 
   Variables:
-    pid         int     Patient identifier
-    csrf        string  CSRF token for POST requests
-    ajaxUrl     string  URL to clinical_copilot_ajax.php
-    patientName string  Escaped display name (already text-escaped by PHP)
+    pid                 int     Patient identifier
+    csrf                string  CSRF token for POST requests
+    ajaxUrl             string  URL to clinical_copilot_ajax.php
+    patientName         string  Escaped display name (already text-escaped by PHP)
+    cpEditDeltaEnabled  bool    When true, render per-action Edit/Done/Discard
+                                controls that record edit-deltas via the
+                                record_action_edit AJAX endpoint. Off by
+                                default — see COPILOT_EDIT_DELTA_ENABLED.
 #}
 <style>
 /* ── Co-Pilot Design Tokens ───────────────────────────────────────────── */
@@ -338,6 +342,9 @@
     color: var(--cp-blocked-fg);
     background: var(--cp-blocked-bg);
 }
+/* S18: .cp-fallback-badge styles retained as a legacy hook (the JS still
+ * spawns this element inside clarify entries via _renderClarifyTrust). The
+ * header-rail badge has been removed from markup. */
 .cp-fallback-badge {
     display: inline-flex;
     align-items: center;
@@ -392,6 +399,13 @@
     color: #991b1b;
     background: #fef2f2;
     border-color: #fecaca;
+}
+.cp-trace-meta {
+    margin: 4px 0 0;
+    color: #475569;
+    font-size: 11px;
+    line-height: 1.45;
+    word-break: break-word;
 }
 .cp-followup-presets {
     display: flex;
@@ -555,6 +569,74 @@
 .cp-action-card--clinician .cp-action-list li::before { background: var(--cp-amber); }
 .cp-action-list li.cp-action-item--collapsed { display: none; }
 
+/* ── Urgency tier overrides (color-coded skim cues) ──────────────────── */
+/*
+ * Three tiers map to ClaimFlagKind::tier() in the verifier. Color carries
+ * the primary signal; the icon prefix is required for color-blind
+ * discrimination (≈8% of male users). Left-border accent makes the tier
+ * readable from peripheral vision during a 5-second triage skim.
+ *
+ *   critical (red,   ⚠) — same-day attention required
+ *   urgent   (amber, △) — visit-day attention but not life-threatening
+ *   standard (teal,  ◯) — routine information-gathering gap
+ *
+ * Tiers override the per-card color set above; an item is always classified
+ * by its own urgency, not the card it lives in.
+ */
+.cp-action-list li.cp-tier-critical {
+    border-left: 3px solid var(--cp-rose);
+    background: var(--cp-rose-light);
+    padding-left: 28px;
+}
+.cp-action-list li.cp-tier-critical::before {
+    content: "\26A0"; /* ⚠ warning sign */
+    background: transparent;
+    border-radius: 0;
+    width: auto;
+    height: auto;
+    left: 8px;
+    top: 6px;
+    color: var(--cp-rose);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+}
+.cp-action-list li.cp-tier-urgent {
+    border-left: 3px solid var(--cp-amber);
+    background: var(--cp-amber-light);
+    padding-left: 28px;
+}
+.cp-action-list li.cp-tier-urgent::before {
+    content: "\25B3"; /* △ white up-pointing triangle */
+    background: transparent;
+    border-radius: 0;
+    width: auto;
+    height: auto;
+    left: 8px;
+    top: 5px;
+    color: var(--cp-amber);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+}
+.cp-action-list li.cp-tier-standard {
+    border-left: 3px solid var(--cp-teal);
+    padding-left: 28px;
+}
+.cp-action-list li.cp-tier-standard::before {
+    content: "\25EF"; /* ◯ large circle */
+    background: transparent;
+    border-radius: 0;
+    width: auto;
+    height: auto;
+    left: 8px;
+    top: 4px;
+    color: var(--cp-teal);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+}
+
 .cp-action-show-more {
     display: inline-flex;
     align-items: center;
@@ -581,14 +663,124 @@
 }
 .cp-action-show-more[hidden] { display: none !important; }
 
-/* ── Session Control Bar ──────────────────────────────────────────────── */
-.cp-session-ctrl {
+/* ── Edit-on-accept (closed-loop) controls ─────────────────────────────── */
+/* Only rendered when editDeltaEnabled is true. The textarea is hidden by   */
+/* default; clicking "Edit" reveals it and stretches the row vertically.    */
+.cp-action-controls {
     display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
     align-items: center;
-    gap: 12px;
-    padding: 12px 20px;
-    border-bottom: 1px solid var(--cp-border);
+}
+.cp-action-controls[hidden] { display: none !important; }
+
+.cp-action-btn {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 9px;
+    background: transparent;
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-sm);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--cp-text-secondary);
+    cursor: pointer;
+    transition: background 120ms, border-color 120ms, color 120ms;
+    letter-spacing: .02em;
+}
+.cp-action-btn:hover {
+    background: var(--cp-ground);
+    border-color: #8da3b7;
+    color: var(--cp-text);
+}
+.cp-action-btn:focus-visible {
+    outline: 2px solid var(--cp-navy);
+    outline-offset: 1px;
+}
+.cp-action-btn--done    { color: var(--cp-teal);   border-color: var(--cp-teal); }
+.cp-action-btn--discard { color: var(--cp-rose);   border-color: var(--cp-rose); }
+
+.cp-action-textarea {
+    display: block;
+    width: 100%;
+    margin-top: 6px;
+    padding: 6px 8px;
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-sm);
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--cp-text);
+    resize: vertical;
+    min-height: 48px;
+}
+.cp-action-textarea[hidden] { display: none !important; }
+
+.cp-action-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 50px;
+    background: var(--cp-ground);
+    color: var(--cp-text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .02em;
+}
+.cp-action-chip--saved   { background: rgba(26, 107, 92, 0.10);  color: var(--cp-teal); }
+.cp-action-chip--discarded { background: rgba(196, 76, 90, 0.10); color: var(--cp-rose); }
+.cp-action-chip--error   { background: rgba(196, 76, 90, 0.10); color: var(--cp-rose); }
+
+/* When a row is "saved" we soften it visually so the doctor's eye moves on. */
+.cp-action-list li.cp-action-item--saved .cp-action-text {
+    color: var(--cp-text-secondary);
+    text-decoration: line-through;
+    text-decoration-color: var(--cp-border);
+}
+.cp-action-list li.cp-action-item--discarded .cp-action-text {
+    color: var(--cp-text-secondary);
+    text-decoration: line-through;
+    text-decoration-color: var(--cp-rose);
+    opacity: 0.7;
+}
+/* Question reason tooltip — ⓘ button + inline popover */
+.cp-question-wrap { display: flex; align-items: flex-start; gap: 6px; }
+.cp-question-text { flex: 1; }
+.cp-question-info-btn {
+    flex-shrink: 0;
+    background: none;
+    border: 1px solid var(--cp-border);
+    border-radius: 50%;
+    width: 18px; height: 18px;
+    font-size: 11px; line-height: 1;
+    color: var(--cp-text-secondary);
+    cursor: pointer;
+    padding: 0;
+    margin-top: 2px;
+}
+.cp-question-info-btn:hover, .cp-question-info-btn:focus { color: var(--cp-teal); border-color: var(--cp-teal); outline: none; }
+.cp-question-reason {
+    display: none;
+    margin-top: 4px;
+    padding: 6px 8px;
     background: var(--cp-surface);
+    border-left: 3px solid var(--cp-teal);
+    border-radius: 4px;
+    font-size: 11px;
+    color: var(--cp-text-secondary);
+    line-height: 1.4;
+}
+.cp-question-reason.cp-question-reason--visible { display: block; }
+
+/* ── Session Control Bar ──────────────────────────────────────────────── */
+/* S18 (UI cleanup): the standalone .cp-session-ctrl gray bar was removed
+ * — Start Session now lives in the blue panel header. The selector is
+ * retained so any legacy JS that toggles `.cp-session-ctrl` (none today)
+ * continues to no-op cleanly. */
+.cp-session-ctrl {
+    display: none;
 }
 .cp-session-rec-btn {
     display: inline-flex;
@@ -613,6 +805,36 @@
     background: #fee2e2;
     border-color: #f87171;
     color: #b91c1c;
+}
+/* Header-bar variant: the Start Session button sits inside the blue
+ * panel header (.cp-panel-header). Use a translucent white border + label
+ * over navy so the affordance reads as a header control. */
+.cp-session-rec-btn--header {
+    padding: 5px 12px;
+    font-size: 12px;
+    border-color: rgba(255, 255, 255, 0.45);
+    background: rgba(255, 255, 255, 0.08);
+    color: #fff;
+}
+.cp-session-rec-btn--header:hover {
+    border-color: rgba(255, 255, 255, 0.85);
+    background: rgba(255, 255, 255, 0.18);
+    color: #fff;
+}
+.cp-session-rec-btn--header .cp-rec-dot {
+    background: rgba(255, 255, 255, 0.6);
+}
+.cp-session-rec-btn--header.cp-rec-active {
+    background: #fee2e2;
+    border-color: #fca5a5;
+    color: #7f1d1d;
+}
+.cp-session-rec-btn--header.cp-rec-active .cp-rec-dot {
+    background: #ef4444;
+}
+.cp-session-timer--header {
+    color: #fff;
+    opacity: 0.9;
 }
 .cp-rec-dot {
     width: 8px;
@@ -660,6 +882,209 @@
 .cp-transcript-interim {
     color: var(--cp-muted);
     font-style: italic;
+}
+.cp-transcript-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+}
+.cp-transcript-header .cp-section-eyebrow {
+    margin-bottom: 0;
+}
+.cp-transcript-edit-btn,
+.cp-transcript-save-btn,
+.cp-transcript-cancel-btn {
+    padding: 2px 8px;
+    border-radius: 3px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid var(--cp-border);
+    background: var(--cp-surface);
+    color: var(--cp-text-secondary);
+    line-height: 1.6;
+}
+.cp-transcript-edit-btn:hover {
+    border-color: var(--cp-navy);
+    color: var(--cp-navy);
+}
+.cp-transcript-save-btn {
+    border-color: var(--cp-teal);
+    background: var(--cp-teal);
+    color: #fff;
+    margin-right: 4px;
+}
+.cp-transcript-save-btn:hover {
+    opacity: .88;
+}
+.cp-transcript-cancel-btn:hover {
+    border-color: var(--cp-muted);
+    color: var(--cp-muted);
+}
+.cp-transcript-edit-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.cp-transcript-edit-status {
+    font-size: 11px;
+    color: var(--cp-muted);
+    margin-left: 4px;
+}
+.cp-transcript-edit-status--ok  { color: var(--cp-teal); }
+.cp-transcript-edit-status--err { color: #dc2626; }
+#cp-transcript-edit {
+    width: 100%;
+    min-height: 150px;
+    padding: 10px 12px;
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-sm);
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.65;
+    color: var(--cp-text);
+    background: var(--cp-ground);
+    resize: vertical;
+    margin-bottom: 6px;
+    box-sizing: border-box;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+#cp-transcript-edit:focus {
+    border-color: #aac0e4;
+    outline: none;
+    background: #eaf2ff;
+}
+
+/* ── Voice-Scribe Insight Rail ────────────────────────────────────────── */
+.cp-insight-rail {
+    margin-top: 8px;
+    padding: 10px 12px;
+    background: var(--cp-ground);
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-sm);
+}
+.cp-insight-rail-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+}
+.cp-insight-rail-title {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: var(--cp-text-secondary);
+}
+.cp-insight-rail-poll {
+    font-size: 11px;
+    color: var(--cp-muted);
+}
+.cp-insight-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.cp-insight-item {
+    padding: 8px 10px;
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-sm);
+    background: var(--cp-surface);
+    transition: opacity 200ms, border-color 200ms;
+}
+.cp-insight-item--accepted { border-color: var(--cp-teal); background: rgba(26, 107, 92, 0.04); }
+.cp-insight-item--edited   { border-color: #b58900; background: rgba(181, 137, 0, 0.06); }
+.cp-insight-item--dismissed { opacity: 0.55; }
+.cp-insight-kind {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: var(--cp-ground);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: var(--cp-text-secondary);
+    margin-bottom: 4px;
+}
+.cp-insight-kind--red_flag { background: #fee2e2; color: #b91c1c; }
+.cp-insight-text {
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--cp-text);
+    margin: 4px 0 4px;
+}
+.cp-insight-quote {
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--cp-muted);
+    font-style: italic;
+    border-left: 2px solid var(--cp-border);
+    padding-left: 6px;
+    margin: 0;
+}
+.cp-insight-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+}
+.cp-insight-actions button {
+    flex: 1;
+    padding: 4px 8px;
+    border-radius: 3px;
+    border: 1px solid var(--cp-border);
+    background: var(--cp-surface);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--cp-text);
+    cursor: pointer;
+    transition: background 150ms, border-color 150ms;
+}
+.cp-insight-actions button:hover { border-color: var(--cp-teal); color: var(--cp-teal); }
+.cp-insight-edit-area {
+    display: none;
+    margin-top: 6px;
+}
+.cp-insight-edit-area.cp-insight-edit-area--open { display: block; }
+.cp-insight-edit-area textarea {
+    width: 100%;
+    min-height: 56px;
+    padding: 6px 8px;
+    border: 1px solid var(--cp-border);
+    border-radius: 3px;
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 1.4;
+    resize: vertical;
+}
+.cp-insight-edit-area .cp-insight-save-btn {
+    margin-top: 4px;
+    padding: 4px 12px;
+    border-radius: 3px;
+    border: 1px solid var(--cp-teal);
+    background: var(--cp-teal);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.cp-insight-empty {
+    font-size: 12px;
+    color: var(--cp-muted);
+    font-style: italic;
+}
+.cp-insight-dest {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: var(--cp-teal);
+    margin-left: auto;
 }
 
 /* ── Clarify Section ──────────────────────────────────────────────────── */
@@ -776,6 +1201,174 @@
     font-size: 11px;
     color: var(--cp-muted);
     text-align: right;
+}
+
+/* ── Post-Visit Review ─────────────────────────────────────────────────── */
+.cp-review-section {
+    margin: 10px 0 18px;
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-md);
+    background: #fff;
+    box-shadow: var(--cp-shadow-soft);
+    overflow: hidden;
+}
+.cp-review-header {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--cp-border);
+    background: #f7f9fc;
+}
+.cp-review-title {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .04em;
+    color: var(--cp-text);
+    text-transform: uppercase;
+}
+.cp-review-subtext {
+    margin: 5px 0 0;
+    font-size: 12px;
+    color: var(--cp-text-secondary);
+}
+.cp-review-body {
+    padding: 12px 14px 14px;
+}
+.cp-review-progress {
+    margin: 0 0 10px;
+    font-size: 12px;
+    color: var(--cp-muted);
+}
+.cp-review-loading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--cp-muted);
+}
+.cp-review-loading .cp-spinner {
+    width: 16px;
+    height: 16px;
+    border-width: 2px;
+}
+.cp-review-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.cp-review-card {
+    border: 1px solid var(--cp-border);
+    border-left: 4px solid #94a3b8;
+    border-radius: var(--cp-radius-sm);
+    background: var(--cp-surface);
+    padding: 10px;
+}
+.cp-review-card--medication { border-left-color: var(--cp-teal); }
+.cp-review-card--problem { border-left-color: var(--cp-navy); }
+.cp-review-card--allergy { border-left-color: var(--cp-rose); }
+.cp-review-card--vital { border-left-color: var(--cp-amber); }
+.cp-review-card--accepted { background: #eefaf6; }
+.cp-review-card--edited { background: #f4f7ff; }
+.cp-review-card--rejected { background: #fdf2f2; }
+.cp-review-meta {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+}
+.cp-review-badge {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    border: 1px solid rgba(15, 23, 42, .12);
+}
+.cp-review-badge--medication { background: var(--cp-teal-light); color: var(--cp-teal); }
+.cp-review-badge--problem { background: #e8eef9; color: var(--cp-navy); }
+.cp-review-badge--allergy { background: var(--cp-rose-light); color: var(--cp-rose); }
+.cp-review-badge--vital { background: var(--cp-amber-light); color: var(--cp-amber); }
+.cp-review-badge--op { background: #f1f5f9; color: #334155; }
+.cp-review-title-text {
+    margin: 0 0 6px;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--cp-text);
+}
+.cp-review-copy {
+    margin: 0 0 6px;
+    font-size: 12px;
+    color: var(--cp-text-secondary);
+    line-height: 1.5;
+}
+.cp-review-quote {
+    margin: 0 0 8px;
+    padding: 8px 9px;
+    border-left: 3px solid #cbd5e1;
+    background: #f8fafc;
+    border-radius: 4px;
+    font-size: 12px;
+    color: #334155;
+}
+.cp-review-actions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+}
+.cp-review-btn {
+    font-size: 12px;
+    padding: 5px 9px;
+}
+.cp-review-btn--accept { color: #166534; border-color: #86efac; background: #f0fdf4; }
+.cp-review-btn--edit { color: #1e3a8a; border-color: #bfdbfe; background: #eff6ff; }
+.cp-review-btn--reject { color: #991b1b; border-color: #fecaca; background: #fef2f2; }
+.cp-review-edit-form {
+    margin-top: 8px;
+    padding: 8px;
+    border: 1px dashed var(--cp-border);
+    border-radius: 6px;
+    background: #fafcff;
+}
+.cp-review-edit-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 7px;
+}
+.cp-review-edit-row label {
+    font-size: 11px;
+    color: var(--cp-muted);
+    font-weight: 600;
+}
+.cp-review-input {
+    width: 100%;
+    border: 1px solid var(--cp-border);
+    border-radius: 4px;
+    font-size: 12px;
+    padding: 6px 7px;
+    color: var(--cp-text);
+}
+.cp-review-inline-status {
+    margin-top: 7px;
+    font-size: 12px;
+    color: var(--cp-muted);
+}
+.cp-review-inline-status--ok { color: #166534; }
+.cp-review-inline-status--warn { color: #92400e; }
+.cp-review-inline-status--err { color: #991b1b; }
+.cp-review-commit-wrap {
+    margin-top: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.cp-review-empty {
+    margin: 0;
+    font-size: 12px;
+    color: var(--cp-muted);
 }
 
 
@@ -903,6 +1496,20 @@
             <span class="cp-header-patient" id="cp-patient-name">{{ patientName }}</span>
         </div>
         <div class="cp-header-right">
+            {# S18 (UI cleanup): Start Session button moved into the blue
+             # header bar (was previously a standalone gray bar below the
+             # trust rail). Hidden until the briefing renders — same gate
+             # as before, just a new home.
+             #}
+            <button type="button"
+                    id="cp-session-btn"
+                    class="cp-session-rec-btn cp-session-rec-btn--header"
+                    aria-label="Start session recording"
+                    hidden>
+                <span class="cp-rec-dot" aria-hidden="true"></span>
+                <span id="cp-session-btn-label">Start Session</span>
+            </button>
+            <span id="cp-session-timer" class="cp-session-timer cp-session-timer--header" hidden aria-live="polite"></span>
             <span id="cp-session-badge"
                   class="cp-session-badge cp-session-badge--loading"
                   aria-live="polite"
@@ -976,33 +1583,23 @@
         {# State: briefed — only visible when a briefing has been generated #}
         <div id="cp-state-briefed" hidden>
 
-            {# Trust rail #}
+            {# Trust rail —
+             # S18 (UI cleanup): "Deterministic fallback" + "Supported with
+             # uncertainty" badges removed from the doctor-facing rail. They
+             # remain available to ops via Langfuse trace metadata
+             # (verification_status, used_fallback). The rail now shows just
+             # the freshness + confidence signal. The status badge node stays
+             # in the DOM (hidden) so backend/JS hooks that toggle it don't
+             # need to be ripped out.
+             #}
             <div class="cp-trust-rail">
                 <div class="cp-trust-row">
-                    <span id="cp-status-badge" class="cp-status-badge" aria-label="Verification status"></span>
-                    <span id="cp-fallback-badge" class="cp-fallback-badge" hidden aria-label="Fallback indicator">
-                        <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                            <path d="M6 2v5M6 9v1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-                        </svg>
-                        Deterministic fallback
-                    </span>
+                    <span id="cp-status-badge" class="cp-status-badge" aria-label="Verification status" hidden></span>
                     <span id="cp-freshness-badge" class="cp-freshness-badge" hidden aria-label="Briefing freshness"></span>
                     <span id="cp-confidence-badge" class="cp-confidence-badge" hidden aria-label="Confidence signal"></span>
                 </div>
                 <p id="cp-confidence-rationale" class="cp-trust-rationale" hidden></p>
-            </div>
-
-            {# Session control bar — Start/Stop recording #}
-            <div class="cp-session-ctrl" id="cp-session-ctrl">
-                <button type="button"
-                        id="cp-session-btn"
-                        class="cp-session-rec-btn"
-                        aria-label="Start session recording"
-                        hidden>
-                    <span class="cp-rec-dot" aria-hidden="true"></span>
-                    <span id="cp-session-btn-label">Start Session</span>
-                </button>
-                <span id="cp-session-timer" class="cp-session-timer" hidden aria-live="polite"></span>
+                <p id="cp-trace-meta" class="cp-trace-meta" hidden></p>
             </div>
 
             {# Briefing body #}
@@ -1058,50 +1655,87 @@
 
                 <hr class="cp-divider">
 
-                {# Clarify section #}
-                <div class="cp-clarify-section" style="padding-left:0;padding-right:0;">
-                    <p class="cp-section-eyebrow">Ask a Follow-Up</p>
-                    <div class="cp-followup-presets" id="cp-followup-presets">
-                        <button type="button" class="cp-followup-chip" data-q="What medications are they currently taking and how adherent are they?">Meds + adherence</button>
-                        <button type="button" class="cp-followup-chip" data-q="What is the most important unresolved risk before today&#39;s visit?">Top unresolved risk</button>
-                        <button type="button" class="cp-followup-chip" data-q="Which reminders are due now and what should I prioritize first?">Prioritize reminders</button>
-                    </div>
-                    <div id="cp-clarify-log"
-                         class="cp-clarify-log"
-                         aria-live="polite"
-                         aria-atomic="false"></div>
-                    <div id="cp-clarify-loading-row"
-                         class="cp-clarify-loading"
-                         hidden
-                         aria-live="polite">
-                        <div class="cp-spinner" role="status" aria-label="Loading"></div>
-                        Looking up chart&#8230;
-                    </div>
-                    <form id="cp-clarify-form" class="cp-clarify-form" novalidate>
-                        <div class="cp-input-wrap">
-                            <textarea id="cp-clarify-input"
-                                      class="cp-textarea"
-                                      placeholder="Ask a chart-grounded question&#8230;"
-                                      rows="2"
-                                      maxlength="500"
-                                      aria-label="Clinical follow-up question"></textarea>
-                            <button type="submit"
-                                    id="cp-clarify-submit"
-                                    class="cp-btn-submit">Ask</button>
-                        </div>
-                        <div class="cp-char-hint" id="cp-char-hint" aria-live="polite" aria-atomic="true"></div>
-                    </form>
-                </div>
+                {# S18 (UI cleanup): "Ask a Follow-Up" affordance removed
+                 # from the panel. The clarify backend + endpoint remain
+                 # intact; only the UI input + preset chips + log are gone.
+                 # Re-add by restoring the cp-clarify-section markup if a
+                 # future iteration wants the chat affordance back.
+                 #}
 
                 {# Live transcript area — shown when session recording is active or has content #}
                 <div id="cp-transcript-section" class="cp-transcript-section" hidden>
                     <hr class="cp-divider">
-                    <p class="cp-section-eyebrow">Session Transcript</p>
+                    <div class="cp-transcript-header">
+                        <p class="cp-section-eyebrow">Session Transcript</p>
+                        <div id="cp-transcript-header-actions">
+                            {# Edit button — shown when not in edit mode #}
+                            <button type="button"
+                                    id="cp-transcript-edit-btn"
+                                    class="cp-transcript-edit-btn"
+                                    aria-label="Edit transcript"
+                                    title="Edit transcript to correct transcription errors">
+                                ✎ Edit
+                            </button>
+                            {# Save/Cancel buttons — shown when in edit mode #}
+                            <span id="cp-transcript-edit-actions" class="cp-transcript-edit-actions" hidden>
+                                <button type="button"
+                                        id="cp-transcript-save-btn"
+                                        class="cp-transcript-save-btn"
+                                        aria-label="Save transcript edits">Save</button>
+                                <button type="button"
+                                        id="cp-transcript-cancel-btn"
+                                        class="cp-transcript-cancel-btn"
+                                        aria-label="Cancel transcript editing">Cancel</button>
+                                <span id="cp-transcript-edit-status" class="cp-transcript-edit-status" aria-live="polite"></span>
+                            </span>
+                        </div>
+                    </div>
                     <div id="cp-transcript"
                          class="cp-transcript"
                          aria-live="polite"
                          aria-atomic="false"></div>
+                    {# Editable textarea — shown only when in transcript edit mode #}
+                    <textarea id="cp-transcript-edit"
+                              aria-label="Edit session transcript"
+                              hidden></textarea>
+
+                    {# Voice-scribe insight rail — populated by /session_record_generate_insights polling. #}
+                    <div id="cp-insight-rail" class="cp-insight-rail" hidden aria-live="polite">
+                        <div class="cp-insight-rail-header">
+                            <span class="cp-insight-rail-title">In-Visit Insights</span>
+                            <span id="cp-insight-rail-poll" class="cp-insight-rail-poll" aria-live="polite"></span>
+                        </div>
+                        <ul id="cp-insight-list" class="cp-insight-list"></ul>
+                        <p id="cp-insight-empty" class="cp-insight-empty" hidden>
+                            Chart session updates will surface here as conversation unfolds.
+                        </p>
+                    </div>
                 </div>
+
+                {# Post-visit review section — hidden until summarize_visit returns; always below transcript #}
+                <section id="cp-postvisit-review-section" class="cp-review-section" hidden>
+                    <div class="cp-review-header">
+                        <p class="cp-review-title">Post-Visit Review</p>
+                        <p id="cp-review-subtext" class="cp-review-subtext">
+                            Review each proposal before committing any chart updates.
+                        </p>
+                    </div>
+                    <div class="cp-review-body">
+                        <p id="cp-review-progress" class="cp-review-progress"></p>
+                        <div id="cp-review-loading" class="cp-review-loading" hidden>
+                            <div class="cp-spinner" role="status" aria-label="Loading"></div>
+                            Generating review proposals...
+                        </div>
+                        <div id="cp-review-list" class="cp-review-list"></div>
+                        <p id="cp-review-empty" class="cp-review-empty" hidden></p>
+                        <div class="cp-review-commit-wrap">
+                            <button type="button" id="cp-review-commit-btn" class="cp-btn-primary" disabled>
+                                Commit Accepted Updates
+                            </button>
+                            <span id="cp-review-commit-status" class="cp-review-inline-status" aria-live="polite"></span>
+                        </div>
+                    </div>
+                </section>
             </div>
         </div>{# /cp-state-briefed #}
 
@@ -1118,18 +1752,28 @@
         pid:     {{ pid|json_encode|raw }},
         csrf:    {{ csrf|json_encode|raw }},
         ajaxUrl: {{ ajaxUrl|json_encode|raw }},
+        editDeltaEnabled: {{ (cpEditDeltaEnabled ?? false)|json_encode|raw }},
 
         /* runtime state */
         phase:      'idle',   /* idle|session-loading|ready|briefing-loading|briefed|clarifying|expired|error */
         token:      null,
+        _heartbeatIntervalHandle: null,
         expiresAt:  null,
         errorMsg:   null,
         retryPhase: 'session-loading',
         autoGeneratePending: false,
         briefingData: null,
         clarifications: [],
+        proposalSet: null,
+        proposalReviewState: {},
+        _activeRecordingSessionId: null,
+        _sessionFinalEventCount: 0,
+        _summarizingVisit: false,
+        _commitInFlight: false,
+        _reviewCommitted: false,
         _prevFocus: null,
         _expireTimer: null,
+        _briefingAbortCtrl: null,
 
         /* ── DOM refs ──────────────────────────────────────────────────── */
         $overlay:         null,
@@ -1152,6 +1796,7 @@
         $freshnessBadge:  null,
         $confidenceBadge: null,
         $confidenceRationale: null,
+        $traceMeta: null,
         $briefingText:      null,
         $clarifyLog:        null,
         $clarifyLoadRow:    null,
@@ -1165,7 +1810,40 @@
         $sessionTimer:      null,
         $transcriptSection: null,
         $transcript:        null,
+        $insightRail:       null,
+        $insightList:       null,
+        $insightEmpty:      null,
+        $insightRailPoll:   null,
+
+        /* Transcript inline-edit state */
+        _transcriptEditMode:    false,
+        _lastClosedSessionId:   null,
+        $transcriptEditBtn:     null,
+        $transcriptEditActions: null,
+        $transcriptSaveBtn:     null,
+        $transcriptCancelBtn:   null,
+        $transcriptEditStatus:  null,
+        $transcriptEditArea:    null,
+
+        /* Voice-scribe runtime state — populated only when COPILOT_VOICE_SCRIBE_ENABLED=1 */
+        _voiceScribeEnabled:    false,
+        _voiceMediaRecorder:    null,
+        _voiceMediaStream:      null,
+        _voiceAudioChunkSeq:    0,
+        _voiceInsightTimer:     null,
+        _voiceInsightPollTimer: null,
+        _voiceSessionMaxTimer:  null,
+        _voiceInsightInFlight:  false,
+        _voiceRenderedInsightIds: {},
         $followupPresets:   null,
+        $postVisitReviewSection: null,
+        $reviewSubtext:     null,
+        $reviewProgress:    null,
+        $reviewLoading:     null,
+        $reviewList:        null,
+        $reviewEmpty:       null,
+        $reviewCommitBtn:   null,
+        $reviewCommitStatus: null,
 
         /* Action cards — patient questions (verifier) and clinician actions (validator) */
         $patientQuestionsCard: null,
@@ -1198,6 +1876,7 @@
         CP.$freshnessBadge = $('#cp-freshness-badge');
         CP.$confidenceBadge = $('#cp-confidence-badge');
         CP.$confidenceRationale = $('#cp-confidence-rationale');
+        CP.$traceMeta = $('#cp-trace-meta');
         CP.$briefingText      = $('#cp-briefing-text');
         CP.$clarifyLog        = $('#cp-clarify-log');
         CP.$clarifyLoadRow    = $('#cp-clarify-loading-row');
@@ -1209,9 +1888,27 @@
         CP.$sessionBtn        = $('#cp-session-btn');
         CP.$sessionBtnLabel   = $('#cp-session-btn-label');
         CP.$sessionTimer      = $('#cp-session-timer');
-        CP.$transcriptSection = $('#cp-transcript-section');
-        CP.$transcript        = $('#cp-transcript');
+        CP.$transcriptSection   = $('#cp-transcript-section');
+        CP.$transcript          = $('#cp-transcript');
+        CP.$transcriptEditBtn    = $('#cp-transcript-edit-btn');
+        CP.$transcriptEditActions = $('#cp-transcript-edit-actions');
+        CP.$transcriptSaveBtn    = $('#cp-transcript-save-btn');
+        CP.$transcriptCancelBtn  = $('#cp-transcript-cancel-btn');
+        CP.$transcriptEditStatus = $('#cp-transcript-edit-status');
+        CP.$transcriptEditArea   = $('#cp-transcript-edit');
+        CP.$insightRail         = $('#cp-insight-rail');
+        CP.$insightList       = $('#cp-insight-list');
+        CP.$insightEmpty      = $('#cp-insight-empty');
+        CP.$insightRailPoll   = $('#cp-insight-rail-poll');
         CP.$followupPresets   = $('#cp-followup-presets');
+        CP.$postVisitReviewSection = $('#cp-postvisit-review-section');
+        CP.$reviewSubtext     = $('#cp-review-subtext');
+        CP.$reviewProgress    = $('#cp-review-progress');
+        CP.$reviewLoading     = $('#cp-review-loading');
+        CP.$reviewList        = $('#cp-review-list');
+        CP.$reviewEmpty       = $('#cp-review-empty');
+        CP.$reviewCommitBtn   = $('#cp-review-commit-btn');
+        CP.$reviewCommitStatus = $('#cp-review-commit-status');
 
         CP.$patientQuestionsCard = $('#cp-patient-questions-card');
         CP.$patientQuestionsList = $('#cp-patient-questions-list');
@@ -1277,6 +1974,28 @@
             }
             CP.$clarifyInput.val(q).trigger('input').focus();
         });
+        CP.$reviewList.on('click', '.cp-review-accept', function () {
+            CP._reviewProposalAction($(this).closest('.cp-review-card').attr('data-proposal-id'), 'accepted');
+        });
+        CP.$reviewList.on('click', '.cp-review-reject', function () {
+            CP._reviewProposalAction($(this).closest('.cp-review-card').attr('data-proposal-id'), 'rejected');
+        });
+        CP.$reviewList.on('click', '.cp-review-edit-toggle', function () {
+            var $card = $(this).closest('.cp-review-card');
+            $card.find('.cp-review-edit-form').prop('hidden', false);
+            $card.find('.cp-review-inline-status').text('Edit fields, then save edit.').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
+        });
+        CP.$reviewList.on('click', '.cp-review-edit-cancel', function () {
+            var $card = $(this).closest('.cp-review-card');
+            $card.find('.cp-review-edit-form').prop('hidden', true);
+            $card.find('.cp-review-inline-status').text('');
+        });
+        CP.$reviewList.on('click', '.cp-review-edit-save', function () {
+            CP._submitEditedProposal($(this).closest('.cp-review-card'));
+        });
+        CP.$reviewCommitBtn.on('click', function () {
+            CP._commitReviewedProposals();
+        });
 
         /* Action cards — progressive disclosure toggles */
         CP.$patientQuestionsMore.on('click', function () {
@@ -1284,6 +2003,45 @@
         });
         CP.$clinicianActionsMore.on('click', function () {
             CP._toggleActionList('clinician');
+        });
+
+        /* Edit-on-accept handlers (gated by editDeltaEnabled at render time). */
+        /* Delegated off the clinician-actions list so dynamically rendered    */
+        /* <li> rows pick up the binding without a per-render rebind.          */
+        CP.$clinicianActionsList.on('click', '.cp-action-btn--edit', function () {
+            var $item = $(this).closest('li');
+            var $textarea = $item.find('.cp-action-textarea');
+            $textarea.prop('hidden', !$textarea.prop('hidden'));
+            if (!$textarea.prop('hidden')) {
+                $textarea.trigger('focus');
+            }
+        });
+        CP.$clinicianActionsList.on('click', '.cp-action-btn--done', function () {
+            var $item = $(this).closest('li');
+            var $textarea = $item.find('.cp-action-textarea');
+            var aiDraft = $item.attr('data-ai-draft') || '';
+            var doctorFinal = String($textarea.val() || '');
+            var outcome = (doctorFinal !== aiDraft) ? 'accepted_edited' : 'accepted_unedited';
+            CP._postActionEdit($item, outcome, doctorFinal);
+        });
+        CP.$clinicianActionsList.on('click', '.cp-action-btn--discard', function () {
+            var $item = $(this).closest('li');
+            CP._postActionEdit($item, 'discarded', null);
+        });
+
+        /* Transcript inline edit — open edit mode */
+        CP.$transcriptEditBtn.on('click', function () {
+            CP._openTranscriptEdit();
+        });
+
+        /* Transcript inline edit — save edits */
+        CP.$transcriptSaveBtn.on('click', function () {
+            CP._saveTranscriptEdit();
+        });
+
+        /* Transcript inline edit — cancel without saving */
+        CP.$transcriptCancelBtn.on('click', function () {
+            CP._cancelTranscriptEdit();
         });
 
         /* Focus trap */
@@ -1318,18 +2076,39 @@
         if (!SpeechRecognition) { return; }
 
         CP._recognition = new SpeechRecognition();
-        CP._recognition.continuous      = true;
-        CP._recognition.interimResults  = true;
-        CP._recognition.lang            = 'en-US';
-        CP._sessionActive               = false;
-        CP._sessionText                 = '';
-        CP._sessionTimerHandle          = null;
-        CP._sessionSecs                 = 0;
+        CP._recognition.continuous         = true;
+        CP._recognition.interimResults     = true;
+        CP._recognition.lang               = 'en-US';
+        CP._sessionActive                  = false;
+        CP._sessionText                    = '';
+        CP._sessionTimerHandle             = null;
+        CP._sessionSecs                    = 0;
+        CP._activeRecordingSessionId       = null;
+        CP._chunkSeq                       = 0;
+        CP._sessionFinalEventCount      = 0;
 
         CP._recognition.onresult = function (event) {
             for (var i = event.resultIndex; i < event.results.length; i++) {
                 if (event.results[i].isFinal) {
-                    CP._sessionText += event.results[i][0].transcript + ' ';
+                    var finalText = event.results[i][0].transcript;
+                    CP._sessionText += finalText + ' ';
+                    CP._sessionFinalEventCount++;
+                    /* Persist final chunk — only when a recording session is active */
+                    if (CP._activeRecordingSessionId) {
+                        var seq = CP._chunkSeq++;
+                        $.post(CP.ajaxUrl, {
+                            csrf_token_form:  CP.csrf,
+                            action:           'session_record_event',
+                            pid:              CP.pid,
+                            session_id:       CP._activeRecordingSessionId,
+                            event_type:       'final',
+                            content:          finalText,
+                            source_timestamp: new Date().toISOString(),
+                            chunk_seq:        seq
+                        }).fail(function () {
+                            console.warn('[copilot] session_record_event failed for chunk ' + seq);
+                        });
+                    }
                 }
             }
             /* Render confirmed text; latest interim chunk in muted style */
@@ -1379,9 +2158,22 @@
     CP._sessionStart = function () {
         if (!CP._recognition) { return; }
         if (!CP._confirmRecordingConsent()) { return; }
-        CP._sessionActive  = true;
-        CP._sessionText    = '';
-        CP._sessionSecs    = 0;
+        CP._sessionActive            = true;
+        CP._sessionText              = '';
+        CP._sessionSecs              = 0;
+        CP._sessionFinalEventCount   = 0;
+        CP._activeRecordingSessionId = null;
+        CP._lastClosedSessionId      = null;
+        CP._chunkSeq                 = 0;
+        /* Exit any open transcript edit mode from a previous session */
+        if (CP._transcriptEditMode) { CP._exitTranscriptEditMode(); }
+        CP.proposalSet = null;
+        CP.proposalReviewState = {};
+        CP._reviewCommitted = false;
+        CP.$postVisitReviewSection.prop('hidden', true);
+        CP.$reviewCommitStatus.text('');
+        CP.$reviewList.empty();
+        CP.$reviewEmpty.prop('hidden', true);
 
         CP.$transcriptSection.prop('hidden', false);
         CP.$transcript.empty();
@@ -1396,20 +2188,437 @@
             CP.$sessionTimer.text(m + ':' + (s < 10 ? '0' : '') + s);
         }, 1000);
 
+        /* Persist session start — fire-and-forget; failure is silent */
+        var workflowSessionId = (CP.briefingData &&
+            CP.briefingData.trace_metadata &&
+            CP.briefingData.trace_metadata.copilot_workflow_session_id) || '';
+        $.post(CP.ajaxUrl, {
+            csrf_token_form:     CP.csrf,
+            action:              'session_record_start',
+            pid:                 CP.pid,
+            workflow_session_id: workflowSessionId,
+            mode:                'persisted'
+        }).done(function (data) {
+            if (data && data.ok && data.session_id) {
+                CP._activeRecordingSessionId = data.session_id;
+                CP._voiceScribeEnabled = !!data.voice_scribe_enabled;
+                if (CP._voiceScribeEnabled) {
+                    CP._voiceScribeStart(data.session_id);
+                }
+            }
+        }).fail(function () {
+            /* silent — recording UX must not be disrupted */
+            console.warn('[copilot] session_record_start failed; transcript will not be persisted');
+        });
+
         try { CP._recognition.start(); } catch (e) {}
     };
 
     CP._sessionStop = function () {
+        var capturedSessionId = CP._activeRecordingSessionId;
+        var capturedEventCount = CP._sessionFinalEventCount;
         CP._sessionActive = false;
         if (CP._recognition) { try { CP._recognition.stop(); } catch (e) {} }
         if (CP._sessionTimerHandle) {
             clearInterval(CP._sessionTimerHandle);
             CP._sessionTimerHandle = null;
         }
+        /* Voice-scribe teardown — runs only when the flag was on. Idempotent. */
+        CP._voiceScribeStop();
         CP.$sessionBtn.removeClass('cp-rec-active').attr('aria-label', 'Start session recording');
         CP.$sessionBtnLabel.text('Start Session');
         CP.$sessionTimer.prop('hidden', true);
         if (!CP._sessionText.trim()) { CP.$transcriptSection.prop('hidden', true); }
+        /* Persist session close — fire-and-forget; failure is silent */
+        if (CP._activeRecordingSessionId) {
+            var closingId = CP._activeRecordingSessionId;
+            CP._lastClosedSessionId = closingId;  /* retained for post-session transcript corrections */
+            CP._activeRecordingSessionId = null;
+            $.post(CP.ajaxUrl, {
+                csrf_token_form: CP.csrf,
+                action:          'session_record_close',
+                pid:             CP.pid,
+                session_id:      closingId,
+                status:          'completed'
+            }).fail(function () {
+                console.warn('[copilot] session_record_close failed for session ' + closingId);
+            });
+        }
+        CP._summarizeVisitAfterStop(capturedSessionId, capturedEventCount);
+    };
+
+    /* ── Voice-Scribe (MediaRecorder + cloud STT + insight rail) ────────── */
+    /* Runs in parallel with the existing Web Speech API path when           */
+    /* COPILOT_VOICE_SCRIBE_ENABLED=1. The Web Speech path keeps the live    */
+    /* interim transcript in the panel; the MediaRecorder path uploads      */
+    /* 5-second audio chunks to Whisper for higher-fidelity persistence.    */
+    /* Audio bytes are sent once and never retained client-side beyond the  */
+    /* current chunk's blob lifetime.                                       */
+    CP._VOICE_CHUNK_MS         = 5000;       /* MediaRecorder timeslice (ms) */
+    CP._VOICE_INSIGHT_EVERY_MS = 60000;      /* generate insights every 60s  */
+    CP._VOICE_POLL_LOAD_MS     = 5000;       /* refresh insights every 5s    */
+    CP._VOICE_MAX_SESSION_MS   = 30 * 60000; /* 30-minute session cap         */
+
+    CP._buildWhisperVocab = function () {
+        var kc = (CP.briefingData && CP.briefingData.structured && CP.briefingData.structured.key_context) || {};
+        var parts = [];
+        var meds = Array.isArray(kc.active_meds) ? kc.active_meds : [];
+        var probs = Array.isArray(kc.active_problems) ? kc.active_problems : [];
+        var allergies = Array.isArray(kc.allergies) ? kc.allergies : [];
+        if (meds.length)      { parts.push('Medications: ' + meds.join(', ') + '.'); }
+        if (probs.length)     { parts.push('Problems: ' + probs.join(', ') + '.'); }
+        if (allergies.length) { parts.push('Allergies: ' + allergies.map(function(a){ return a.name || a; }).join(', ') + '.'); }
+        return parts.join(' ');
+    };
+
+    CP._voiceScribeStart = function (sessionId) {
+        if (!CP._voiceScribeEnabled || !sessionId) { return; }
+        if (typeof window.MediaRecorder === 'undefined') {
+            console.warn('[copilot voice-scribe] MediaRecorder unavailable in this browser');
+            return;
+        }
+        if (CP._voiceMediaRecorder) { return; } /* already running */
+
+        CP._voiceAudioChunkSeq = 0;
+        CP._voiceRenderedInsightIds = {};
+        CP._whisperVocabPrompt = CP._buildWhisperVocab(); /* built once; resent with every chunk */
+        CP._whisperLastChunkText = '';                    /* rolling tail for context continuity */
+        CP.$insightRail.prop('hidden', false);
+        CP.$insightList.empty();
+        CP.$insightEmpty.prop('hidden', false);
+        CP.$insightRailPoll.text('listening…');
+
+        navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+            CP._voiceMediaStream = stream;
+            var mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+            var chosenMime = '';
+            for (var i = 0; i < mimeCandidates.length; i++) {
+                if (window.MediaRecorder.isTypeSupported && window.MediaRecorder.isTypeSupported(mimeCandidates[i])) {
+                    chosenMime = mimeCandidates[i];
+                    break;
+                }
+            }
+            try {
+                CP._voiceMediaRecorder = chosenMime
+                    ? new window.MediaRecorder(stream, { mimeType: chosenMime })
+                    : new window.MediaRecorder(stream);
+            } catch (err) {
+                console.warn('[copilot voice-scribe] MediaRecorder construction failed', err);
+                CP._voiceScribeStop();
+                return;
+            }
+
+            CP._voiceMediaRecorder.ondataavailable = function (event) {
+                if (!event.data || event.data.size === 0) { return; }
+                var seq = CP._voiceAudioChunkSeq++;
+                /* Build Whisper prompt: static vocab + last ~120 chars of transcript for continuity. */
+                var tail = CP._whisperLastChunkText.slice(-120).trim();
+                var whisperPrompt = CP._whisperVocabPrompt + (tail ? ' ' + tail : '');
+                var fd  = new FormData();
+                fd.append('csrf_token_form',  CP.csrf);
+                fd.append('action',           'session_record_audio_chunk');
+                fd.append('pid',              CP.pid);
+                fd.append('session_id',       sessionId);
+                fd.append('chunk_seq',        seq);
+                fd.append('source_timestamp', new Date().toISOString());
+                fd.append('whisper_prompt',   whisperPrompt);
+                fd.append('audio',            event.data, 'chunk-' + seq + '.webm');
+                $.ajax({
+                    url: CP.ajaxUrl,
+                    type: 'POST',
+                    data: fd,
+                    processData: false,
+                    contentType: false
+                }).done(function (resp) {
+                    if (resp && resp.ok && typeof resp.text === 'string' && resp.text.trim() !== '') {
+                        CP._whisperLastChunkText = resp.text;
+                        /* Append the cloud-STT transcript so it survives a refresh. */
+                        CP._sessionText += resp.text + ' ';
+                        CP.$transcript.empty();
+                        CP.$transcript.append($('<span>').text(CP._sessionText));
+                    }
+                }).fail(function () {
+                    console.warn('[copilot voice-scribe] audio chunk POST failed for seq ' + seq);
+                });
+            };
+
+            try { CP._voiceMediaRecorder.start(CP._VOICE_CHUNK_MS); }
+            catch (err) {
+                console.warn('[copilot voice-scribe] start() failed', err);
+                CP._voiceScribeStop();
+                return;
+            }
+
+            /* Insight loop: generate every 60s, refresh display every 5s. */
+            CP._voiceInsightTimer = setInterval(function () {
+                CP._voiceGenerateInsights(sessionId);
+            }, CP._VOICE_INSIGHT_EVERY_MS);
+            CP._voiceInsightPollTimer = setInterval(function () {
+                CP._voiceLoadInsights(sessionId);
+            }, CP._VOICE_POLL_LOAD_MS);
+
+            /* 30-minute session cap. */
+            CP._voiceSessionMaxTimer = setTimeout(function () {
+                if (CP._sessionActive) {
+                    console.info('[copilot voice-scribe] 30-minute cap reached; closing session');
+                    CP._sessionStop();
+                }
+            }, CP._VOICE_MAX_SESSION_MS);
+        }).catch(function (err) {
+            console.warn('[copilot voice-scribe] getUserMedia failed', err);
+            CP.$insightRailPoll.text('mic unavailable');
+        });
+    };
+
+    CP._voiceScribeStop = function () {
+        if (CP._voiceMediaRecorder) {
+            try { CP._voiceMediaRecorder.stop(); } catch (e) {}
+            CP._voiceMediaRecorder = null;
+        }
+        if (CP._voiceMediaStream) {
+            try {
+                CP._voiceMediaStream.getTracks().forEach(function (t) { t.stop(); });
+            } catch (e) {}
+            CP._voiceMediaStream = null;
+        }
+        if (CP._voiceInsightTimer) { clearInterval(CP._voiceInsightTimer); CP._voiceInsightTimer = null; }
+        if (CP._voiceInsightPollTimer) { clearInterval(CP._voiceInsightPollTimer); CP._voiceInsightPollTimer = null; }
+        if (CP._voiceSessionMaxTimer) { clearTimeout(CP._voiceSessionMaxTimer); CP._voiceSessionMaxTimer = null; }
+        if (CP.$insightRailPoll) { CP.$insightRailPoll.text(''); }
+    };
+
+    /* ── Transcript Inline Edit ─────────────────────────────────────────── */
+    /* Allows the clinician to correct Whisper transcription errors before   */
+    /* insight generation uses the text. Saves to session_record_event with  */
+    /* event_type='transcript_correction' so the correction is persisted.   */
+
+    /**
+     * Switch the transcript display div into edit mode.
+     * Copies CP._sessionText into the textarea and shows the save/cancel controls.
+     */
+    CP._openTranscriptEdit = function () {
+        if (CP._transcriptEditMode) { return; }
+        CP._transcriptEditMode = true;
+
+        /* Pre-fill the textarea with current confirmed text */
+        CP.$transcriptEditArea.val(CP._sessionText);
+
+        /* Swap display: hide the live div, show the editable textarea */
+        CP.$transcript.prop('hidden', true);
+        CP.$transcriptEditArea.prop('hidden', false).trigger('focus');
+
+        /* Swap controls: hide Edit button, show Save/Cancel */
+        CP.$transcriptEditBtn.prop('hidden', true);
+        CP.$transcriptEditActions.prop('hidden', false);
+        CP.$transcriptEditStatus.text('').removeClass(
+            'cp-transcript-edit-status--ok cp-transcript-edit-status--err'
+        );
+    };
+
+    /**
+     * Save the edited transcript: update CP._sessionText, re-render the display
+     * div, and POST the correction to the backend.
+     */
+    CP._saveTranscriptEdit = function () {
+        var corrected = String(CP.$transcriptEditArea.val() || '');
+
+        /* Update in-memory transcript text */
+        CP._sessionText = corrected;
+
+        /* Re-render the read-only display div with the corrected text */
+        CP.$transcript.empty().append($('<span>').text(corrected));
+
+        /* Switch back to display mode immediately so the UI feels responsive */
+        CP._exitTranscriptEditMode();
+
+        /* Flash "Saved" before the async call completes */
+        CP.$transcriptEditStatus.text('Saving…').removeClass(
+            'cp-transcript-edit-status--ok cp-transcript-edit-status--err'
+        );
+        /* Status is currently hidden because we've already exited edit mode;
+         * show it briefly in the edit button area instead */
+        var $flash = $('<span class="cp-transcript-edit-status cp-transcript-edit-status--ok">').text('Saved');
+        CP.$transcriptEditBtn.after($flash);
+        setTimeout(function () { $flash.remove(); }, 2500);
+
+        /* Persist correction to the backend — fire and forget; errors are shown in console */
+        var sessionIdAtSave = CP._activeRecordingSessionId;
+        if (!sessionIdAtSave) {
+            /* Session may already be closed; still attempt with last known ID */
+            sessionIdAtSave = CP._lastClosedSessionId || null;
+        }
+        if (!sessionIdAtSave) {
+            /* No session to save to — correction is kept in memory only */
+            console.warn('[copilot transcript-edit] no active session_id; correction kept in memory only');
+            return;
+        }
+
+        $.post(CP.ajaxUrl, {
+            csrf_token_form:  CP.csrf,
+            action:           'session_record_event',
+            pid:              CP.pid,
+            session_id:       sessionIdAtSave,
+            event_type:       'transcript_correction',
+            content:          corrected,
+            source_timestamp: new Date().toISOString()
+        }).fail(function () {
+            console.warn('[copilot transcript-edit] failed to persist transcript correction');
+            /* Show a non-blocking warning near the edit button */
+            var $errFlash = $('<span class="cp-transcript-edit-status cp-transcript-edit-status--err">').text('Save failed — correction kept locally');
+            CP.$transcriptEditBtn.after($errFlash);
+            setTimeout(function () { $errFlash.remove(); }, 4000);
+        });
+    };
+
+    /**
+     * Cancel editing — discard changes and restore the display div.
+     */
+    CP._cancelTranscriptEdit = function () {
+        CP._exitTranscriptEditMode();
+    };
+
+    /**
+     * Internal helper: leave transcript edit mode without persisting.
+     * Restores the read-only display div and resets control visibility.
+     */
+    CP._exitTranscriptEditMode = function () {
+        CP._transcriptEditMode = false;
+        CP.$transcriptEditArea.prop('hidden', true);
+        CP.$transcript.prop('hidden', false);
+        CP.$transcriptEditBtn.prop('hidden', false);
+        CP.$transcriptEditActions.prop('hidden', true);
+        CP.$transcriptEditStatus.text('').removeClass(
+            'cp-transcript-edit-status--ok cp-transcript-edit-status--err'
+        );
+    };
+
+    CP._voiceGenerateInsights = function (sessionId) {
+        if (CP._voiceInsightInFlight) { return; }
+        CP._voiceInsightInFlight = true;
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action:          'session_record_generate_insights',
+            pid:             CP.pid,
+            session_id:      sessionId
+        }).always(function () {
+            CP._voiceInsightInFlight = false;
+        }).fail(function () {
+            console.warn('[copilot voice-scribe] generate_insights failed');
+        });
+    };
+
+    CP._voiceLoadInsights = function (sessionId) {
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action:          'session_record_load',
+            pid:             CP.pid,
+            session_id:      sessionId
+        }).done(function (resp) {
+            if (!resp || !resp.ok || !Array.isArray(resp.insights)) { return; }
+            CP._renderInsights(resp.insights);
+        });
+    };
+
+    CP._renderInsights = function (insights) {
+        if (!insights || !insights.length) {
+            CP.$insightEmpty.prop('hidden', false);
+            return;
+        }
+        CP.$insightEmpty.prop('hidden', true);
+
+        for (var i = 0; i < insights.length; i++) {
+            var ins = insights[i];
+            var key = String(ins.insight_event_id);
+            if (CP._voiceRenderedInsightIds[key]) {
+                /* Already rendered; update review state classes only. */
+                var $existing = CP.$insightList.find('[data-insight-id="' + key + '"]');
+                if ($existing.length) {
+                    $existing.removeClass('cp-insight-item--accepted cp-insight-item--edited cp-insight-item--dismissed');
+                    if (ins.review_status === 'accepted')  { $existing.addClass('cp-insight-item--accepted'); }
+                    if (ins.review_status === 'edited')    { $existing.addClass('cp-insight-item--edited'); }
+                    if (ins.review_status === 'dismissed') { $existing.addClass('cp-insight-item--dismissed'); }
+                }
+                continue;
+            }
+            CP._voiceRenderedInsightIds[key] = true;
+            CP.$insightList.append(CP._buildInsightCard(ins));
+        }
+    };
+
+    CP._buildInsightCard = function (ins) {
+        var statusClass = '';
+        if (ins.review_status === 'accepted')  { statusClass = ' cp-insight-item--accepted'; }
+        if (ins.review_status === 'edited')    { statusClass = ' cp-insight-item--edited'; }
+        if (ins.review_status === 'dismissed') { statusClass = ' cp-insight-item--dismissed'; }
+
+        var $li = $('<li class="cp-insight-item' + statusClass + '" data-insight-id="' + ins.insight_event_id + '"></li>');
+        var $kind = $('<span class=”cp-insight-kind cp-insight-kind--' + (ins.kind || 'chart_update') + '”></span>')
+            .text(ins.kind || 'chart_update');
+        var categoryLabel = {'problem': '→ Problems', 'medication': '→ Medications', 'allergy': '→ Allergies', 'note': '→ Notes'}[ins.chart_target_category] || '';
+        var $dest = $('<span class=”cp-insight-dest”></span>').text(categoryLabel);
+        var $text  = $('<p class=”cp-insight-text”></p>').text(ins.text || '');
+        var $quote = $('<p class=”cp-insight-quote”></p>').text('”' + (ins.quote || '') + '”');
+        var $actions = $('<div class=”cp-insight-actions”></div>');
+        var $accept  = $('<button type=”button”>Accept</button>');
+        var $edit    = $('<button type=”button”>Edit</button>');
+        var $dismiss = $('<button type=”button”>Dismiss</button>');
+        var $editArea = $('<div class=”cp-insight-edit-area”><textarea></textarea><button type=”button” class=”cp-insight-save-btn”>Save edit</button></div>');
+        var $editTextarea = $editArea.find('textarea');
+        $editTextarea.val(ins.edited_text || ins.text || '');
+
+        $accept.on('click',  function () { CP._voiceReview(ins.insight_event_id, 'accepted',  null,                       $li); });
+        $dismiss.on('click', function () { CP._voiceReview(ins.insight_event_id, 'dismissed', null,                       $li); });
+        $edit.on('click',    function () { $editArea.toggleClass('cp-insight-edit-area--open'); });
+        $editArea.find('.cp-insight-save-btn').on('click', function () {
+            var edited = String($editTextarea.val() || '').trim();
+            if (!edited) { return; }
+            CP._voiceReview(ins.insight_event_id, 'edited', edited, $li);
+        });
+
+        $actions.append($accept, $edit, $dismiss);
+        $li.append($kind, $dest, $text, $quote, $actions, $editArea);
+        return $li;
+    };
+
+    CP._voiceReview = function (insightEventId, reviewStatus, editedText, $li) {
+        var data = {
+            csrf_token_form:  CP.csrf,
+            action:           'session_record_review',
+            pid:              CP.pid,
+            insight_event_id: insightEventId,
+            review_status:    reviewStatus
+        };
+        if (editedText !== null && typeof editedText !== 'undefined') {
+            data.edited_text = editedText;
+        }
+        $.post(CP.ajaxUrl, data).done(function (resp) {
+            if (resp && resp.ok) {
+                if ($li) {
+                    if (reviewStatus === 'accepted' || reviewStatus === 'dismissed') {
+                        // Fade out the card
+                        $li.css({'transition': 'opacity 400ms, transform 400ms', 'opacity': '0', 'transform': 'translateX(20px)'});
+                        setTimeout(function () { $li.remove(); }, 420);
+                    } else if (reviewStatus === 'edited') {
+                        $li.removeClass('cp-insight-item--accepted cp-insight-item--edited cp-insight-item--dismissed');
+                        $li.addClass('cp-insight-item--edited');
+                    }
+                }
+                // Refresh the chart section if a chart write happened
+                if (resp.chart_section === 'stats') {
+                    setTimeout(function () {
+                        if (typeof placeHtml === 'function') { placeHtml('stats.php', 'stats_div', true); }
+                        else if (typeof window.placeHtml === 'function') { window.placeHtml('stats.php', 'stats_div', true); }
+                    }, 500);
+                } else if (resp.chart_section === 'pnotes') {
+                    setTimeout(function () {
+                        if (typeof placeHtml === 'function') { placeHtml('pnotes_fragment.php', 'pnotes_ps_expand'); }
+                        else if (typeof window.placeHtml === 'function') { window.placeHtml('pnotes_fragment.php', 'pnotes_ps_expand'); }
+                    }, 500);
+                }
+            }
+        }).fail(function () {
+            console.warn('[copilot voice-scribe] review POST failed');
+        });
     };
 
     /* ── Open / Close ───────────────────────────────────────────────────── */
@@ -1466,7 +2675,10 @@
                 break;
 
             case 'ready':
-                CP._updateSessionBadge('active', 'Session active');
+                // Session badge intentionally suppressed (2026-05-02): "Session active"
+                // pill was visual noise; the panel being open is itself the affordance
+                // that a session exists.
+                CP._updateSessionBadge('active', '');
                 CP.$generateBtn.prop('disabled', false);
                 if (CP.autoGeneratePending) {
                     CP.autoGeneratePending = false;
@@ -1507,13 +2719,24 @@
     };
 
     CP._resetState = function () {
+        if (CP._heartbeatIntervalHandle) {
+            clearInterval(CP._heartbeatIntervalHandle);
+            CP._heartbeatIntervalHandle = null;
+        }
         CP.phase         = 'idle';
         CP.token         = null;
         CP.expiresAt     = null;
         CP.briefingData  = null;
         CP.clarifications = [];
+        CP.proposalSet = null;
+        CP.proposalReviewState = {};
         CP.errorMsg      = null;
         CP.autoGeneratePending = false;
+        CP._activeRecordingSessionId = null;
+        CP._sessionFinalEventCount = 0;
+        CP._summarizingVisit = false;
+        CP._commitInFlight = false;
+        CP._reviewCommitted = false;
         /* Reset DOM to initial state for next open */
         CP.$statePregen.prop('hidden', false);
         CP.$stateLoading.prop('hidden', true);
@@ -1532,14 +2755,30 @@
         CP.$freshnessBadge.prop('hidden', true).text('');
         CP.$confidenceBadge.prop('hidden', true).text('');
         CP.$confidenceRationale.prop('hidden', true).text('');
+        CP.$traceMeta.prop('hidden', true).text('');
         CP.$clarifyInput.val('').prop('disabled', false);
         CP.$clarifySubmit.prop('disabled', false);
         CP.$clarifyLoadRow.prop('hidden', true);
         CP.$charHint.text('');
+        CP.$postVisitReviewSection.prop('hidden', true);
+        CP.$reviewLoading.prop('hidden', true);
+        CP.$reviewProgress.text('');
+        CP.$reviewSubtext.prop('hidden', false).text('Review each proposal before committing any chart updates.');
+        CP.$reviewList.empty();
+        CP.$reviewEmpty.prop('hidden', true);
+        CP.$reviewCommitBtn.prop('hidden', false).prop('disabled', true).text('Commit Accepted Updates');
+        CP.$reviewCommitStatus.text('').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
         CP._sessionStop();
         CP._sessionText = '';
+        CP._lastClosedSessionId = null;
+        /* Exit transcript edit mode if active — discard any unsaved edits */
+        if (CP._transcriptEditMode) { CP._exitTranscriptEditMode(); }
         CP.$transcript.empty();
         CP.$transcriptSection.prop('hidden', true);
+        if (CP.$insightList)  { CP.$insightList.empty(); }
+        if (CP.$insightRail)  { CP.$insightRail.prop('hidden', true); }
+        if (CP.$insightEmpty) { CP.$insightEmpty.prop('hidden', true); }
+        CP._voiceRenderedInsightIds = {};
         CP._updateSessionBadge('loading', 'Initializing');
     };
 
@@ -1555,6 +2794,7 @@
                 CP.token     = data.token;
                 CP.expiresAt = data.expires_at ? new Date(data.expires_at) : null;
                 CP._scheduleExpiry();
+                CP._startHeartbeat();
                 CP.autoGeneratePending = true;
                 CP._transitionTo('ready');
             } else {
@@ -1584,6 +2824,29 @@
         }
     };
 
+    CP._startHeartbeat = function () {
+        if (CP._heartbeatIntervalHandle) { clearInterval(CP._heartbeatIntervalHandle); }
+        CP._heartbeatIntervalHandle = setInterval(CP._refreshSession, 240000); /* 4 min */
+    };
+
+    CP._refreshSession = function () {
+        if (!CP.token) { return; }
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action: 'session',
+            pid:    CP.pid
+        })
+        .done(function (data) {
+            if (data && data.token) {
+                CP.token     = data.token;
+                CP.expiresAt = data.expires_at ? new Date(data.expires_at) : null;
+                if (CP._expireTimer) { clearTimeout(CP._expireTimer); }
+                CP._scheduleExpiry();
+            }
+        });
+        /* Silent fail — normal expiry timer handles the expired state */
+    };
+
     CP._renewSession = function () {
         CP._resetState();
         CP.phase = 'idle';     /* allow open() guard to pass */
@@ -1602,34 +2865,65 @@
     };
 
     CP._generateBriefing = function () {
-        $.post(CP.ajaxUrl, {
-            csrf_token_form: CP.csrf,
-            action:  'briefing',
-            pid:     CP.pid,
-            token:   CP.token
-        })
-        .done(function (data) {
-            if (data && typeof data.briefing === 'string') {
-                CP.briefingData = data;
-                CP._transitionTo('briefed');
-            } else {
-                CP.errorMsg   = 'Received an unexpected response.';
-                CP.retryPhase = 'briefing-loading';
-                CP._transitionTo('error');
+        var fd = new FormData();
+        fd.append('csrf_token_form', CP.csrf);
+        fd.append('action', 'briefing_stream');
+        fd.append('pid', String(CP.pid));
+        fd.append('token', CP.token || '');
+
+        if (CP._briefingAbortCtrl) { CP._briefingAbortCtrl.abort(); }
+        CP._briefingAbortCtrl = new AbortController();
+
+        fetch(CP.ajaxUrl, { method: 'POST', body: fd, signal: CP._briefingAbortCtrl.signal })
+        .then(function (resp) {
+            if (!resp.ok || !resp.body) {
+                throw new Error('HTTP ' + resp.status);
             }
-        })
-        .fail(function (xhr) {
-            if (xhr.status === 401 || (xhr.responseJSON && xhr.responseJSON.expired)) {
-                CP._transitionTo('expired');
-            } else if (xhr.status === 422) {
-                CP.errorMsg   = CP._extractError(xhr, 'Insufficient chart data for a safe briefing.');
-                CP.retryPhase = 'ready';
-                CP._transitionTo('error');
-            } else {
-                CP.errorMsg   = CP._extractError(xhr, 'Briefing generation failed. Please try again.');
-                CP.retryPhase = 'briefing-loading';
-                CP._transitionTo('error');
+            var reader = resp.body.getReader();
+            var decoder = new TextDecoder();
+            var buf = '';
+            var currentEvent = null;
+
+            function processLines(lines) {
+                lines.forEach(function (line) {
+                    if (line.startsWith('event: ')) {
+                        currentEvent = line.slice(7).trim();
+                    } else if (line.startsWith('data: ') && currentEvent) {
+                        try {
+                            var data = JSON.parse(line.slice(6));
+                            if (currentEvent === 'progress' && data.message) {
+                                CP._updateSessionBadge('loading', data.message);
+                            } else if (currentEvent === 'result') {
+                                CP.briefingData = data;
+                                CP._transitionTo('briefed');
+                            } else if (currentEvent === 'error') {
+                                CP.errorMsg   = (data && data.message) ? data.message : 'Briefing generation failed.';
+                                CP.retryPhase = 'briefing-loading';
+                                CP._transitionTo('error');
+                            }
+                        } catch (_e) { /* malformed JSON, ignore */ }
+                        currentEvent = null;
+                    }
+                });
             }
+
+            function pump() {
+                return reader.read().then(function (r) {
+                    if (r.done) { return; }
+                    buf += decoder.decode(r.value, { stream: true });
+                    var parts = buf.split('\n');
+                    buf = parts.pop(); /* keep incomplete line */
+                    processLines(parts);
+                    return pump();
+                });
+            }
+            return pump();
+        })
+        .catch(function (err) {
+            if (err && err.name === 'AbortError') { return; }
+            CP.errorMsg   = 'Briefing generation failed. Please try again.';
+            CP.retryPhase = 'briefing-loading';
+            CP._transitionTo('error');
         });
     };
 
@@ -1670,7 +2964,14 @@
 
     /* ── Rendering ──────────────────────────────────────────────────────── */
     CP._renderBriefing = function (data) {
-        /* Trust rail */
+        /* Trust rail —
+         * S18 (UI cleanup): the "supported with uncertainty" + "deterministic
+         * fallback" header badges were removed from the rail. The badges'
+         * underlying signals (verification_status, used_fallback) are still
+         * captured in trace_metadata for ops/Langfuse — only the doctor-
+         * facing pills are gone. The status-badge node remains in the DOM
+         * (hidden) so this assignment is a harmless no-op.
+         */
         var status = data.verification_status || 'supported';
         CP.$statusBadge
             .removeClass(function (i, cls) {
@@ -1679,17 +2980,20 @@
             .addClass('cp-status-badge--' + status)
             .text(CP._statusLabel(status));
 
-        if (data.used_fallback) {
-            CP.$fallbackBadge.prop('hidden', false);
+        /* Briefing text — prefer structured payload (S12) when present;
+         * fall back to free-prose section-deriver otherwise. The structured
+         * path is byte-identical across runs for the same input, so the
+         * doctor sees the same 3-card layout regardless of LLM success/fail.
+         */
+        if (data.structured && typeof data.structured === 'object') {
+            CP._renderStructuredBriefing(data.structured);
         } else {
-            CP.$fallbackBadge.prop('hidden', true);
+            CP._renderBriefingUi(CP._normalizeBriefingText(data.briefing || ''));
         }
-
-        /* Briefing text */
-        CP._renderBriefingUi(CP._normalizeBriefingText(data.briefing || ''));
         CP._renderActionLists(data);
         CP._renderFreshness(data.generated_at_utc || '');
         CP._renderConfidence(data.confidence_signal || null, CP.$confidenceBadge, status, !!data.used_fallback);
+        CP._renderTraceMeta(data.trace_metadata || null);
     };
 
     /* ── Action Lists (patient questions + clinician chart-update prompts) ─── */
@@ -1710,17 +3014,105 @@
             CP.$patientQuestionsCard,
             CP.$patientQuestionsList,
             CP.$patientQuestionsMore,
-            patientQuestions
+            patientQuestions,
+            null /* surface — patient questions are not yet captured as edit-deltas */
         );
         CP._renderActionList(
             CP.$clinicianActionsCard,
             CP.$clinicianActionsList,
             CP.$clinicianActionsMore,
-            clinicianActions
+            clinicianActions,
+            'clinician_action'
         );
     };
 
-    CP._renderActionList = function ($card, $list, $moreBtn, items) {
+    /*
+     * Stopgap UUIDv4-shaped draft id derived from (trace_id, text, index).
+     *
+     * When BriefingResponse grows a structured per-action field carrying a
+     * server-side UUID we should switch to that. Until then this client-side
+     * derivation is stable for a single (trace, text, index) tuple, which is
+     * exactly what the score discriminator needs to deduplicate retries
+     * within the same briefing render.
+     *
+     * Output shape: 8-4-4-4-12 hex with the version nibble forced to 4 and
+     * the variant nibble forced to '8' so the AJAX UUIDv4 regex accepts it.
+     */
+    CP._deriveDraftId = function (traceId, text, index) {
+        var seed = String(traceId || 'no-trace') + '|' + String(index) + '|' + String(text || '');
+        // Cheap 64-bit-ish hash using two FNV-1a variants. Sufficient for
+        // discriminator stability; not security-sensitive.
+        var h1 = 0x811c9dc5, h2 = 0xcbf29ce4;
+        for (var i = 0; i < seed.length; i++) {
+            var c = seed.charCodeAt(i);
+            h1 ^= c; h1 = (h1 * 0x01000193) >>> 0;
+            h2 ^= c; h2 = (h2 * 0x100000001b3) >>> 0;
+        }
+        var hex = ('00000000' + h1.toString(16)).slice(-8) +
+                  ('00000000' + h2.toString(16)).slice(-8);
+        // Pad to 32 hex chars by repeating + slicing for determinism.
+        while (hex.length < 32) { hex += hex; }
+        hex = hex.slice(0, 32);
+        // Force version=4 and variant=8 nibbles so the canonical UUIDv4
+        // regex on the server (preg_match('/^...4[a-f0-9]{3}-[89ab].../')
+        // accepts the value.
+        return hex.slice(0, 8) + '-' +
+               hex.slice(8, 12) + '-' +
+               '4' + hex.slice(13, 16) + '-' +
+               '8' + hex.slice(17, 20) + '-' +
+               hex.slice(20, 32);
+    };
+
+    /*
+     * Tier classifier — mirrors ClaimFlagKind::tier() in PHP.
+     *
+     * The BriefingResponse DTO currently flattens questions to a list<string>
+     * (no per-item tier metadata on the wire). Until the DTO grows a
+     * structured field, the panel infers tier from signal phrases that the
+     * verifier rules already embed in the question template. The phrase
+     * checks are anchored to fixed strings produced by VerificationLayer.php
+     * so they do not drift on user input.
+     *
+     * Spec mapping (docs/TaskQueue.md "Color-coded urgency tiers"):
+     *   critical → CriticalVitalSign, PatientContextLost
+     *   urgent   → ElevatedVitalSign, PastDueReminder, MissingReactionDetail
+     *   standard → everything else
+     *
+     * Returns one of: 'critical' | 'urgent' | 'standard'.
+     */
+    CP._classifyTier = function (text) {
+        var s = String(text || '');
+
+        // CriticalVitalSign: "BP reading 142/117 is severely elevated (hypertensive urgency)..."
+        if (/severely elevated|hypertensive urgency/i.test(s)) {
+            return 'critical';
+        }
+        // PatientContextLost: emitted as a session-level flag if context is lost;
+        // no patient question is currently produced for this kind, but guard anyway.
+        if (/patient context (was )?lost|context mismatch/i.test(s)) {
+            return 'critical';
+        }
+        // ElevatedVitalSign: "BP reading 145/95 is elevated. Recheck and review hypertension..."
+        if (/\belevated\b.*recheck|recheck.*\belevated\b/i.test(s)) {
+            return 'urgent';
+        }
+        // PastDueReminder (tobacco): "Do you currently smoke or use tobacco?"
+        if (/\b(smoke|tobacco)\b/i.test(s)) {
+            return 'urgent';
+        }
+        // MissingReactionDetail: "What happens when you are exposed to ..."
+        if (/what happens when you are exposed to/i.test(s)) {
+            return 'urgent';
+        }
+        // Everything else (MissingTemporalData "Are you currently taking ...",
+        // StaleEvidence "Latest vitals are N days old ...", NoteSourcedClaim,
+        // NoEncounterBaseline) → standard.
+        return 'standard';
+    };
+
+    CP._TIER_RANK = { 'critical': 0, 'urgent': 1, 'standard': 2 };
+
+    CP._renderActionList = function ($card, $list, $moreBtn, items, surface) {
         var normalizedItems;
         $list.empty();
 
@@ -1733,15 +3125,109 @@
 
         $card.prop('hidden', false);
 
-        normalizedItems.forEach(function (text, index) {
-            var $item = $('<li>').text(String(text));
-            if (index >= CP._INITIAL_ACTION_VISIBLE) {
+        // Annotate each item with its tier, then stable-sort critical-first so
+        // the doctor's eye lands on the highest-severity row during a skim.
+        // Original index is the tiebreaker; insertion order is preserved within
+        // a tier (matches VerifiedBundle::suggestedPatientQuestionsByTier()).
+        var tierRank = CP._TIER_RANK;
+        var classified = normalizedItems.map(function (entry, index) {
+            /* entry is now always {text, reason, tier} from _normalizeActionItems */
+            var text = entry.text;
+            var tier = (entry.tier && tierRank[entry.tier] !== undefined)
+                ? entry.tier
+                : CP._classifyTier(text);
+            return {
+                text: text,
+                reason: entry.reason || '',
+                tier: tier,
+                originalIndex: index
+            };
+        });
+        classified.sort(function (a, b) {
+            var rankDiff = tierRank[a.tier] - tierRank[b.tier];
+            return rankDiff !== 0 ? rankDiff : a.originalIndex - b.originalIndex;
+        });
+
+        // Closed-loop edit-delta UI is only rendered for clinician actions
+        // and only when the feature flag is on. Keeping it surface-scoped
+        // means the patient-questions list (which doesn't yet have a
+        // capture surface defined) renders unchanged.
+        var editEnabled = (surface === 'clinician_action') && CP.editDeltaEnabled === true;
+        var traceId = (CP.briefingData &&
+            CP.briefingData.trace_metadata &&
+            CP.briefingData.trace_metadata.trace_id) || '';
+
+        var tierTitles = {
+            critical: 'Critical finding — requires immediate clinical assessment',
+            urgent:   'Attention — address during this visit',
+            standard: 'Routine — data gap or stale evidence to review'
+        };
+
+        classified.forEach(function (entry, displayIndex) {
+            // <li class="cp-tier-{tier}"> ... </li>
+            // Icon is supplied via ::before pseudo-element in CSS so screen
+            // readers do not double-announce the glyph alongside the text.
+            // title= gives sighted users a hover explanation of the tier icon.
+            var $item = $('<li>')
+                .addClass('cp-tier-' + entry.tier)
+                .attr('title', tierTitles[entry.tier] || '');
+
+            if (editEnabled) {
+                // Stopgap: derive a UUIDv4-shaped draft id client-side. Once
+                // BriefingResponse exposes a structured per-action field the
+                // server-side id should be used instead.
+                var draftId = CP._deriveDraftId(traceId, entry.text, entry.originalIndex);
+
+                $item
+                    .attr('data-draft-id', draftId)
+                    .attr('data-field-path', 'actions[' + entry.originalIndex + ']')
+                    .attr('data-ai-draft', entry.text);
+
+                $('<span class="cp-action-text">').text(entry.text).appendTo($item);
+
+                var $controls = $('<div class="cp-action-controls">');
+                $('<textarea class="cp-action-textarea" hidden>')
+                    .val(entry.text)
+                    .appendTo($controls);
+
+                $('<button type="button" class="cp-action-btn cp-action-btn--edit">')
+                    .text('Edit')
+                    .appendTo($controls);
+                $('<button type="button" class="cp-action-btn cp-action-btn--done">')
+                    .text('Done')
+                    .appendTo($controls);
+                $('<button type="button" class="cp-action-btn cp-action-btn--discard">')
+                    .text('Discard')
+                    .appendTo($controls);
+
+                $controls.appendTo($item);
+            } else if (entry.reason) {
+                // Rich render: question text + ⓘ button that toggles reason inline.
+                // Works on touch (click) and pointer (hover/focus) without relying on
+                // native title= tooltips which don't activate on tablet/mobile.
+                var $wrap = $('<div class="cp-question-wrap">').appendTo($item);
+                $('<span class="cp-question-text">').text(entry.text).appendTo($wrap);
+                var $reasonEl = $('<div class="cp-question-reason" aria-live="polite">')
+                    .text(entry.reason);
+                $('<button type="button" class="cp-question-info-btn" aria-label="Why are we asking this?">')
+                    .text('ⓘ')
+                    .on('click', function () {
+                        $reasonEl.toggleClass('cp-question-reason--visible');
+                    })
+                    .appendTo($wrap);
+                $reasonEl.appendTo($item);
+            } else {
+                // Plain string fallback (legacy cached entries without reason).
+                $item.text(entry.text);
+            }
+
+            if (displayIndex >= CP._INITIAL_ACTION_VISIBLE) {
                 $item.addClass('cp-action-item--collapsed');
             }
             $list.append($item);
         });
 
-        var hiddenCount = normalizedItems.length - CP._INITIAL_ACTION_VISIBLE;
+        var hiddenCount = classified.length - CP._INITIAL_ACTION_VISIBLE;
         if (hiddenCount > 0) {
             $moreBtn
                 .text('Show ' + hiddenCount + ' more')
@@ -1752,6 +3238,72 @@
         } else {
             $moreBtn.prop('hidden', true);
         }
+    };
+
+    /* ── Edit-on-accept handlers ─────────────────────────────────────────── */
+    CP._postActionEdit = function ($item, outcome, doctorFinal) {
+        var traceId = (CP.briefingData &&
+            CP.briefingData.trace_metadata &&
+            CP.briefingData.trace_metadata.trace_id) || '';
+        var draftId = $item.attr('data-draft-id') || '';
+        var fieldPath = $item.attr('data-field-path') || '';
+        var aiDraft = $item.attr('data-ai-draft') || '';
+        var workflowSession = (CP.briefingData &&
+            CP.briefingData.trace_metadata &&
+            CP.briefingData.trace_metadata.copilot_workflow_session_id) || '';
+
+        if (!traceId || !draftId) {
+            CP._setActionChip($item, 'error', 'Cannot save (missing trace)');
+            return;
+        }
+
+        var payload = {
+            csrf_token_form: CP.csrf,
+            action:          'record_action_edit',
+            pid:             CP.pid,
+            trace_id:        traceId,
+            surface:         'clinician_action',
+            field_path:      fieldPath,
+            draft_id:        draftId,
+            ai_draft:        aiDraft,
+            outcome:         outcome
+        };
+        if (workflowSession) { payload.workflow_session = workflowSession; }
+        if (doctorFinal !== null && doctorFinal !== undefined) {
+            payload.doctor_final = doctorFinal;
+        }
+
+        CP._setActionChip($item, 'saving', 'Saving...');
+
+        $.post(CP.ajaxUrl, payload)
+            .done(function (resp) {
+                if (resp && resp.ok === true) {
+                    if (outcome === 'discarded') {
+                        $item.addClass('cp-action-item--discarded');
+                        CP._setActionChip($item, 'discarded', 'Discarded');
+                    } else {
+                        $item.addClass('cp-action-item--saved');
+                        CP._setActionChip($item, 'saved', 'Saved');
+                    }
+                    // Hide the action buttons + textarea after a successful save.
+                    $item.find('.cp-action-controls').prop('hidden', true);
+                } else {
+                    CP._setActionChip($item, 'error', 'Save failed');
+                }
+            })
+            .fail(function () {
+                CP._setActionChip($item, 'error', 'Save failed');
+            });
+    };
+
+    CP._setActionChip = function ($item, kind, label) {
+        var $controls = $item.find('.cp-action-controls');
+        $controls.find('.cp-action-chip').remove();
+        var cls = 'cp-action-chip';
+        if (kind === 'saved')      { cls += ' cp-action-chip--saved'; }
+        if (kind === 'discarded')  { cls += ' cp-action-chip--discarded'; }
+        if (kind === 'error')      { cls += ' cp-action-chip--error'; }
+        $('<span>').addClass(cls).text(label).appendTo($controls);
     };
 
     CP._toggleActionList = function (which) {
@@ -1821,6 +3373,357 @@
         CP.$clarifyInput.focus();
     };
 
+    CP._generateClientSessionId = function () {
+        var seed = Date.now().toString(16) + Math.floor(Math.random() * 1e9).toString(16);
+        return 'sess-' + seed.slice(0, 20);
+    };
+
+    CP._getWorkflowSessionId = function () {
+        var metadata = (CP.briefingData && CP.briefingData.trace_metadata) || {};
+        return metadata.workflow_session_id
+            || metadata.copilot_workflow_session_id
+            || '';
+    };
+
+    CP._summarizeVisitAfterStop = function (recordingSessionId, eventCount) {
+        if (CP._summarizingVisit) {
+            return;
+        }
+        if (eventCount <= 0) {
+            CP.$postVisitReviewSection.prop('hidden', false);
+            CP.$reviewProgress.text('');
+            CP.$reviewList.empty();
+            CP.$reviewLoading.prop('hidden', true);
+            CP.$reviewSubtext.prop('hidden', true);
+            CP.$reviewCommitBtn.prop('hidden', true);
+            CP.$reviewEmpty.prop('hidden', false).text('No transcript events were captured in this recording.');
+            return;
+        }
+
+        var workflowSessionId = CP._getWorkflowSessionId();
+        CP._summarizingVisit = true;
+        CP.$postVisitReviewSection.prop('hidden', false);
+        CP.$reviewList.empty();
+        CP.$reviewEmpty.prop('hidden', true);
+        CP.$reviewLoading.prop('hidden', false);
+        CP.$reviewProgress.text('Preparing post-visit proposals...');
+        CP.$reviewCommitBtn.prop('hidden', false).prop('disabled', true);
+        CP.$reviewCommitStatus.text('').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
+        CP.$reviewSubtext.prop('hidden', false).text('Summarizing transcript into reviewable chart proposals.');
+
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action: 'summarize_visit',
+            pid: CP.pid,
+            session_id: recordingSessionId || '',
+            workflow_session_id: workflowSessionId
+        })
+        .done(function (data) {
+            CP._renderProposalSet(data || null);
+        })
+        .fail(function (xhr) {
+            CP.$reviewList.empty();
+            CP.$reviewEmpty.prop('hidden', false).text(CP._extractError(xhr, 'Unable to summarize the visit right now.'));
+            CP.$reviewProgress.text('');
+            CP.$reviewSubtext.text('You can continue charting manually.');
+            CP.$reviewCommitBtn.prop('disabled', true);
+        })
+        .always(function () {
+            CP._summarizingVisit = false;
+            CP.$reviewLoading.prop('hidden', true);
+        });
+    };
+
+    CP._renderProposalSet = function (proposalSet) {
+        var proposals = (proposalSet && Array.isArray(proposalSet.proposals)) ? proposalSet.proposals : [];
+        CP.proposalSet = proposalSet || { proposals: [] };
+        CP.proposalReviewState = {};
+        CP._reviewCommitted = false;
+        CP.$reviewList.empty();
+        CP.$reviewCommitStatus.text('').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
+        CP.$reviewCommitBtn.text('Commit Accepted Updates').prop('disabled', true);
+        CP.$postVisitReviewSection.prop('hidden', false);
+
+        if (proposals.length === 0) {
+            CP.$reviewSubtext.prop('hidden', true);
+            CP.$reviewCommitBtn.prop('hidden', true);
+            CP.$reviewEmpty.prop('hidden', false).text(
+                (proposalSet && proposalSet.summary_text)
+                    ? proposalSet.summary_text
+                    : 'No chart proposals were generated from this recording.'
+            );
+            CP.$reviewProgress.text('');
+            return;
+        }
+
+        CP.$reviewCommitBtn.prop('hidden', false);
+        CP.$reviewEmpty.prop('hidden', true);
+        CP.$reviewSubtext.prop('hidden', false).text(
+            (proposalSet && proposalSet.summary_text)
+                ? proposalSet.summary_text
+                : 'Review and confirm each proposal before chart commit.'
+        );
+
+        proposals.forEach(function (proposal) {
+            var category = String(proposal.category || '').toLowerCase();
+            var operation = String(proposal.operation || 'add');
+            var fields = proposal.fields || {};
+            var displayTitle = CP._cleanInlineText(fields.title || proposal.title || (category + ' update'));
+            var $card = $('<article class="cp-review-card">')
+                .attr('data-proposal-id', proposal.proposal_id || '')
+                .addClass('cp-review-card--' + category);
+            var $meta = $('<div class="cp-review-meta">').appendTo($card);
+            $('<span class="cp-review-badge cp-review-badge--' + category + '">')
+                .text(category || 'proposal')
+                .appendTo($meta);
+            $('<span class="cp-review-badge cp-review-badge--op">')
+                .text(operation)
+                .appendTo($meta);
+            $('<p class="cp-review-title-text">').text(displayTitle || 'Untitled proposal').appendTo($card);
+            $('<p class="cp-review-copy">').text('Rationale: ' + CP._cleanInlineText(proposal.rationale || 'None provided.')).appendTo($card);
+            $('<blockquote class="cp-review-quote">').text(CP._cleanInlineText(proposal.evidence_quote || 'No supporting quote available.')).appendTo($card);
+
+            var $actions = $('<div class="cp-review-actions">').appendTo($card);
+            $('<button type="button" class="cp-btn-secondary cp-review-btn cp-review-btn--accept cp-review-accept">').text('Accept').appendTo($actions);
+            $('<button type="button" class="cp-btn-secondary cp-review-btn cp-review-btn--edit cp-review-edit-toggle">').text('Edit').appendTo($actions);
+            $('<button type="button" class="cp-btn-secondary cp-review-btn cp-review-btn--reject cp-review-reject">').text('Reject').appendTo($actions);
+
+            var $editForm = $('<div class="cp-review-edit-form" hidden>').appendTo($card);
+            Object.keys(fields).forEach(function (fieldKey) {
+                var fieldValue = fields[fieldKey];
+                if (fieldValue && typeof fieldValue === 'object') {
+                    return;
+                }
+                var $row = $('<div class="cp-review-edit-row">').appendTo($editForm);
+                $('<label>').text(fieldKey).appendTo($row);
+                $('<input type="text" class="cp-review-input">')
+                    .attr('data-field-key', fieldKey)
+                    .val(fieldValue == null ? '' : String(fieldValue))
+                    .appendTo($row);
+            });
+            var $editActions = $('<div class="cp-review-actions">').appendTo($editForm);
+            $('<button type="button" class="cp-btn-secondary cp-review-btn cp-review-btn--edit cp-review-edit-save">').text('Save edit').appendTo($editActions);
+            $('<button type="button" class="cp-btn-secondary cp-review-btn cp-review-edit-cancel">').text('Cancel').appendTo($editActions);
+            $('<p class="cp-review-inline-status" aria-live="polite">').appendTo($card);
+
+            CP.$reviewList.append($card);
+            CP.proposalReviewState[proposal.proposal_id] = {
+                review_status: 'pending',
+                doctor_edited_fields: null
+            };
+        });
+
+        CP._updateReviewProgress();
+    };
+
+    CP._reviewProposalAction = function (proposalId, reviewStatus) {
+        if (!proposalId || CP._commitInFlight || CP._reviewCommitted) {
+            return;
+        }
+        CP._submitProposalReview(proposalId, reviewStatus, null);
+    };
+
+    CP._submitEditedProposal = function ($card) {
+        if (!$card || !$card.length || CP._commitInFlight || CP._reviewCommitted) {
+            return;
+        }
+        var proposalId = $card.attr('data-proposal-id');
+        var editedFields = {};
+        $card.find('.cp-review-input').each(function () {
+            var key = String($(this).attr('data-field-key') || '');
+            if (!key) {
+                return;
+            }
+            editedFields[key] = String($(this).val() || '');
+        });
+        CP._submitProposalReview(proposalId, 'edited', editedFields);
+    };
+
+    CP._submitProposalReview = function (proposalId, reviewStatus, editedFields) {
+        var payload = {
+            csrf_token_form: CP.csrf,
+            action: 'proposal_review',
+            pid: CP.pid,
+            proposal_id: proposalId,
+            review_status: reviewStatus
+        };
+        // Carry the trace_id so the backend can attach Langfuse scores to the
+        // originating post-visit summary trace (W5 edit-delta scoring).
+        if (CP.proposalSet && CP.proposalSet.trace_id) {
+            payload.trace_id = CP.proposalSet.trace_id;
+        }
+        if (reviewStatus === 'edited') {
+            payload.doctor_edited_fields = JSON.stringify(editedFields || {});
+            // Send the AI's original fields so backend can compute edit distance.
+            var originalProposal = (CP.proposalSet && Array.isArray(CP.proposalSet.proposals))
+                ? CP.proposalSet.proposals.find(function (p) { return p.proposal_id === proposalId; })
+                : null;
+            if (originalProposal && originalProposal.fields) {
+                payload.original_fields = JSON.stringify(originalProposal.fields);
+            }
+        }
+
+        var $card = CP.$reviewList.find('.cp-review-card[data-proposal-id="' + proposalId + '"]');
+        var $status = $card.find('.cp-review-inline-status');
+        $status.text('Saving review...').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
+
+        $.post(CP.ajaxUrl, payload)
+            .done(function () {
+                CP.proposalReviewState[proposalId] = {
+                    review_status: reviewStatus,
+                    doctor_edited_fields: reviewStatus === 'edited' ? (editedFields || {}) : null
+                };
+                $card
+                    .removeClass('cp-review-card--accepted cp-review-card--edited cp-review-card--rejected')
+                    .addClass('cp-review-card--' + reviewStatus);
+                if (reviewStatus === 'edited') {
+                    $card.find('.cp-review-edit-form').prop('hidden', true);
+                }
+                $status.text('Review saved.').addClass('cp-review-inline-status--ok');
+                CP._updateReviewProgress();
+            })
+            .fail(function (xhr) {
+                $status
+                    .text(CP._extractError(xhr, 'Unable to save this review right now.'))
+                    .removeClass('cp-review-inline-status--ok cp-review-inline-status--warn')
+                    .addClass('cp-review-inline-status--err');
+            });
+    };
+
+    CP._updateReviewProgress = function () {
+        var proposals = (CP.proposalSet && Array.isArray(CP.proposalSet.proposals)) ? CP.proposalSet.proposals : [];
+        var total = proposals.length;
+        var reviewed = 0;
+        proposals.forEach(function (proposal) {
+            var state = CP.proposalReviewState[proposal.proposal_id];
+            if (state && state.review_status && state.review_status !== 'pending') {
+                reviewed++;
+            }
+        });
+        if (total > 0) {
+            CP.$reviewProgress.text(reviewed + ' of ' + total + ' proposals reviewed');
+        } else {
+            CP.$reviewProgress.text('');
+        }
+        CP.$reviewCommitBtn.prop('disabled', !(total > 0 && reviewed === total) || CP._commitInFlight || CP._reviewCommitted);
+    };
+
+    CP._commitReviewedProposals = function () {
+        if (CP._commitInFlight || CP._reviewCommitted) {
+            return;
+        }
+
+        var proposals = (CP.proposalSet && Array.isArray(CP.proposalSet.proposals)) ? CP.proposalSet.proposals : [];
+        var commitTargets = [];
+        var commitProposals = [];
+        proposals.forEach(function (proposal) {
+            var state = CP.proposalReviewState[proposal.proposal_id];
+            if (!state) {
+                return;
+            }
+            if (state.review_status === 'accepted' || state.review_status === 'edited') {
+                var proposalForCommit = $.extend(true, {}, proposal);
+                if (state.review_status === 'edited' && state.doctor_edited_fields) {
+                    proposalForCommit.fields = $.extend(
+                        true,
+                        {},
+                        proposalForCommit.fields || {},
+                        state.doctor_edited_fields
+                    );
+                    proposalForCommit.doctor_edited_fields = $.extend(true, {}, state.doctor_edited_fields);
+                }
+                proposalForCommit.review_status = state.review_status;
+                commitTargets.push({
+                    proposal_id: proposal.proposal_id,
+                    review_status: state.review_status,
+                    doctor_edited_fields: state.doctor_edited_fields
+                });
+                commitProposals.push(proposalForCommit);
+            }
+        });
+
+        if (commitTargets.length === 0) {
+            CP.$reviewCommitStatus.text('No accepted proposals to commit.').removeClass('cp-review-inline-status--ok cp-review-inline-status--err').addClass('cp-review-inline-status--warn');
+            return;
+        }
+
+        var noun = commitTargets.length === 1 ? '1 proposal' : commitTargets.length + ' proposals';
+        if (!window.confirm('Commit ' + noun + ' to the chart? This cannot be undone.')) {
+            return;
+        }
+
+        CP._commitInFlight = true;
+        CP.$reviewCommitBtn.prop('disabled', true).text('Committing...');
+        CP.$reviewCommitStatus.text('Committing accepted updates...').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
+        var proposalSetPayload = $.extend(true, {}, CP.proposalSet || {});
+        proposalSetPayload.patient_pid = CP.pid;
+        proposalSetPayload.proposals = commitProposals;
+
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action: 'chart_commit',
+            pid: CP.pid,
+            proposal_set: JSON.stringify(proposalSetPayload)
+        }).done(function (data) {
+            var perProposal = [];
+            if (data && Array.isArray(data.results)) {
+                perProposal = data.results;
+            } else if (data && data.result && Array.isArray(data.result.results)) {
+                perProposal = data.result.results;
+            }
+
+            if (perProposal.length === 0) {
+                commitTargets.forEach(function (target) {
+                    var $card = CP.$reviewList.find('.cp-review-card[data-proposal-id="' + target.proposal_id + '"]');
+                    var $status = $card.find('.cp-review-inline-status');
+                    $status.text('Commit returned no per-proposal results.').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn').addClass('cp-review-inline-status--err');
+                });
+                return;
+            }
+
+            var resultByProposalId = {};
+            perProposal.forEach(function (entry) {
+                if (entry && entry.proposal_id) {
+                    resultByProposalId[String(entry.proposal_id)] = entry;
+                }
+            });
+
+            commitTargets.forEach(function (target) {
+                var $card = CP.$reviewList.find('.cp-review-card[data-proposal-id="' + target.proposal_id + '"]');
+                var $status = $card.find('.cp-review-inline-status');
+                var outcome = resultByProposalId[target.proposal_id] || {};
+                var status = (outcome.status || '').toString();
+                if (status === 'duplicate') {
+                    $status.text('Duplicate: update was already committed.').removeClass('cp-review-inline-status--ok cp-review-inline-status--err').addClass('cp-review-inline-status--warn');
+                } else if (status === 'failed') {
+                    $status.text(CP._cleanInlineText(outcome.error || 'Commit failed.')).removeClass('cp-review-inline-status--ok cp-review-inline-status--warn').addClass('cp-review-inline-status--err');
+                } else {
+                    var ts = outcome.committed_at_utc
+                        ? new Date(outcome.committed_at_utc).toLocaleString()
+                        : new Date().toLocaleString();
+                    $status.text('Updated by session summary • ' + ts)
+                        .attr('title', 'This chart field was updated by the AI session summary')
+                        .removeClass('cp-review-inline-status--warn cp-review-inline-status--err')
+                        .addClass('cp-review-inline-status--ok');
+                }
+            });
+        }).fail(function (xhr) {
+            var message = CP._extractError(xhr, 'Commit failed for this proposal set.');
+            commitTargets.forEach(function (target) {
+                var $card = CP.$reviewList.find('.cp-review-card[data-proposal-id="' + target.proposal_id + '"]');
+                var $status = $card.find('.cp-review-inline-status');
+                $status.text(message).removeClass('cp-review-inline-status--ok cp-review-inline-status--warn').addClass('cp-review-inline-status--err');
+            });
+        }).always(function () {
+            CP._commitInFlight = false;
+            CP._reviewCommitted = true;
+            CP.$reviewCommitBtn.prop('disabled', true).text('Commit Complete');
+            CP.$reviewCommitStatus.text('Commit finished. Review state has been locked.').removeClass('cp-review-inline-status--warn cp-review-inline-status--err').addClass('cp-review-inline-status--ok');
+            CP.$reviewList.find('button,input').prop('disabled', true);
+            CP.proposalReviewState = {};
+        });
+    };
+
     /* ── Helpers ────────────────────────────────────────────────────────── */
     CP._updateSessionBadge = function (type, text) {
         CP.$sessionBadge
@@ -1874,45 +3777,38 @@
     };
 
     CP._renderConfidence = function (signal, $target, status, fallback) {
-        var score, label, rationale, cls, text;
-        if (!$target || !$target.length) {
+        // Confidence display intentionally hidden from the doctor UI per product
+        // decision (2026-05-02): the 0-100 score was precision theater, and the
+        // verification-status badge already conveys "trust this output or not"
+        // without numeric noise. Signal is still computed server-side and emitted
+        // to Langfuse for ops; just not surfaced to the doctor.
+        if (CP.$confidenceBadge && CP.$confidenceBadge.length) {
+            CP.$confidenceBadge.prop('hidden', true).text('');
+        }
+        if (CP.$confidenceRationale && CP.$confidenceRationale.length) {
+            CP.$confidenceRationale.prop('hidden', true).text('');
+        }
+    };
+
+    CP._formatUsd = function (value) {
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+            return 'cost pending';
+        }
+        return '$' + value.toFixed(4);
+    };
+
+    CP._renderTraceMeta = function (traceMetadata) {
+        if (!CP.$traceMeta || !CP.$traceMeta.length) { return; }
+        if (!traceMetadata) {
+            CP.$traceMeta.prop('hidden', true).text('');
             return;
         }
-
-        status = status || (CP.briefingData && CP.briefingData.verification_status) || 'supported';
-        fallback = (typeof fallback === 'boolean') ? fallback : !!(CP.briefingData && CP.briefingData.used_fallback);
-
-        if (!signal || typeof signal.score !== 'number') {
-            signal = CP._fallbackConfidenceSignal(status, fallback);
-        }
-
-        score = Math.max(0, Math.min(100, Math.round(signal.score)));
-        label = CP._cleanInlineText(signal.label || '');
-        rationale = CP._cleanInlineText(signal.rationale || '');
-        cls = CP._confidenceClass(score);
-        text = 'Confidence ' + score + '/100';
-        if (label) {
-            text += ' · ' + label;
-        }
-
-        if ($target.is(CP.$confidenceBadge)) {
-            CP.$confidenceBadge
-                .removeClass('cp-confidence-badge--high cp-confidence-badge--moderate cp-confidence-badge--guarded cp-confidence-badge--low')
-                .addClass(cls)
-                .attr('title', rationale)
-                .text(text)
-                .prop('hidden', false);
-            CP.$confidenceRationale
-                .text(rationale)
-                .prop('hidden', rationale.length === 0);
-            return;
-        }
-
-        $('<span>')
-            .addClass('cp-confidence-badge ' + cls)
-            .attr('title', rationale)
-            .text(text)
-            .appendTo($target);
+        var model = traceMetadata.model_id || '–';
+        var cost = traceMetadata.estimated_cost_usd;
+        var costStr = (typeof cost === 'number' && Number.isFinite(cost))
+            ? '$' + cost.toFixed(4)
+            : 'cost pending';
+        CP.$traceMeta.text('Model: ' + model + ' Cost: ' + costStr).prop('hidden', false);
     };
 
     CP._renderMarkdownInto = function ($target, text) {
@@ -1927,11 +3823,19 @@
 
         return items
             .map(function (item) {
-                return CP._cleanInlineText(item);
+                /* Support both legacy plain strings and rich {text, reason, tier} objects. */
+                if (item && typeof item === 'object' && typeof item.text === 'string') {
+                    return {
+                        text:   CP._cleanInlineText(item.text),
+                        reason: typeof item.reason === 'string' ? item.reason.trim() : '',
+                        tier:   typeof item.tier === 'string' ? item.tier : '',
+                    };
+                }
+                return { text: CP._cleanInlineText(item), reason: '', tier: '' };
             })
-            .filter(function (text) {
-                var key = text.toLowerCase();
-                if (!text || seen[key]) {
+            .filter(function (entry) {
+                var key = entry.text.toLowerCase();
+                if (!entry.text || seen[key]) {
                     return false;
                 }
                 seen[key] = true;
@@ -1954,6 +3858,10 @@
 
         normalized = text
             .replace(/\r\n?/g, '\n')
+            .split('\n')
+            .map(function (line) { return CP._cleanBriefingLine(line); })
+            .join('\n')
+            .replace(/\n{3,}/g, '\n\n')
             // Normalize common bullet glyphs to markdown list bullets.
             .replace(/^\s*[•·▪◦●]\s+/gm, '- ')
             .replace(/^\s*[–—]\s+/gm, '- ')
@@ -1966,6 +3874,40 @@
             .trim();
 
         return normalized;
+    };
+
+    CP._cleanBriefingLine = function (line) {
+        var trimmed = String(line == null ? '' : line).replace(/\r/g, '');
+        var tableMatch;
+
+        trimmed = trimmed.replace(/\*\*/g, '').replace(/`/g, '');
+
+        if (/^\s*[-*_]{3,}\s*$/.test(trimmed)) {
+            return '';
+        }
+        if (/^\s*\|(?:\s*[-:]+\s*\|)+\s*$/.test(trimmed)) {
+            return '';
+        }
+
+        tableMatch = trimmed.match(/^\s*\|(.+)\|\s*$/);
+        if (tableMatch) {
+            var cells = tableMatch[1]
+                .split('|')
+                .map(function (cell) { return $.trim(cell.replace(/^"+|"+$/g, '')); })
+                .filter(function (cell) { return cell.length > 0; });
+            if (cells.length === 2) {
+                return '- ' + cells[0] + ': ' + cells[1];
+            }
+            if (cells.length > 2) {
+                return '- ' + cells.join(' | ');
+            }
+            return '';
+        }
+
+        trimmed = trimmed.replace(/^\s*#{1,6}\s+/, '### ');
+        trimmed = trimmed.replace(/^\s*["'`]+\s*/, '');
+        trimmed = trimmed.replace(/\s*["'`]+\s*$/, '');
+        return trimmed;
     };
 
     CP._renderFreshness = function (generatedAtUtc) {
@@ -2088,10 +4030,27 @@
             $('<h4 class="cp-briefing-card-header">').text(section.title).appendTo($card);
             var $body = $('<div class="cp-briefing-card-body">').appendTo($card);
 
+            // S18 (UI cleanup): for the "Clinical reminders" section emitted
+            // by buildSafeFallback, bullets arrive as "[PAST_DUE] Examination:
+            // Pap Smear". Strip the bracketed status prefix and convert it
+            // into a tier-classed bullet so the rail's color-tier system
+            // (red ⚠ for past_due, amber △ for due) carries the urgency
+            // visually instead of a noisy uppercase tag in the prose.
+            var isReminderSection = /^\s*clinical reminders?\b/i.test(String(section.title || ''));
+
             if (section.bullets.length > 0) {
-                var $list = $('<ul>').appendTo($body);
+                var $list = isReminderSection
+                    ? $('<ul class="cp-action-list">').appendTo($body)
+                    : $('<ul>').appendTo($body);
                 section.bullets.forEach(function (item) {
-                    $('<li>').text(item).appendTo($list);
+                    var $li = $('<li>');
+                    if (isReminderSection) {
+                        var rendered = CP._renderReminderBullet(item);
+                        $li.addClass('cp-tier-' + rendered.tier).text(rendered.text);
+                    } else {
+                        $li.text(item);
+                    }
+                    $li.appendTo($list);
                 });
             }
             if (section.paragraphs.length > 0) {
@@ -2100,6 +4059,144 @@
                 });
             }
         });
+    };
+
+    /*
+     * Parses a reminder bullet of the form "[STATUS] Category: Item" and
+     * returns the cleaned text (no bracketed prefix) plus a tier classifier
+     * matching the S1 color tiers:
+     *   past_due / overdue → critical (red ⚠)
+     *   due                → urgent  (amber △)
+     *   anything else      → standard (teal ◯)
+     * Bullets without a recognizable [STATUS] prefix pass through unchanged
+     * with tier=standard so the renderer stays defensive against future
+     * fallback prose changes.
+     */
+    CP._renderReminderBullet = function (raw) {
+        var text = String(raw == null ? '' : raw);
+        var match = text.match(/^\s*\[([A-Z_]+)\]\s*(.*)$/);
+        if (!match) {
+            return { text: text, tier: 'standard' };
+        }
+        var status = String(match[1]).toLowerCase();
+        var rest   = String(match[2] || '').trim();
+        var tier;
+        if (status === 'past_due' || status === 'overdue' || status === 'pastdue') {
+            tier = 'critical';
+        } else if (status === 'due') {
+            tier = 'urgent';
+        } else {
+            tier = 'standard';
+        }
+        return { text: rest === '' ? text : rest, tier: tier };
+    };
+
+    /*
+     * S12: structured-briefing renderer. Consumes the JSON payload directly
+     * from BriefingResponse.structured and produces three deterministic cards
+     * (TODAY / ATTENTION / KEY CONTEXT). Tier-color borders reuse the S1 CSS
+     * (cp-tier-{critical|urgent|standard}). Empty sections still render with
+     * a "no items" line so the layout is identical across LLM-success and
+     * deterministic-fallback paths — that's the structural-determinism
+     * guarantee.
+     */
+    CP._renderStructuredBriefing = function (structured) {
+        CP.$briefingText.empty();
+
+        var today      = Array.isArray(structured.today) ? structured.today : [];
+        var attention  = Array.isArray(structured.attention) ? structured.attention : [];
+        var keyContext = (structured.key_context && typeof structured.key_context === 'object')
+            ? structured.key_context
+            : {};
+
+        CP._renderStructuredCard('TODAY', today, 'No same-day attention items flagged from chart data.');
+        CP._renderStructuredCard('ATTENTION', attention, 'No visit-day attention items flagged from chart data.');
+        CP._renderStructuredKeyContextCard(keyContext);
+    };
+
+    CP._renderStructuredCard = function (title, items, emptyMessage) {
+        var $card = $('<section class="cp-briefing-card">').appendTo(CP.$briefingText);
+        $('<h4 class="cp-briefing-card-header">').text(title).appendTo($card);
+        var $body = $('<div class="cp-briefing-card-body">').appendTo($card);
+
+        if (!items || items.length === 0) {
+            $('<p>').text(emptyMessage).appendTo($body);
+            return;
+        }
+        var $list = $('<ul class="cp-action-list">').appendTo($body);
+        items.forEach(function (item) {
+            if (!item || typeof item !== 'object') { return; }
+            var tier = (typeof item.tier === 'string') ? item.tier : 'standard';
+            if (tier !== 'critical' && tier !== 'urgent' && tier !== 'standard') {
+                tier = 'standard';
+            }
+            var text = (typeof item.text === 'string') ? item.text : '';
+            var tierTitles = {
+                critical: 'Critical finding — requires immediate clinical assessment',
+                urgent:   'Attention — address during this visit',
+                standard: 'Routine — data gap or stale evidence to review'
+            };
+            $('<li>').addClass('cp-tier-' + tier).attr('title', tierTitles[tier] || '').text(text).appendTo($list);
+        });
+    };
+
+    CP._renderStructuredKeyContextCard = function (keyContext) {
+        var $card = $('<section class="cp-briefing-card">').appendTo(CP.$briefingText);
+        $('<h4 class="cp-briefing-card-header">').text('KEY CONTEXT').appendTo($card);
+        var $body = $('<div class="cp-briefing-card-body">').appendTo($card);
+
+        var anything = false;
+        var $list = $('<ul>').appendTo($body);
+
+        function addLine(label, value) {
+            if (!value) { return; }
+            anything = true;
+            var $li = $('<li>');
+            $('<strong>').text(label + ': ').appendTo($li);
+            $li.append(document.createTextNode(value));
+            $list.append($li);
+        }
+
+        var problems = Array.isArray(keyContext.active_problems) ? keyContext.active_problems : [];
+        if (problems.length > 0) {
+            addLine('Active problems', problems.join('; '));
+        }
+        var meds = Array.isArray(keyContext.active_meds) ? keyContext.active_meds : [];
+        if (meds.length > 0) {
+            addLine('Active medications', meds.join('; '));
+        }
+        var allergies = Array.isArray(keyContext.allergies) ? keyContext.allergies : [];
+        if (allergies.length > 0) {
+            var rendered = [];
+            allergies.forEach(function (a) {
+                if (a && typeof a.name === 'string' && a.name.length > 0) {
+                    var sev = (typeof a.severity === 'string') ? a.severity : 'unknown';
+                    rendered.push(a.name + ' (' + sev + ')');
+                }
+            });
+            if (rendered.length > 0) {
+                addLine('Allergies', rendered.join('; '));
+            }
+        }
+        if (keyContext.last_vitals && typeof keyContext.last_vitals === 'object') {
+            var v = keyContext.last_vitals;
+            var parts = [];
+            if (typeof v.bp === 'string' && v.bp.length > 0) { parts.push('BP ' + v.bp); }
+            if (typeof v.date === 'string' && v.date.length > 0) { parts.push('on ' + v.date); }
+            var line = parts.join(' ');
+            if (typeof v.trend_summary === 'string' && v.trend_summary.length > 0) {
+                line = (line.length > 0 ? line + ' — ' : '') + v.trend_summary;
+            }
+            if (line.length > 0) { addLine('Last vitals', line); }
+        }
+        if (typeof keyContext.last_encounter_date === 'string' && keyContext.last_encounter_date.length > 0) {
+            addLine('Last encounter', keyContext.last_encounter_date);
+        }
+
+        if (!anything) {
+            $list.remove();
+            $('<p>').text('No additional context recorded.').appendTo($body);
+        }
     };
 
     CP._deriveBriefingSections = function (text) {
@@ -2129,16 +4226,24 @@
 
         if (!normalized) {
             return [{
-                title: 'Clinical Summary',
+                title: '',
                 bullets: [],
                 paragraphs: ['No briefing content was generated.']
             }];
         }
 
         blocks = normalized.split(/\n{2,}/);
-        start('Clinical Summary');
+        // Default first section had a title 'Clinical Summary' which produced
+        // an always-empty (or near-empty) leading card with just the
+        // deterministic-fallback disclaimer. Suppress: any content emitted
+        // before the first explicit `Header:` line goes into a title-less
+        // section that the renderer skips when its bullets+paragraphs are
+        // either empty or only the disclaimer.
+        start('');
         blocks.forEach(function (block) {
-            var lines = block.split('\n').map(function (line) { return $.trim(line); }).filter(Boolean);
+            var lines = block.split('\n')
+                .map(function (line) { return $.trim(CP._cleanBriefingLine(line)); })
+                .filter(Boolean);
             var titleMatch;
             if (lines.length === 0) {
                 return;

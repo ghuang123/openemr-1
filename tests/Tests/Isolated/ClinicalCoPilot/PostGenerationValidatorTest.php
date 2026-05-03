@@ -178,15 +178,124 @@ final class PostGenerationValidatorTest extends TestCase
         $this->assertStringContainsString('not documented', strtolower($fallback));
     }
 
-    public function testSafeFallbackIncludesSuggestedPatientQuestions(): void
+    public function testSafeFallbackOmitsSuggestedQuestionsBlock(): void
     {
+        // The fallback prose previously inlined "Suggested patient questions:"
+        // which produced a duplicate UI section alongside the dedicated card.
+        // Removed 2026-05-02 — questions now flow only through
+        // VerifiedBundle::suggestedPatientQuestions() → cp-patient-questions-card.
         $bundle   = $this->makeVerifiedBundle(
             medications: [$this->med('Lisinopril', null, null)],
             allergies: [$this->allergy('Penicillin', null, null)],
         );
         $fallback = $this->validator->buildSafeFallback($bundle);
 
-        $this->assertStringContainsString('Suggested patient questions', $fallback);
+        $this->assertStringNotContainsString('Suggested patient questions', $fallback);
+    }
+
+    public function testSafeFallbackDeduplicatesMedicationLines(): void
+    {
+        $bundle = $this->makeVerifiedBundle(
+            medications: [
+                $this->med('amLODIPine 2.5 MG Oral Tablet', '2025-01-01', null, 1),
+                $this->med('amLODIPine 2.5 MG Oral Tablet', '2025-01-01', null, 2),
+            ],
+        );
+
+        $fallback = $this->validator->buildSafeFallback($bundle);
+        $count = substr_count($fallback, 'Medication: amLODIPine 2.5 MG Oral Tablet');
+
+        $this->assertSame(1, $count, 'Fallback should dedupe repeated medication rows.');
+    }
+
+    public function testSafeFallbackOmitsRecentVitalsSection(): void
+    {
+        // S18 (UI cleanup): the doctor-facing prose no longer renders the
+        // "Recent vitals:" block. Vitals values remain in the EvidenceBundle
+        // and the verifier still surfaces severe BP via CriticalVitalSign /
+        // ElevatedVitalSign claim flags — those drive the patient-questions
+        // card, not a bullet list of numbers.
+        $bundle = $this->makeVerifiedBundle(
+            vitals: [
+                'date' => '2026-01-01 00:00:00',
+                'bps' => 145,
+                'bpd' => 93,
+                'pulse' => 91,
+                'temperature' => 0,
+                'weight' => 195.8,
+                'BMI' => 30.3,
+            ],
+        );
+
+        $fallback = $this->validator->buildSafeFallback($bundle);
+
+        $this->assertStringNotContainsString('Recent vitals:', $fallback);
+        $this->assertStringNotContainsString('Blood pressure: 145/93 mmHg', $fallback);
+        $this->assertStringNotContainsString('Pulse: 91 bpm', $fallback);
+        $this->assertStringNotContainsString('Weight: 195.8 lbs', $fallback);
+        $this->assertStringNotContainsString('Trend (last 3 readings):', $fallback);
+    }
+
+    public function testSafeFallbackOmitsRecentEncounterSection(): void
+    {
+        // S18 (UI cleanup): "Recent encounter:" prose removed. The verifier
+        // still consumes encounter records to gate comparison-language
+        // claims (NoEncounterBaseline) — that's a behaviour test elsewhere.
+        $bundleWithEncounter = $this->makeVerifiedBundle(
+            encounters: [['id' => 1, 'date' => '2024-01-01', 'reason' => 'Check-up', 'facility' => null, 'provider_id' => null]],
+        );
+        $fallbackWithEncounter = $this->validator->buildSafeFallback($bundleWithEncounter);
+        $this->assertStringNotContainsString('Recent encounter:', $fallbackWithEncounter);
+        $this->assertStringNotContainsString('Most recent encounter:', $fallbackWithEncounter);
+        $this->assertStringNotContainsString('2024-01-01', $fallbackWithEncounter);
+
+        $bundleNoEncounter   = $this->makeVerifiedBundle(encounters: []);
+        $fallbackNoEncounter = $this->validator->buildSafeFallback($bundleNoEncounter);
+        $this->assertStringNotContainsString('No prior encounters visible', $fallbackNoEncounter);
+    }
+
+    public function testSafeFallbackOmitsClinicalSummaryDisclaimer(): void
+    {
+        // S18 (UI cleanup): the leading "Pre-visit chart summary
+        // (deterministic — LLM output did not pass validation):" disclaimer
+        // is no longer rendered. Verification status still flows through
+        // BriefingResponse.verification_status for ops/Langfuse.
+        $bundle = $this->makeVerifiedBundle(
+            medications: [$this->med('Lisinopril', null, null)],
+        );
+
+        $fallback = $this->validator->buildSafeFallback($bundle);
+
+        $this->assertStringNotContainsString('Pre-visit chart summary', $fallback);
+        $this->assertStringNotContainsString('did not pass validation', $fallback);
+        $this->assertStringNotContainsString('deterministic — LLM', $fallback);
+    }
+
+    public function testActiveProblemsOmitProblemPrefix(): void
+    {
+        // S18 (UI cleanup): the "Problem: " bullet prefix in the Active
+        // Problems block was redundant with the section header and produced
+        // visual noise. Bullets now lead with the cleaned title directly.
+        $bundle = $this->makeVerifiedBundle(
+            problems: [
+                [
+                    'id' => 1,
+                    'title' => 'Prediabetes (finding) (SNOMED:714628002)',
+                    'diagnosis' => null,
+                    'begdate' => null,
+                    'enddate' => null,
+                    'status' => null,
+                ],
+            ],
+        );
+
+        $fallback = $this->validator->buildSafeFallback($bundle);
+
+        $this->assertStringContainsString('Active problems:', $fallback);
+        $this->assertStringContainsString('• Prediabetes', $fallback);
+        $this->assertStringNotContainsString('• Problem:', $fallback);
+        $this->assertStringNotContainsString('SNOMED:714628002', $fallback);
+        $this->assertStringNotContainsString('Prediabetes (finding)', $fallback);
     }
 
     // -----------------------------------------------------------------
@@ -422,6 +531,48 @@ final class PostGenerationValidatorTest extends TestCase
     }
 
     // -----------------------------------------------------------------
+    // Rule 14 — undated-note assertion
+    // -----------------------------------------------------------------
+
+    public function testUndatedNoteAssertionFiresWhenLlmRestatesUndatedNote(): void
+    {
+        // Note has no date AND the LLM output echoes its content tokens
+        // ("hypertension diagnosed" — two long tokens) without any
+        // temporal-uncertainty qualifier in the same sentence.
+        $bundle = $this->makeVerifiedBundle(
+            notes: [
+                $this->note(id: 5, date: null, body: 'Patient hypertension diagnosed during prior visit.'),
+            ],
+        );
+        $output = 'Patient has hypertension diagnosed before recent care.';
+
+        $violations = $this->validator->validate($output, $bundle);
+
+        $kinds = array_map(static fn ($v) => $v->kind, $violations);
+        $this->assertContains(ViolationKind::UndatedNoteAssertion, $kinds,
+            'LLM restating undated-note content without temporal qualifier must fire UndatedNoteAssertion');
+    }
+
+    public function testNoFlagWhenNoteHasDate(): void
+    {
+        // Same content, but the note carries a date — the verifier already
+        // flags it for date-qualification, but UndatedNoteAssertion must NOT
+        // fire because temporal qualification is possible.
+        $bundle = $this->makeVerifiedBundle(
+            notes: [
+                $this->note(id: 5, date: '2024-06-15', body: 'Patient hypertension diagnosed during prior visit.'),
+            ],
+        );
+        $output = 'Patient has hypertension diagnosed before recent care.';
+
+        $violations = $this->validator->validate($output, $bundle);
+
+        $kinds = array_map(static fn ($v) => $v->kind, $violations);
+        $this->assertNotContains(ViolationKind::UndatedNoteAssertion, $kinds,
+            'A dated note must not trigger UndatedNoteAssertion');
+    }
+
+    // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
 
@@ -488,6 +639,17 @@ final class PostGenerationValidatorTest extends TestCase
             'reaction_title'      => $reactionTitle,
             'severity'            => null,
             'verification_status' => null,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function note(int $id, ?string $date, string $body): array
+    {
+        return [
+            'id'           => $id,
+            'date'         => $date,
+            'body'         => $body,
+            'encounter_id' => null,
         ];
     }
 }

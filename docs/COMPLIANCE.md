@@ -90,6 +90,15 @@ discipline today; a typed attribute whitelist is a near-term hardening item.
 | Backups (DB, Langfuse) | Operator-defined | Volumes encrypted at rest is operator's responsibility |
 | CI artifacts | No | Eval runs use synthetic personas only |
 
+### New tables introduced in this feature branch
+
+| Data store | Contents | PHI? | Where it lives | Encryption |
+|---|---|---|---|---|
+| `copilot_session` | Session metadata (pid, user_id, timestamps, status) | Indirect (links to PHI but no clinical content) | Local OpenEMR DB | None (metadata only) |
+| `copilot_transcript_event` | **Raw voice transcript of doctor-patient dialogue** | **YES — clinical content. HIGHEST NEW PHI RISK SURFACE introduced this session.** | Local OpenEMR DB | None today; **requires BAA before any real-data deployment** |
+| `copilot_proposal_review` | Doctor accept/edit/reject decisions per AI proposal, including the doctor's edited values | Yes — chart-content adjacent | Local OpenEMR DB | None today |
+| `copilot_chart_audit` | Encrypted before/after values for every chart write, plus user_id, timestamp, trace_id | Yes — but stored encrypted | Local OpenEMR DB | **AES-256 via CryptoGen** |
+
 ---
 
 ## 4. Three Postures, Mapped to Data Sensitivity
@@ -197,6 +206,7 @@ This memo must be revisited when any of the following occurs:
 - Observability surface expands beyond the whitelist in §5
 - Any external audit (SOC 2, HITRUST) is undertaken
 - Acquisition diligence begins formally
+- Any new DB table or service that stores clinical conversation content or chart-write audit data is added — reassess PHI flow table and encryption posture
 
 ---
 

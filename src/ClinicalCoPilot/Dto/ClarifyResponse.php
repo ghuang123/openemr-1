@@ -26,10 +26,24 @@ final readonly class ClarifyResponse
      *                                                 LLM output passed all validator rules.
      * @param string        $promptVersion            Prompt registry version.
      * @param bool          $usedFallback             True when deterministic fallback was used.
-     * @param array{score: int, label: string, rationale: string} $confidenceSignal
+     * @param array{score: int, label: string, rationale: string, definition_version: string, source: string} $confidenceSignal
      *        Deterministic confidence signal derived from verifier status, chart gaps,
      *        and fallback usage.
-     * @param array{input_tokens: int, output_tokens: int, latency_ms: float, model_id: string, trace_id: string|null} $traceMetadata
+     * @param array{
+     *   input_tokens: int,
+     *   output_tokens: int,
+     *   total_tokens: int,
+     *   latency_ms: float,
+     *   model_id: string,
+     *   estimated_cost_usd: float|null,
+     *   trace_id: string|null,
+     *   trace_schema_version?: string,
+     *   request_type?: string,
+     *   copilot_request_id?: string,
+     *   copilot_workflow_session_id?: string,
+     *   parent_request_id?: string|null,
+     *   turn_index?: int
+     * } $traceMetadata
      */
     public function __construct(
         public string $answer,
@@ -50,8 +64,22 @@ final readonly class ClarifyResponse
      *     clinician_actions: list<string>,
      *     prompt_version: string,
      *     used_fallback: bool,
-     *     confidence_signal: array{score: int, label: string, rationale: string},
-     *     trace_metadata: array{input_tokens: int, output_tokens: int, latency_ms: float, model_id: string, trace_id: string|null}
+     *     confidence_signal: array{score: int, label: string, rationale: string, definition_version: string, source: string},
+     *     trace_metadata: array{
+     *       input_tokens: int,
+     *       output_tokens: int,
+     *       total_tokens: int,
+     *       latency_ms: float,
+     *       model_id: string,
+     *       estimated_cost_usd: float|null,
+     *       trace_id: string|null,
+     *       trace_schema_version?: string,
+     *       request_type?: string,
+     *       copilot_request_id?: string,
+     *       copilot_workflow_session_id?: string,
+     *       parent_request_id?: string|null,
+     *       turn_index?: int
+     *     }
      * }
      */
     public function toArray(): array

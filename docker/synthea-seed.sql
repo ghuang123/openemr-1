@@ -7,11 +7,14 @@
 
 -- Idempotent: skips patients whose pubpid already exists.
 
+SET @saved_sql_mode := @@sql_mode;
+SET sql_mode = REPLACE(REPLACE(@@sql_mode, 'STRICT_TRANS_TABLES,', ''), 'STRICT_TRANS_TABLES', '');
+
 -- ====== Patient 1/30: Particia Paucek (SYN-745D686B) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-745D686B', 'Particia', 'Paucek', '1962-01-02', 'Female', '784 Steuber Forge Unit 75', 'Stoneham', 'Massachusetts', '02180', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-745D686B');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-745D686B');
 
 -- 4 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Acetaminophen 325 MG Oral Tablet', '2016-10-23', '2016-10-30', 'admin', 1, NOW());
@@ -41,12 +44,44 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2024-03-12', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-01-31', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-02-06', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-02-12', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2020-02-18', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-02-23', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 4 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-03-18', 'complete', 'SYN-LAB-4548-4', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-03-18', '2025-03-18', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '4548-4', 'Hemoglobin A1c', '2025-03-18', '', '%', '6.4', '4.0-5.6', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-03-18', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-03-18', '2025-03-18', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2025-03-18', '', 'mg/dL', '68.4', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-03-12', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-03-12', '2024-03-12', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2024-03-12', '', 'mg/dL', '204.5', '0-199', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-03-12', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-03-12', '2024-03-12', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2024-03-12', '', 'mg/dL', '49.8', '40-99', 'high', 'final');
+
 
 -- ====== Patient 2/30: Heriberto Hettinger (SYN-6493C260) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-6493C260', 'Heriberto', 'Hettinger', '1993-09-21', 'Male', '527 Langosh Well', 'Worcester', 'Massachusetts', '01607', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-6493C260');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-6493C260');
 
 -- 1 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'sodium fluoride 0.0272 MG/MG Oral Gel', '2024-12-17', '2024-12-17', 'admin', 1, NOW());
@@ -69,12 +104,33 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2021-12-14', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 4 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-11-27', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-11-30', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2024-12-03', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2024-12-03', '113', 'Td (adult)  5 Lf tetanus toxoid  preservative free  adsorbed', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 2 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-12-03', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-12-03', '2024-12-03', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2024-12-03', '', 'mg/dL', '177.7', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-12-03', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-12-03', '2024-12-03', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2024-12-03', '', 'mg/dL', '51.9', '40-99', 'high', 'final');
+
 
 -- ====== Patient 3/30: Marcelo Heidenreich (SYN-58140390) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-58140390', 'Marcelo', 'Heidenreich', '1996-08-29', 'Male', '384 Stoltenberg Lodge', 'Freetown', 'Massachusetts', '00000', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-58140390');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-58140390');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Loratadine 5 MG Chewable Tablet', '1997-11-13', NULL, 'admin', 1, NOW());
@@ -112,12 +168,22 @@ SET @vform := LAST_INSERT_ID();
 UPDATE forms SET form_id = @vform WHERE id = @vform;
 INSERT INTO form_vitals (id, date, pid, bps, bpd, pulse, weight, height, BMI) VALUES (@vform, '2025-12-25', @pid, 119, 79, 85, 177.3, 68.2, 26.8);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-11-03', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-11-03', '43', 'Hep B  adult', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-12-15', '43', 'Hep B  adult', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-07-06', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-07-06', '43', 'Hep B  adult', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
 
 -- ====== Patient 4/30: Olimpia Schoen (SYN-DFAD70B7) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-DFAD70B7', 'Olimpia', 'Schoen', '1974-12-17', 'Female', '529 Rice Landing Unit 3', 'Lowell', 'Massachusetts', '01850', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-DFAD70B7');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-DFAD70B7');
 
 -- 3 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'sodium fluoride 0.0272 MG/MG Oral Gel', '2017-01-11', '2017-01-11', 'admin', 1, NOW());
@@ -142,12 +208,44 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2026-01-13', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-12-27', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-12-27', '113', 'Td (adult)  5 Lf tetanus toxoid  preservative free  adsorbed', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-12-27', '52', 'Hep A  adult', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-01-01', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-01-05', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 4 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-12-23', 'complete', 'SYN-LAB-4548-4', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-12-23', '2025-12-23', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '4548-4', 'Hemoglobin A1c', '2025-12-23', '', '%', '6.1', '4.0-5.6', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-12-23', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-12-23', '2025-12-23', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2025-12-23', '', 'mg/dL', '96.2', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-12-17', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-12-17', '2024-12-17', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2024-12-17', '', 'mg/dL', '209.4', '0-199', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-12-17', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-12-17', '2024-12-17', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2024-12-17', '', 'mg/dL', '60.2', '40-99', 'high', 'final');
+
 
 -- ====== Patient 5/30: Jewel Mayer (SYN-0A42EE5E) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-0A42EE5E', 'Jewel', 'Mayer', '1964-04-03', 'Male', '761 Ratke Esplanade Apt 42', 'Worcester', 'Massachusetts', '01609', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-0A42EE5E');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-0A42EE5E');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Simvastatin 10 MG Oral Tablet', '2006-05-05', '2025-08-09', 'admin', 1, NOW());
@@ -174,12 +272,49 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2025-06-21', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-06-03', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-06-09', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-06-15', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-06-21', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2020-06-26', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '1', '0', 'Type 2 Diabetes', NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 5 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-08-09', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-08-09', '2025-08-09', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2025-08-09', '', 'mg/dL', '113.1', '70-99', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-08-09', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-08-09', '2025-08-09', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2025-08-09', '', 'mg/dL', '171.2', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-08-09', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-08-09', '2025-08-09', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2025-08-09', '', 'mg/dL', '56.1', '40-99', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-07-25', 'complete', 'SYN-LAB-4548-4', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-07-25', '2025-07-25', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '4548-4', 'Hemoglobin A1c', '2025-07-25', '', '%', '6.9', '4.0-5.6', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-08-02', 'complete', 'SYN-LAB-3094-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-08-02', '2024-08-02', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '3094-0', 'BUN', '2024-08-02', '', 'mg/dL', '17.5', '7-20', '', 'final');
+
 
 -- ====== Patient 6/30: Theda Herzog (SYN-C058F52A) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-C058F52A', 'Theda', 'Herzog', '1967-07-11', 'Female', '484 Marvin Path', 'Boylston', 'Massachusetts', '00000', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-C058F52A');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-C058F52A');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Simvastatin 10 MG Oral Tablet', '2009-07-14', '2025-07-10', 'admin', 1, NOW());
@@ -206,12 +341,49 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2025-03-04', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-01-17', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-08-15', '121', 'zoster vaccine  live', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-01-16', '121', 'zoster vaccine  live', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-01-16', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-08-14', '113', 'Td (adult)  5 Lf tetanus toxoid  preservative free  adsorbed', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 5 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-07-10', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-07-10', '2025-07-10', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2025-07-10', '', 'mg/dL', '78.2', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-07-10', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-07-10', '2025-07-10', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2025-07-10', '', 'mg/dL', '180.8', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-07-10', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-07-10', '2025-07-10', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2025-07-10', '', 'mg/dL', '79.6', '40-99', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-03-04', 'complete', 'SYN-LAB-4548-4', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-03-04', '2025-03-04', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '4548-4', 'Hemoglobin A1c', '2025-03-04', '', '%', '3.3', '4.0-5.6', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-02-27', 'complete', 'SYN-LAB-3094-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-02-27', '2024-02-27', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '3094-0', 'BUN', '2024-02-27', '', 'mg/dL', '17.0', '7-20', '', 'final');
+
 
 -- ====== Patient 7/30: Hoa Pfannerstill (SYN-CD6BFE89) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-CD6BFE89', 'Hoa', 'Pfannerstill', '1986-12-02', 'Female', '499 Farrell Crossroad Unit 56', 'Quincy', 'Massachusetts', '02186', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-CD6BFE89');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-CD6BFE89');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', '{7 (ethinyl estradiol 0.035 MG / norgestimate 0.18 MG Oral Tablet) / 7 (ethinyl estradiol 0.035 MG / norgestimate 0.215 MG Oral Tablet) / 7 (ethinyl estradiol 0.035 MG / norgestimate 0.25 MG Oral Tablet) / 7 (inert ingredients 1 MG Oral Tablet) } Pack [Trinessa 28 Day]', '2015-11-19', '2016-11-13', 'admin', 1, NOW());
@@ -238,12 +410,34 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2025-01-21', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-02-13', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-02-13', '113', 'Td (adult)  5 Lf tetanus toxoid  preservative free  adsorbed', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2020-01-07', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2020-03-10', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-02-16', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 2 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-02-20', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-02-20', '2024-02-20', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2024-02-20', '', 'mg/dL', '171.1', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-02-20', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-02-20', '2024-02-20', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2024-02-20', '', 'mg/dL', '57.4', '40-99', 'high', 'final');
+
 
 -- ====== Patient 8/30: Carmen Pantoja (SYN-9F58219C) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-9F58219C', 'Carmen', 'Pantoja', '1953-02-13', 'Female', '233 Reilly Center Unit 32', 'Longmeadow', 'Massachusetts', '01106', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-9F58219C');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-9F58219C');
 
 -- 4 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Amoxicillin 250 MG / Clavulanate 125 MG Oral Tablet', '2016-09-05', '2016-09-25', 'admin', 1, NOW());
@@ -269,12 +463,44 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2024-06-14', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-04-29', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-05-05', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-05-11', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-05-11', '133', 'Pneumococcal conjugate PCV 13', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-05-17', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 4 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-06-20', 'complete', 'SYN-LAB-4548-4', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-06-20', '2025-06-20', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '4548-4', 'Hemoglobin A1c', '2025-06-20', '', '%', '6.1', '4.0-5.6', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-06-20', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-06-20', '2025-06-20', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2025-06-20', '', 'mg/dL', '82.1', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-06-14', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-06-14', '2024-06-14', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2024-06-14', '', 'mg/dL', '142.2', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-06-14', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-06-14', '2024-06-14', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2024-06-14', '', 'mg/dL', '55.5', '40-99', 'high', 'final');
+
 
 -- ====== Patient 9/30: Dortha Brakus (SYN-08ED9178) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-08ED9178', 'Dortha', 'Brakus', '1953-11-26', 'Female', '747 Champlin Camp Suite 66', 'Hingham', 'Massachusetts', '02043', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-08ED9178');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-08ED9178');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'sodium fluoride 0.0272 MG/MG Oral Gel', '2019-03-07', '2019-03-07', 'admin', 1, NOW());
@@ -301,12 +527,34 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2025-04-06', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-02-09', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-02-15', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-02-21', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-02-21', '133', 'Pneumococcal conjugate PCV 13', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2020-02-27', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 2 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-03-27', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-03-27', '2025-03-27', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2025-03-27', '', 'mg/dL', '136.2', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-03-27', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-03-27', '2025-03-27', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2025-03-27', '', 'mg/dL', '54.9', '40-99', 'high', 'final');
+
 
 -- ====== Patient 10/30: Riley Gleichner (SYN-BE5925E0) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-BE5925E0', 'Riley', 'Gleichner', '1965-10-02', 'Male', '716 Windler Approach Apt 93', 'Worcester', 'Massachusetts', '01583', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-BE5925E0');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-BE5925E0');
 
 -- 1 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'sodium fluoride 0.0272 MG/MG Oral Gel', '2019-11-09', '2019-11-09', 'admin', 1, NOW());
@@ -335,12 +583,44 @@ SET @vform := LAST_INSERT_ID();
 UPDATE forms SET form_id = @vform WHERE id = @vform;
 INSERT INTO form_vitals (id, date, pid, bps, bpd, pulse, weight, height, BMI) VALUES (@vform, '2025-11-29', @pid, 133, 88, 100, 232.6, 73.5, 30.2);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-10-08', '121', 'zoster vaccine  live', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-10-08', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-10-08', '113', 'Td (adult)  5 Lf tetanus toxoid  preservative free  adsorbed', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-10-14', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-10-20', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 4 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-11-29', 'complete', 'SYN-LAB-4548-4', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-11-29', '2025-11-29', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '4548-4', 'Hemoglobin A1c', '2025-11-29', '', '%', '6.2', '4.0-5.6', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-11-29', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-11-29', '2025-11-29', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2025-11-29', '', 'mg/dL', '73.6', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-11-23', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-11-23', '2024-11-23', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2024-11-23', '', 'mg/dL', '179.5', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-11-23', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-11-23', '2024-11-23', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2024-11-23', '', 'mg/dL', '57.8', '40-99', 'high', 'final');
+
 
 -- ====== Patient 11/30: Gabriel Paucek (SYN-8B1B2CF1) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-8B1B2CF1', 'Gabriel', 'Paucek', '1965-09-16', 'Female', '225 Weber Common Suite 12', 'Shrewsbury', 'Massachusetts', '00000', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-8B1B2CF1');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-8B1B2CF1');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', '21 DAY ethinyl estradiol 0.000625 MG/HR / etonogestrel 0.005 MG/HR Vaginal System [NuvaRing]', '2015-09-10', '2016-09-04', 'admin', 1, NOW());
@@ -367,12 +647,44 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2025-11-13', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-09-22', '121', 'zoster vaccine  live', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-09-22', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-09-22', '113', 'Td (adult)  5 Lf tetanus toxoid  preservative free  adsorbed', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-09-28', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-10-04', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 4 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-11-20', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-11-20', '2025-11-20', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2025-11-20', '', 'mg/dL', '96.4', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-11-20', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-11-20', '2025-11-20', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2025-11-20', '', 'mg/dL', '174.9', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-11-20', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-11-20', '2025-11-20', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2025-11-20', '', 'mg/dL', '65.2', '40-99', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-11-13', 'complete', 'SYN-LAB-4548-4', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-11-13', '2025-11-13', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '4548-4', 'Hemoglobin A1c', '2025-11-13', '', '%', '6.3', '4.0-5.6', 'high', 'final');
+
 
 -- ====== Patient 12/30: Renay Runolfsson (SYN-E4882106) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-E4882106', 'Renay', 'Runolfsson', '1950-05-01', 'Female', '920 Zemlak Trail', 'Randolph', 'Massachusetts', '02368', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-E4882106');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-E4882106');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Hydrochlorothiazide 25 MG Oral Tablet', '2015-07-27', '2016-08-01', 'admin', 1, NOW());
@@ -405,12 +717,44 @@ SET @vform := LAST_INSERT_ID();
 UPDATE forms SET form_id = @vform WHERE id = @vform;
 INSERT INTO form_vitals (id, date, pid, bps, bpd, pulse, weight, height, BMI) VALUES (@vform, '2025-09-22', @pid, 124, 60, 60, 161.4, 64.0, 27.7);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-08-01', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-08-01', '33', 'pneumococcal polysaccharide vaccine  23 valent', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-08-07', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-08-13', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-08-19', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 4 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-09-22', 'complete', 'SYN-LAB-4548-4', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-09-22', '2025-09-22', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '4548-4', 'Hemoglobin A1c', '2025-09-22', '', '%', '5.9', '4.0-5.6', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-09-22', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-09-22', '2025-09-22', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2025-09-22', '', 'mg/dL', '66.6', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-09-16', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-09-16', '2024-09-16', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2024-09-16', '', 'mg/dL', '141.4', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-09-16', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-09-16', '2024-09-16', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2024-09-16', '', 'mg/dL', '61.2', '40-99', 'high', 'final');
+
 
 -- ====== Patient 13/30: Dwight Leannon (SYN-D1294180) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-D1294180', 'Dwight', 'Leannon', '1987-07-27', 'Male', '325 Mertz Spur', 'Beverly', 'Massachusetts', '01915', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-D1294180');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-D1294180');
 
 -- 3 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'sodium fluoride 0.0272 MG/MG Oral Gel', '2018-10-22', '2018-10-22', 'admin', 1, NOW());
@@ -435,12 +779,44 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2026-01-16', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-10-08', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-10-08', '113', 'Td (adult)  5 Lf tetanus toxoid  preservative free  adsorbed', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-02-01', '207', 'COVID-19  mRNA  LNP-S  PF  100 mcg/0.5mL dose or 50 mcg/0.25mL dose', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-03-01', '207', 'COVID-19  mRNA  LNP-S  PF  100 mcg/0.5mL dose or 50 mcg/0.25mL dose', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-10-11', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 4 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-10-14', 'complete', 'SYN-LAB-4548-4', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-10-14', '2024-10-14', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '4548-4', 'Hemoglobin A1c', '2024-10-14', '', '%', '5.8', '4.0-5.6', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-10-14', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-10-14', '2024-10-14', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2024-10-14', '', 'mg/dL', '94.1', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-10-14', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-10-14', '2024-10-14', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2024-10-14', '', 'mg/dL', '298.6', '0-199', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-10-14', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-10-14', '2024-10-14', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2024-10-14', '', 'mg/dL', '50.7', '40-99', 'high', 'final');
+
 
 -- ====== Patient 14/30: Carolyne Schuster (SYN-545EDADF) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-545EDADF', 'Carolyne', 'Schuster', '1960-03-24', 'Female', '745 Gusikowski Dale Apt 45', 'Ware', 'Massachusetts', '01082', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-545EDADF');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-545EDADF');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Simvastatin 10 MG Oral Tablet', '2010-04-15', '2025-06-26', 'admin', 1, NOW());
@@ -467,12 +843,39 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2025-07-03', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-04-28', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-05-04', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-05-10', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-05-16', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2020-05-21', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 3 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-06-26', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-06-26', '2025-06-26', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2025-06-26', '', 'mg/dL', '88.0', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-06-26', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-06-26', '2025-06-26', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2025-06-26', '', 'mg/dL', '158.0', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-06-26', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-06-26', '2025-06-26', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2025-06-26', '', 'mg/dL', '77.8', '40-99', 'high', 'final');
+
 
 -- ====== Patient 15/30: Mónica Robles (SYN-8774F49B) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-8774F49B', 'Mónica', 'Robles', '1969-01-07', 'Female', '672 Blanda Skyway', 'Palmer', 'Massachusetts', '01095', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-8774F49B');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-8774F49B');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Acetaminophen 325 MG Oral Tablet', '2018-10-14', '2018-11-03', 'admin', 1, NOW());
@@ -505,12 +908,44 @@ SET @vform := LAST_INSERT_ID();
 UPDATE forms SET form_id = @vform WHERE id = @vform;
 INSERT INTO form_vitals (id, date, pid, bps, bpd, pulse, weight, height, BMI) VALUES (@vform, '2026-02-24', @pid, 151, 88, 74, 153.2, 60.1, 29.8);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-01-31', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-10-23', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-10-30', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-01-08', '121', 'zoster vaccine  live', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-01-08', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 4 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2026-02-24', 'complete', 'SYN-LAB-4548-4', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2026-02-24', '2026-02-24', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '4548-4', 'Hemoglobin A1c', '2026-02-24', '', '%', '6.4', '4.0-5.6', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2026-02-24', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2026-02-24', '2026-02-24', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2026-02-24', '', 'mg/dL', '83.4', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-02-18', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-02-18', '2025-02-18', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2025-02-18', '', 'mg/dL', '190.5', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-02-18', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-02-18', '2025-02-18', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2025-02-18', '', 'mg/dL', '62.9', '40-99', 'high', 'final');
+
 
 -- ====== Patient 16/30: Leon Grimes (SYN-67E69603) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-67E69603', 'Leon', 'Grimes', '2022-08-26', 'Male', '1013 O''Connell Lane Suite 2', 'Lynn', 'Massachusetts', '01902', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-67E69603');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-67E69603');
 
 -- 3 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Loratadine 5 MG Chewable Tablet', '2024-02-19', NULL, 'admin', 1, NOW());
@@ -546,12 +981,22 @@ SET @vform := LAST_INSERT_ID();
 UPDATE forms SET form_id = @vform WHERE id = @vform;
 INSERT INTO form_vitals (id, date, pid, bps, bpd, pulse, weight, height, BMI) VALUES (@vform, '2026-01-30', @pid, 122, 69, 90, 33.1, 39.3, 15.1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2022-08-26', '08', 'Hep B  adolescent or pediatric', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2022-09-30', '08', 'Hep B  adolescent or pediatric', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2022-12-02', '49', 'Hib (PRP-OMP)', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2022-12-02', '119', 'rotavirus  monovalent', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2022-12-02', '10', 'IPV', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
 
 -- ====== Patient 17/30: Otha Durgan (SYN-D1BF6C84) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-D1BF6C84', 'Otha', 'Durgan', '1969-06-18', 'Male', '1096 Ruecker Track', 'Medford', 'Massachusetts', '02155', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-D1BF6C84');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-D1BF6C84');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'ferrous sulfate 325 MG Oral Tablet', '2009-07-01', NULL, 'admin', 1, NOW());
@@ -584,12 +1029,49 @@ SET @vform := LAST_INSERT_ID();
 UPDATE forms SET form_id = @vform WHERE id = @vform;
 INSERT INTO form_vitals (id, date, pid, bps, bpd, pulse, weight, height, BMI) VALUES (@vform, '2025-07-23', @pid, 119, 76, 66, 256.6, 72.3, 34.5);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-07-12', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-06-19', '121', 'zoster vaccine  live', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-06-19', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2020-06-24', '121', 'zoster vaccine  live', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2020-06-24', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 5 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-07-23', 'complete', 'SYN-LAB-4548-4', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-07-23', '2025-07-23', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '4548-4', 'Hemoglobin A1c', '2025-07-23', '', '%', '6.2', '4.0-5.6', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-07-23', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-07-23', '2025-07-23', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2025-07-23', '', 'mg/dL', '83.6', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-07-23', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-07-23', '2025-07-23', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2025-07-23', '', 'mg/dL', '140.1', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-07-23', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-07-23', '2025-07-23', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2025-07-23', '', 'mg/dL', '31.5', '40-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-08-20', 'complete', 'SYN-LAB-3094-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-08-20', '2024-08-20', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '3094-0', 'BUN', '2024-08-20', '', 'mg/dL', '8.5', '7-20', '', 'final');
+
 
 -- ====== Patient 18/30: Ronald Maggio (SYN-C1977187) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-C1977187', 'Ronald', 'Maggio', '2024-10-19', 'Male', '751 Heidenreich Camp', 'Acton', 'Massachusetts', '00000', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-C1977187');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-C1977187');
 
 -- 4 medical problems
 INSERT IGNORE INTO lists (pid, type, title, diagnosis, begdate, user, activity, date) VALUES (@pid, 'medical_problem', 'Medication review due (situation)', 'SNOMED:314529007', '2024-10-19', 'admin', 1, NOW());
@@ -614,12 +1096,22 @@ SET @vform := LAST_INSERT_ID();
 UPDATE forms SET form_id = @vform WHERE id = @vform;
 INSERT INTO form_vitals (id, date, pid, bps, bpd, pulse, weight, height) VALUES (@vform, '2025-12-27', @pid, 123, 89, 99, 23.8, 32.3);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2024-10-19', '08', 'Hep B  adolescent or pediatric', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2024-11-23', '08', 'Hep B  adolescent or pediatric', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2025-01-25', '49', 'Hib (PRP-OMP)', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2025-01-25', '119', 'rotavirus  monovalent', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2025-01-25', '10', 'IPV', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
 
 -- ====== Patient 19/30: Lekisha Bosco (SYN-CD42752C) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-CD42752C', 'Lekisha', 'Bosco', '1990-03-23', 'Female', '725 Lemke Gate Apt 1', 'Natick', 'Massachusetts', '00000', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-CD42752C');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-CD42752C');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Terfenadine 60 MG Oral Tablet', '1991-01-15', NULL, 'admin', 1, NOW());
@@ -657,12 +1149,44 @@ SET @vform := LAST_INSERT_ID();
 UPDATE forms SET form_id = @vform WHERE id = @vform;
 INSERT INTO form_vitals (id, date, pid, bps, bpd, pulse, weight, height, BMI) VALUES (@vform, '2025-04-18', @pid, 142, 117, 69, 178.4, 64.4, 30.2);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-03-03', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-03-09', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-03-15', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2020-03-20', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-03-26', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 4 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-04-18', 'complete', 'SYN-LAB-4548-4', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-04-18', '2025-04-18', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '4548-4', 'Hemoglobin A1c', '2025-04-18', '', '%', '6.1', '4.0-5.6', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-04-18', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-04-18', '2025-04-18', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2025-04-18', '', 'mg/dL', '98.5', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-04-12', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-04-12', '2024-04-12', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2024-04-12', '', 'mg/dL', '177.6', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-04-12', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-04-12', '2024-04-12', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2024-04-12', '', 'mg/dL', '51.8', '40-99', 'high', 'final');
+
 
 -- ====== Patient 20/30: Petrina Douglas (SYN-38ED4F59) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-38ED4F59', 'Petrina', 'Douglas', '2003-04-18', 'Female', '277 Yost Street Apt 18', 'Waltham', 'Massachusetts', '02472', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-38ED4F59');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-38ED4F59');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Fexofenadine hydrochloride 30 MG Oral Tablet', '2003-07-06', NULL, 'admin', 1, NOW());
@@ -700,12 +1224,22 @@ SET @vform := LAST_INSERT_ID();
 UPDATE forms SET form_id = @vform WHERE id = @vform;
 INSERT INTO form_vitals (id, date, pid, bps, bpd, pulse, weight, height, BMI) VALUES (@vform, '2025-06-20', @pid, 115, 81, 71, 126.8, 64.1, 21.7);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-05-13', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-05-13', '62', 'HPV  quadrivalent', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-05-19', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-05-25', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-05-31', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
 
 -- ====== Patient 21/30: Caterina Mante (SYN-40E96868) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-40E96868', 'Caterina', 'Mante', '2022-10-14', 'Female', '598 Donnelly Divide', 'Milton', 'Massachusetts', '02186', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-40E96868');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-40E96868');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Ibuprofen 100 MG Oral Tablet', '2024-11-02', '2024-11-16', 'admin', 1, NOW());
@@ -732,12 +1266,22 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2025-09-26', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2022-10-14', '08', 'Hep B  adolescent or pediatric', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2022-11-18', '08', 'Hep B  adolescent or pediatric', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2023-01-20', '49', 'Hib (PRP-OMP)', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2023-01-20', '119', 'rotavirus  monovalent', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2023-01-20', '10', 'IPV', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
 
 -- ====== Patient 22/30: Cyrstal Labadie (SYN-AB5841F7) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-AB5841F7', 'Cyrstal', 'Labadie', '1954-12-18', 'Female', '491 Luettgen Approach Suite 97', 'Leominster', 'Massachusetts', '01420', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-AB5841F7');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-AB5841F7');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Simvastatin 10 MG Oral Tablet', '2007-03-10', '2025-06-07', 'admin', 1, NOW());
@@ -764,12 +1308,39 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2025-05-31', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-04-09', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-04-09', '113', 'Td (adult)  5 Lf tetanus toxoid  preservative free  adsorbed', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-04-15', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-04-21', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-04-27', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 3 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-06-07', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-06-07', '2025-06-07', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2025-06-07', '', 'mg/dL', '69.3', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-06-07', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-06-07', '2025-06-07', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2025-06-07', '', 'mg/dL', '172.8', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-06-07', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-06-07', '2025-06-07', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2025-06-07', '', 'mg/dL', '44.9', '40-99', 'high', 'final');
+
 
 -- ====== Patient 23/30: Eleni Wisoky (SYN-A49D2226) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-A49D2226', 'Eleni', 'Wisoky', '1984-03-05', 'Female', '432 Hyatt Rapid Suite 26', 'New Bedford', 'Massachusetts', '02745', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-A49D2226');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-A49D2226');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', '{24 (drospirenone 3 MG / ethinyl estradiol 0.02 MG Oral Tablet) / 4 (inert ingredients 1 MG Oral Tablet) } Pack [Yaz 28 Day]', '2015-07-10', '2016-07-04', 'admin', 1, NOW());
@@ -796,12 +1367,34 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2025-05-21', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-05-21', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-03-29', '208', 'COVID-19  mRNA  LNP-S  PF  30 mcg/0.3 mL dose', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-04-19', '208', 'COVID-19  mRNA  LNP-S  PF  30 mcg/0.3 mL dose', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-05-24', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2023-03-13', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 2 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2021-05-24', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2021-05-24', '2021-05-24', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2021-05-24', '', 'mg/dL', '153.2', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2021-05-24', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2021-05-24', '2021-05-24', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2021-05-24', '', 'mg/dL', '58.2', '40-99', 'high', 'final');
+
 
 -- ====== Patient 24/30: Percy Doyle (SYN-5B3BB272) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-5B3BB272', 'Percy', 'Doyle', '2025-09-08', 'Male', '730 Blick Camp Suite 95', 'Boston', 'Massachusetts', '02128', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-5B3BB272');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-5B3BB272');
 
 -- 1 medical problems
 INSERT IGNORE INTO lists (pid, type, title, diagnosis, begdate, user, activity, date) VALUES (@pid, 'medical_problem', 'Medication review due (situation)', 'SNOMED:314529007', '2025-09-08', 'admin', 1, NOW());
@@ -823,12 +1416,22 @@ SET @vform := LAST_INSERT_ID();
 UPDATE forms SET form_id = @vform WHERE id = @vform;
 INSERT INTO form_vitals (id, date, pid, bps, bpd, pulse, weight, height) VALUES (@vform, '2026-02-16', @pid, 109, 86, 90, 17.0, 26.4);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2025-09-08', '08', 'Hep B  adolescent or pediatric', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2025-10-13', '08', 'Hep B  adolescent or pediatric', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2025-12-15', '49', 'Hib (PRP-OMP)', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2025-12-15', '119', 'rotavirus  monovalent', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2025-12-15', '10', 'IPV', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
 
 -- ====== Patient 25/30: Hipolito Heller (SYN-97FC013F) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-97FC013F', 'Hipolito', 'Heller', '1960-11-26', 'Male', '271 Ziemann Neck', 'Grafton', 'Massachusetts', '00000', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-97FC013F');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-97FC013F');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Acetaminophen 21.7 MG/ML / Dextromethorphan Hydrobromide 1 MG/ML / doxylamine succinate 0.417 MG/ML Oral Solution', '2017-01-14', '2017-01-25', 'admin', 1, NOW());
@@ -855,12 +1458,44 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2025-12-20', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-12-24', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-01-06', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-01-12', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2020-01-18', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-01-23', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 4 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2026-02-21', 'complete', 'SYN-LAB-4548-4', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2026-02-21', '2026-02-21', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '4548-4', 'Hemoglobin A1c', '2026-02-21', '', '%', '5.9', '4.0-5.6', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2026-02-21', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2026-02-21', '2026-02-21', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2026-02-21', '', 'mg/dL', '98.7', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2026-02-21', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2026-02-21', '2026-02-21', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2026-02-21', '', 'mg/dL', '292.7', '0-199', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2026-02-21', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2026-02-21', '2026-02-21', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2026-02-21', '', 'mg/dL', '58.1', '40-99', 'high', 'final');
+
 
 -- ====== Patient 26/30: Cameron Bailey (SYN-4457C89C) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-4457C89C', 'Cameron', 'Bailey', '1973-06-25', 'Male', '255 Sauer Manor', 'Plymouth', 'Massachusetts', '02360', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-4457C89C');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-4457C89C');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'amLODIPine 2.5 MG Oral Tablet', '2015-07-13', '2016-07-18', 'admin', 1, NOW());
@@ -893,12 +1528,44 @@ SET @vform := LAST_INSERT_ID();
 UPDATE forms SET form_id = @vform WHERE id = @vform;
 INSERT INTO form_vitals (id, date, pid, bps, bpd, pulse, weight, height, BMI) VALUES (@vform, '2025-09-08', @pid, 144, 93, 91, 195.8, 67.4, 30.3);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-07-18', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-07-24', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-07-30', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-08-05', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2020-08-10', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 4 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-09-08', 'complete', 'SYN-LAB-4548-4', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-09-08', '2025-09-08', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '4548-4', 'Hemoglobin A1c', '2025-09-08', '', '%', '6.1', '4.0-5.6', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-09-08', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-09-08', '2025-09-08', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2025-09-08', '', 'mg/dL', '75.7', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2023-08-28', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2023-08-28', '2023-08-28', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2023-08-28', '', 'mg/dL', '151.0', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2023-08-28', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2023-08-28', '2023-08-28', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2023-08-28', '', 'mg/dL', '55.2', '40-99', 'high', 'final');
+
 
 -- ====== Patient 27/30: Celsa Torphy (SYN-A4C62207) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-A4C62207', 'Celsa', 'Torphy', '2000-01-26', 'Female', '691 Herman Annex', 'Salisbury', 'Massachusetts', '01952', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-A4C62207');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-A4C62207');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'nitrofurantoin  macrocrystals 25 MG / nitrofurantoin  monohydrate 75 MG Oral Capsule', '2016-04-22', '2016-04-23', 'admin', 1, NOW());
@@ -925,12 +1592,22 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2025-03-19', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-03-15', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-03-21', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-03-27', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-04-28', '207', 'COVID-19  mRNA  LNP-S  PF  100 mcg/0.5mL dose or 50 mcg/0.25mL dose', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-05-26', '207', 'COVID-19  mRNA  LNP-S  PF  100 mcg/0.5mL dose or 50 mcg/0.25mL dose', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
 
 -- ====== Patient 28/30: Orlando Bergstrom (SYN-45D4E12B) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-45D4E12B', 'Orlando', 'Bergstrom', '2024-04-05', 'Male', '656 O''Reilly Skyway', 'Cambridge', 'Massachusetts', '02142', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-45D4E12B');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-45D4E12B');
 
 -- 2 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Loratadine 5 MG Chewable Tablet', '2025-08-06', NULL, 'admin', 1, NOW());
@@ -964,12 +1641,22 @@ SET @vform := LAST_INSERT_ID();
 UPDATE forms SET form_id = @vform WHERE id = @vform;
 INSERT INTO form_vitals (id, date, pid, bps, bpd, pulse, weight, height) VALUES (@vform, '2025-09-12', @pid, 124, 76, 89, 24.9, 31.9);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2024-04-05', '08', 'Hep B  adolescent or pediatric', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2024-05-10', '08', 'Hep B  adolescent or pediatric', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2024-07-12', '49', 'Hib (PRP-OMP)', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2024-07-12', '119', 'rotavirus  monovalent', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2024-07-12', '10', 'IPV', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
 
 -- ====== Patient 29/30: Kazuko Rath (SYN-21D0E966) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-21D0E966', 'Kazuko', 'Rath', '1973-05-10', 'Female', '885 Predovic Club Unit 28', 'Springfield', 'Massachusetts', '01020', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-21D0E966');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-21D0E966');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', 'Vitamin B12 5 MG/ML Injectable Solution', '2013-05-23', NULL, 'admin', 1, NOW());
@@ -1002,12 +1689,44 @@ SET @vform := LAST_INSERT_ID();
 UPDATE forms SET form_id = @vform WHERE id = @vform;
 INSERT INTO form_vitals (id, date, pid, bps, bpd, pulse, weight, height, BMI) VALUES (@vform, '2025-08-28', @pid, 119, 72, 68, 185.6, 68.7, 27.6);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2016-06-02', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2017-06-08', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-06-14', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2019-06-20', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2020-06-25', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 4 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-08-28', 'complete', 'SYN-LAB-4548-4', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-08-28', '2025-08-28', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '4548-4', 'Hemoglobin A1c', '2025-08-28', '', '%', '6.2', '4.0-5.6', 'high', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2025-08-28', 'complete', 'SYN-LAB-2339-0', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2025-08-28', '2025-08-28', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2339-0', 'Glucose', '2025-08-28', '', 'mg/dL', '65.0', '70-99', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2023-07-13', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2023-07-13', '2023-07-13', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2023-07-13', '', 'mg/dL', '138.2', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2023-07-13', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2023-07-13', '2023-07-13', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2023-07-13', '', 'mg/dL', '59.4', '40-99', 'high', 'final');
+
 
 -- ====== Patient 30/30: Stacie Dooley (SYN-3F8DCA81) ======
 SET @next_pid := (SELECT COALESCE(MAX(pid), 0) + 1 FROM patient_data WHERE pid > 0);
 INSERT IGNORE INTO patient_data (pid, pubpid, fname, lname, DOB, sex, street, city, state, postal_code, hipaa_allowemail, hipaa_allowsms, date, uuid)
   VALUES (@next_pid, 'SYN-3F8DCA81', 'Stacie', 'Dooley', '1992-11-09', 'Female', '283 Fahey Byway', 'Springfield', 'Massachusetts', '01020', 'NO', 'NO', NOW(), UNHEX(REPLACE(UUID(), '-', '')));
-SET @pid := (SELECT pid FROM patient_data WHERE pubpid = 'SYN-3F8DCA81');
+SET @pid := (SELECT MIN(pid) FROM patient_data WHERE pubpid = 'SYN-3F8DCA81');
 
 -- 5 medications
 INSERT IGNORE INTO lists (pid, type, title, begdate, enddate, user, activity, date) VALUES (@pid, 'medication', '{28 (norethindrone 0.35 MG Oral Tablet) } Pack [Errin 28 Day]', '2016-06-22', '2017-06-17', 'admin', 1, NOW());
@@ -1034,3 +1753,27 @@ INSERT INTO form_encounter (date, reason, pid, provider_id, facility_id, pc_cati
 SET @enc := LAST_INSERT_ID();
 INSERT INTO forms (date, encounter, form_name, form_id, pid, user, authorized) VALUES ('2025-04-14', @enc, 'New Patient Encounter', @enc, @pid, 'admin', 1);
 
+-- 5 immunizations
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2018-01-15', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-01-18', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2021-03-15', '212', 'COVID-19 vaccine  vector-nr  rS-Ad26  PF  0.5 mL', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2022-06-13', '140', 'Influenza  split virus  trivalent  PF', NOW());
+INSERT IGNORE INTO immunizations (patient_id, administered_date, cvx_code, note, create_date) VALUES (@pid, '2024-01-22', '140', 'Influenza  split virus  trivalent  PF', NOW());
+
+-- history_data (social/family hx) — INSERT + ON DUPLICATE KEY UPDATE
+INSERT INTO history_data (pid, date, tobacco, alcohol, exercise_patterns, relatives_diabetes, relatives_high_blood_pressure, history_mother, history_father) VALUES (@pid, NOW(), NULL, NULL, 'Sedentary (Synthea)', '0', '0', NULL, NULL) ON DUPLICATE KEY UPDATE tobacco=VALUES(tobacco), alcohol=VALUES(alcohol), exercise_patterns=VALUES(exercise_patterns), relatives_diabetes=VALUES(relatives_diabetes), relatives_high_blood_pressure=VALUES(relatives_high_blood_pressure), history_mother=VALUES(history_mother), history_father=VALUES(history_father);
+
+-- 2 lab results
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-01-22', 'complete', 'SYN-LAB-2093-3', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-01-22', '2024-01-22', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2093-3', 'Total Cholesterol', '2024-01-22', '', 'mg/dL', '183.3', '0-199', '', 'final');
+INSERT INTO procedure_order (provider_id, patient_id, encounter_id, date_ordered, order_status, control_id, lab_id, order_priority, specimen_type, specimen_location, specimen_volume, clinical_hx) VALUES (1, @pid, 0, '2024-01-22', 'complete', 'SYN-LAB-2085-9', 0, '', '', '', '', '');
+SET @po_id := LAST_INSERT_ID();
+INSERT INTO procedure_report (procedure_order_id, date_collected, date_report, report_status, specimen_num) VALUES (@po_id, '2024-01-22', '2024-01-22', 'final', '');
+SET @pr_id := LAST_INSERT_ID();
+INSERT INTO procedure_result (procedure_report_id, result_data_type, result_code, result_text, date, facility, units, result, `range`, abnormal, result_status) VALUES (@pr_id, 'N', '2085-9', 'HDL Cholesterol', '2024-01-22', '', 'mg/dL', '55.3', '40-99', 'high', 'final');
+
+
+SET sql_mode = @saved_sql_mode;

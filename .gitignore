@@ -50,3 +50,13 @@ docker/development-easy-redis/docker-compose.override.yml
 .gemini/
 .claude/
 *.skill
+ai-interviewer/__pycache__/
+ai-interviewer/.venv/
+ai-interviewer/.env
+
+# Clinical Co-Pilot eval — diff.md is a per-run local artifact, never committed.
+# expected_outcomes.md and run_*.json ARE committed (golden snapshot + audit trail).
+output/evals/diff.md
+output/evals/diff_*.md
+.env.railway
+.worktrees/

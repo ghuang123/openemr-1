@@ -26,16 +26,22 @@ use OpenEMR\ClinicalCoPilot\Cache\BriefingCache;
 use OpenEMR\ClinicalCoPilot\Dto\BriefingResponse;
 use OpenEMR\ClinicalCoPilot\Dto\ClarifyResponse;
 use OpenEMR\ClinicalCoPilot\Dto\SessionResponse;
-use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\Exception\BudgetExhaustedException;
+use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetAllocator;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceInterface;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
-use OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient;
+use OpenEMR\ClinicalCoPilot\Llm\LlmResponse;
+use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use OpenEMR\ClinicalCoPilot\Llm\PromptRegistry;
 use OpenEMR\ClinicalCoPilot\Observability\ObservabilityServiceInterface;
+use OpenEMR\ClinicalCoPilot\Render\BriefingTemplate;
 use OpenEMR\ClinicalCoPilot\Session\CoPilotSessionManager;
 use OpenEMR\ClinicalCoPilot\Validation\PostGenerationValidator;
 use OpenEMR\ClinicalCoPilot\Verification\VerificationLayer;
 use OpenEMR\ClinicalCoPilot\Verification\VerificationStatus;
+use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\SemConv\TraceAttributes;
 use OpenTelemetry\SemConv\TraceAttributeValues;
@@ -45,7 +51,22 @@ final class CoPilotService
 {
     private const AGENT_NAME = 'clinical_copilot';
     private const AGENT_DESCRIPTION = 'OpenEMR physician pre-visit briefing and clarification assistant';
-    private const LLM_PROVIDER_NAME = 'openrouter';
+    private const LLM_PROVIDER_NAME = 'anthropic';
+    private const TRACE_SCHEMA_VERSION = '1.0.0';
+    private const ALLOWED_EVENT_NAMES = [
+        'clinical_copilot.verification_blocked',
+        'clinical_copilot.fallback_used',
+        'clinical_copilot.clarify_fallback_without_llm',
+        'clinical_copilot.cache_lookup',
+        'clinical_copilot.cache_hit',
+        'clinical_copilot.cache_miss',
+        'clinical_copilot.cache_stale_schema',
+        'clinical_copilot.validator_violation_detected',
+        'clinical_copilot.briefing_generated',
+        'clinical_copilot.clarify_generated',
+        'clinical_copilot.token_budget_overflow',
+        'clinical_copilot.token_budget_exhausted',
+    ];
 
     private static function semConvAttr(string $name, string $fallback): string
     {
@@ -79,14 +100,102 @@ final class CoPilotService
 
     public function __construct(
         private readonly CoPilotSessionManager  $sessionManager,
-        private readonly EvidenceAssembler       $evidenceAssembler,
+        // Parameter name retained as $evidenceAssembler — every existing call
+        // site uses the named-argument form `evidenceAssembler:`. Widening the
+        // type from EvidenceAssembler to EvidenceSourceInterface is
+        // non-breaking; renaming the parameter would break ALL named-arg call
+        // sites, which is exactly what this 2-phase rollout exists to avoid.
+        private readonly EvidenceSourceInterface $evidenceAssembler,
         private readonly VerificationLayer       $verificationLayer,
-        private readonly OpenRouterClient        $llmClient,
+        private readonly AnthropicClient          $llmClient,
         private readonly PostGenerationValidator $validator,
         private readonly LoggerInterface         $logger,
         private readonly ObservabilityServiceInterface $observability,
+        // Track 7 #1 Phase 2.1: required token-budget allocator. Inserted
+        // before the existing optional params so the position-based contract
+        // PHP enforces (required-before-optional) is preserved. All known
+        // call sites use named-argument form, so no positional callers break.
+        private readonly TokenBudgetAllocator $tokenBudgetAllocator,
         private readonly ?BriefingCache          $cache = null,
+        // Track 1 Phase 2.2: optional factory for span-attribute tagging.
+        // Null in legacy unit tests; populated by REST/AJAX entry points.
+        private readonly ?EvidenceSourceFactory $evidenceSourceFactory = null,
     ) {}
+
+    /**
+     * Returns the factory-resolved evidence source identifier (sql|fhir),
+     * or 'sql' as a safe default when no factory was injected. The result is
+     * always a member of the closed enum so it is PHI-clean for span tagging.
+     *
+     * @return 'sql'|'fhir'
+     */
+    private function resolvedEvidenceSource(): string
+    {
+        return $this->evidenceSourceFactory?->lastResolved() ?? 'sql';
+    }
+
+    /**
+     * Applies the deterministic token-budget allocator to the verified
+     * bundle's evidence and returns a new VerifiedBundle wrapping the
+     * compressed evidence. Emits the 6 telemetry attributes + overflow
+     * event from the source spec. On Critical-tier exhaustion, throws
+     * VerificationBlockedException(CannotAnswer) so callers route to the
+     * existing fallback pattern.
+     *
+     * @param 'briefing'|'clarify' $requestType
+     */
+    private function applyTokenBudget(VerifiedBundle $bundle, string $requestType): VerifiedBundle
+    {
+        $totalBudget = $this->tokenBudgetAllocator->config()->chartTokenBudget();
+        try {
+            $budgeted = $this->tokenBudgetAllocator->allocate($bundle->evidence, $totalBudget);
+        } catch (BudgetExhaustedException $e) {
+            $this->addSafeEvent('clinical_copilot.token_budget_exhausted', [
+                'openemr.copilot.request_type' => $requestType,
+                'openemr.copilot.token_budget.total' => $e->totalBudget,
+                'openemr.copilot.token_budget.critical_consumed' => $e->criticalConsumed,
+                'openemr.copilot.token_budget.heuristic_version' => \OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenCounter::VERSION,
+            ]);
+            $this->logger->warning('ClinicalCoPilot: token budget exhausted by Critical slices', [
+                'request_type'      => $requestType,
+                'total_budget'      => $e->totalBudget,
+                'critical_consumed' => $e->criticalConsumed,
+            ]);
+            throw new VerificationBlockedException(
+                status: VerificationStatus::CannotAnswer,
+                message: 'Chart context exceeds the configured token budget; route to manual review.',
+                previous: $e,
+            );
+        }
+
+        $report = $budgeted->report;
+        $this->setSafeCurrentSpanAttributes([
+            'openemr.copilot.token_budget.total' => $report->totalBudget,
+            'openemr.copilot.token_budget.consumed' => $report->consumed,
+            'openemr.copilot.token_budget.compressed_slices' => implode(',', $report->compressedSlices),
+            'openemr.copilot.token_budget.dropped_slices' => implode(',', $report->droppedSlices),
+            'openemr.copilot.token_budget.overflow' => $report->overflow,
+            'openemr.copilot.token_budget.heuristic_version' => $report->heuristicVersion,
+        ]);
+        if ($report->overflow) {
+            $this->addSafeEvent('clinical_copilot.token_budget_overflow', [
+                'openemr.copilot.request_type' => $requestType,
+                'openemr.copilot.token_budget.total' => $report->totalBudget,
+                'openemr.copilot.token_budget.consumed' => $report->consumed,
+                'openemr.copilot.token_budget.dropped_slices' => implode(',', $report->droppedSlices),
+            ]);
+        }
+
+        // Re-wrap the verified bundle around the budgeted evidence; status
+        // and flags carry forward unchanged (compression never changes the
+        // chart's verification posture).
+        return new VerifiedBundle(
+            evidence: $budgeted->bundle,
+            status: $bundle->status,
+            flags: $bundle->flags,
+            promptVersion: $bundle->promptVersion,
+        );
+    }
 
     /**
      * Issues a short-lived co-pilot session token bound to the given user and patient.
@@ -127,6 +236,8 @@ final class CoPilotService
         return $this->observability->trace(
             'clinical_copilot.briefing',
             function () use ($token, $userId, $pid): BriefingResponse {
+                $requestId = $this->newRequestId();
+                $workflowSessionId = $this->buildWorkflowSessionId($token, $userId, $pid);
                 $this->observability->trace(
                     'clinical_copilot.session.validate',
                     fn() => $this->sessionManager->validate($token, $userId, $pid),
@@ -142,20 +253,30 @@ final class CoPilotService
                 );
                 $bundle = $this->observability->trace(
                     'clinical_copilot.verification.run',
-                    fn() => $this->verificationLayer->verify($evidence),
+                    fn() => $this->verificationLayer->verify($evidence, $pid),
                     ['openemr.copilot.request_type' => 'briefing'],
                     self::spanKind('KIND_INTERNAL'),
                 );
 
                 $suggestedQuestions = $bundle->suggestedPatientQuestions();
-                $this->observability->setCurrentSpanAttributes([
+                $this->setSafeCurrentSpanAttributes([
+                    'openemr.copilot.trace_schema_version' => self::TRACE_SCHEMA_VERSION,
+                    'openemr.copilot.request_id' => $requestId,
+                    'openemr.copilot.workflow_session_id' => $workflowSessionId,
+                    'openemr.copilot.turn_index' => 0,
                     'openemr.copilot.verification_status' => $bundle->status->value,
                     'openemr.copilot.flag_count' => count($bundle->flags),
                     'openemr.copilot.suggested_question_count' => count($suggestedQuestions),
+                    // PHI-clean closed-set tag emitted by Track 1 factory.
+                    'openemr.copilot.evidence_source' => $this->resolvedEvidenceSource(),
+                    // Langfuse Sessions: groups briefing + clarify under one
+                    // session timeline in the Langfuse UI. The workflow_session_id
+                    // is sha256(token|userId|pid), already stable across turns.
+                    'langfuse.session.id' => $workflowSessionId,
                 ]);
 
                 if ($bundle->status === VerificationStatus::CannotAnswer) {
-                    $this->observability->addEvent('clinical_copilot.verification_blocked', [
+                    $this->addSafeEvent('clinical_copilot.verification_blocked', [
                         'openemr.copilot.verification_status' => $bundle->status->value,
                     ]);
 
@@ -169,14 +290,38 @@ final class CoPilotService
                 $evidenceHash  = $evidence->evidenceHash();
                 $promptVersion = PromptRegistry::getVersion();
                 if ($this->cache !== null) {
+                    $this->addSafeEvent('clinical_copilot.cache_lookup', [
+                        'openemr.copilot.request_type' => 'briefing',
+                    ]);
                     $cached = $this->cache->get($pid, $evidenceHash, $promptVersion);
                     if ($cached !== null) {
+                        $cachedTraceSchemaVersion = is_string(($cached['trace_metadata']['trace_schema_version'] ?? null))
+                            ? (string) $cached['trace_metadata']['trace_schema_version']
+                            : '';
+                        if ($cachedTraceSchemaVersion !== self::TRACE_SCHEMA_VERSION) {
+                            $this->addSafeEvent('clinical_copilot.cache_stale_schema', [
+                                'openemr.copilot.request_type' => 'briefing',
+                                'openemr.copilot.cached_trace_schema_version' => $cachedTraceSchemaVersion,
+                                'openemr.copilot.trace_schema_version' => self::TRACE_SCHEMA_VERSION,
+                            ]);
+                            $cached = null;
+                        }
+                    }
+                    if ($cached !== null) {
+                        $cachedTraceId = is_string(($cached['trace_metadata']['trace_id'] ?? null))
+                            ? $cached['trace_metadata']['trace_id']
+                            : null;
+                        $this->addSafeEvent('clinical_copilot.cache_hit', [
+                            'openemr.copilot.request_type' => 'briefing',
+                            'openemr.copilot.cache_hit' => true,
+                            'openemr.copilot.cache_source_trace_id' => $cachedTraceId,
+                        ]);
                         $this->logger->info('ClinicalCoPilot: briefing served from cache', [
                             'pid'            => $pid,
                             'evidence_hash'  => substr($evidenceHash, 0, 8),
                             'prompt_version' => $promptVersion,
                         ]);
-                        $this->observability->setCurrentSpanAttributes([
+                        $this->setSafeCurrentSpanAttributes([
                             'openemr.copilot.cache_hit' => true,
                         ]);
                         $cachedUsedFallback = (bool) ($cached['used_fallback'] ?? false);
@@ -201,7 +346,15 @@ final class CoPilotService
                             verificationStatus: is_string($cached['verification_status'] ?? null)
                                 ? $cached['verification_status'] : $bundle->status->value,
                             suggestedPatientQuestions: is_array($cached['suggested_patient_questions'] ?? null)
-                                ? $cached['suggested_patient_questions'] : $suggestedQuestions,
+                                ? array_values(array_filter(
+                                    $cached['suggested_patient_questions'],
+                                    // Normalise legacy cache entries (plain strings) to the rich
+                                    // {text, reason, tier} shape introduced with the tooltip feature.
+                                    // New entries are already objects; old strings are dropped since
+                                    // the reason field is unavailable from cached data.
+                                    static fn(mixed $q): bool => is_array($q) && isset($q['text'])
+                                ))
+                                : $suggestedQuestions,
                             clinicianActions: $cachedActions,
                             promptVersion: $promptVersion,
                             usedFallback: $cachedUsedFallback,
@@ -210,44 +363,139 @@ final class CoPilotService
                             confidenceSignal: $confidenceSignal,
                             traceMetadata: array_merge(
                                 is_array($cached['trace_metadata'] ?? null) ? $cached['trace_metadata'] : [],
-                                ['cached' => true],
+                                [
+                                    'cached' => true,
+                                    'trace_schema_version' => self::TRACE_SCHEMA_VERSION,
+                                    'request_type' => 'briefing',
+                                    'copilot_request_id' => $requestId,
+                                    'copilot_workflow_session_id' => $workflowSessionId,
+                                    'turn_index' => 0,
+                                    'cache_source_trace_id' => $cachedTraceId,
+                                ],
                             ),
+                            structured: is_array($cached['structured'] ?? null)
+                                ? $cached['structured']
+                                : null,
                         );
                     }
+                    $this->addSafeEvent('clinical_copilot.cache_miss', [
+                        'openemr.copilot.request_type' => 'briefing',
+                        'openemr.copilot.cache_hit' => false,
+                    ]);
                 }
 
-                $chartBlock = PromptRegistry::buildChartDataBlock($bundle);
-                $messages   = [
-                    ['role' => 'system', 'content' => PromptRegistry::buildBriefingSystemPrompt()],
-                    ['role' => 'user', 'content' => $chartBlock],
-                ];
+                // Track 7 #1 Phase 2.1: enforce the chart-context token budget.
+                // Compresses oversized slices in tier order; throws on Critical
+                // exhaustion (routed to CannotAnswer below).
+                $bundle = $this->applyTokenBudget($bundle, 'briefing');
+
+                // S12: structured-output path is on by default for the
+                // hackathon. Set COPILOT_BRIEFING_JSON_SCHEMA_ENABLED=0 to opt
+                // back into the legacy free-prose path.
+                $jsonSchemaEnabled = $this->isJsonSchemaBriefingEnabled();
+                $structuredPayload = null;
+                if ($jsonSchemaEnabled) {
+                    $messages = PromptRegistry::buildBriefingMessages($bundle);
+                    $schema   = PromptRegistry::getBriefingSchema();
+                } else {
+                    $chartBlock = PromptRegistry::buildChartDataBlock($bundle);
+                    $messages   = [
+                        ['role' => 'system', 'content' => PromptRegistry::buildBriefingSystemPrompt()],
+                        ['role' => 'user', 'content' => $chartBlock],
+                    ];
+                    $schema = null;
+                }
 
                 $llmResponse = $this->observability->trace(
                     'clinical_copilot.llm.complete',
-                    fn() => $this->llmClient->complete($messages),
+                    function () use ($messages, $schema): LlmResponse {
+                        $resp = $this->llmClient->complete($messages, $schema);
+                        // Set gen_ai.* token/model attributes on THIS span so Langfuse
+                        // classifies it as a GENERATION and infers cost correctly.
+                        // Must be inside the callback — the span is closed when trace() returns.
+                        // Strip any date suffix (e.g. "-20250514") from the Anthropic model ID
+                        // so it matches the model config entry in the Langfuse UI
+                        // (which is registered as "claude-sonnet-4-6", not "claude-sonnet-4-6-20250514").
+                        $langfuseModel = preg_replace('/-\d{8}$/', '', str_replace('.', '-', $resp->modelId))
+                            ?? str_replace('.', '-', $resp->modelId);
+                        $attrs = [
+                            self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $langfuseModel,
+                            self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $langfuseModel,
+                            self::semConvAttr('GEN_AI_USAGE_INPUT_TOKENS', 'gen_ai.usage.input_tokens') => $resp->inputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_OUTPUT_TOKENS', 'gen_ai.usage.output_tokens') => $resp->outputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_PROMPT_TOKENS', 'gen_ai.usage.prompt_tokens') => $resp->inputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_COMPLETION_TOKENS', 'gen_ai.usage.completion_tokens') => $resp->outputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_TOTAL_TOKENS', 'gen_ai.usage.total_tokens') => $resp->inputTokens + $resp->outputTokens,
+                        ];
+                        if ($resp->costUsd !== null) {
+                            $attrs['openemr.copilot.estimated_cost_usd'] = $resp->costUsd;
+                            // Langfuse reads gen_ai.usage.cost from OTel spans to bypass
+                            // the model registry lookup and show cost directly in the UI.
+                            // Confirmed working attribute per Langfuse issue #11030.
+                            // (The previously used usage.total_cost / usage.input_cost /
+                            // usage.output_cost names are not recognized by Langfuse OTel.)
+                            $attrs['gen_ai.usage.cost'] = $resp->costUsd;
+                        }
+                        $this->observability->setCurrentSpanAttributes($attrs);
+                        return $resp;
+                    },
                     [
                         'openemr.copilot.request_type' => 'briefing',
                         'gen_ai.system' => self::LLM_PROVIDER_NAME,
                         self::semConvAttr('GEN_AI_OPERATION_NAME', 'gen_ai.operation.name') => self::semConvValue('GEN_AI_OPERATION_NAME_CHAT', 'chat'),
+                        'openemr.copilot.briefing_schema_enabled' => $jsonSchemaEnabled,
                     ],
                     self::spanKind('KIND_CLIENT'),
                 );
 
-                $violations = $this->observability->trace(
-                    'clinical_copilot.validation.post_generation',
-                    fn() => $this->validator->validate($llmResponse->text, $bundle),
-                    ['openemr.copilot.request_type' => 'briefing'],
-                    self::spanKind('KIND_INTERNAL'),
-                );
-                $usedFallback = count($violations) > 0;
-                $briefingText = $usedFallback
-                    ? $this->observability->trace(
-                        'clinical_copilot.fallback.build',
-                        fn() => $this->validator->buildSafeFallback($bundle),
+                if ($jsonSchemaEnabled) {
+                    $structuredPayload = $this->decodeStructuredPayload($llmResponse->text);
+                    $structuredViolations = $this->observability->trace(
+                        'clinical_copilot.validation.structured',
+                        fn() => $this->validator->validateStructured($structuredPayload, $bundle),
                         ['openemr.copilot.request_type' => 'briefing'],
                         self::spanKind('KIND_INTERNAL'),
-                    )
-                    : $llmResponse->text;
+                    );
+                    $structuredOk = count($structuredViolations) === 0 && is_array($structuredPayload);
+                    if (!$structuredOk) {
+                        $structuredPayload = $this->validator->buildSafeFallbackStructured($bundle);
+                    }
+                    $renderedText = (new BriefingTemplate())->render($structuredPayload);
+                    // Belt-and-suspenders: run the prose validator on the
+                    // RENDERED text. Tier-color and item bullets pass cleanly;
+                    // any leaked urgency phrasing is still caught.
+                    $violations = $this->observability->trace(
+                        'clinical_copilot.validation.post_generation',
+                        fn() => $this->validator->validate($renderedText, $bundle),
+                        ['openemr.copilot.request_type' => 'briefing'],
+                        self::spanKind('KIND_INTERNAL'),
+                    );
+                    $usedFallback = !$structuredOk || count($violations) > 0;
+                    if ($usedFallback && $structuredOk) {
+                        // Schema was good but rendered text tripped a prose
+                        // rule — rebuild structured from verifier so the doctor
+                        // sees the deterministic shape.
+                        $structuredPayload = $this->validator->buildSafeFallbackStructured($bundle);
+                        $renderedText = (new BriefingTemplate())->render($structuredPayload);
+                    }
+                    $briefingText = $renderedText;
+                } else {
+                    $violations = $this->observability->trace(
+                        'clinical_copilot.validation.post_generation',
+                        fn() => $this->validator->validate($llmResponse->text, $bundle),
+                        ['openemr.copilot.request_type' => 'briefing'],
+                        self::spanKind('KIND_INTERNAL'),
+                    );
+                    $usedFallback = count($violations) > 0;
+                    $briefingText = $usedFallback
+                        ? $this->observability->trace(
+                            'clinical_copilot.fallback.build',
+                            fn() => $this->validator->buildSafeFallback($bundle),
+                            ['openemr.copilot.request_type' => 'briefing'],
+                            self::spanKind('KIND_INTERNAL'),
+                        )
+                        : $llmResponse->text;
+                }
                 $clinicianActions = $this->extractClinicianActions($violations);
 
                 if ($usedFallback) {
@@ -256,13 +504,20 @@ final class CoPilotService
                         'violation_count'        => count($violations),
                         'clinician_action_count' => count($clinicianActions),
                     ]);
-                    $this->observability->addEvent('clinical_copilot.fallback_used', [
+                    $this->addSafeEvent('clinical_copilot.fallback_used', [
                         'openemr.copilot.violation_count'        => count($violations),
                         'openemr.copilot.clinician_action_count' => count($clinicianActions),
                     ]);
                 }
+                if (count($violations) > 0) {
+                    $this->addSafeEvent('clinical_copilot.validator_violation_detected', [
+                        'openemr.copilot.violation_count' => count($violations),
+                        'openemr.copilot.request_type' => 'briefing',
+                    ]);
+                }
 
                 $traceId = $this->observability->currentTraceId();
+                $this->logObservabilityDiagnostics('briefing', $traceId);
                 $confidenceSignal = $this->buildConfidenceSignal(
                     $bundle->status,
                     $bundle->flags,
@@ -270,23 +525,43 @@ final class CoPilotService
                     count($clinicianActions),
                 );
 
-                $this->observability->setCurrentSpanAttributes([
+                $this->setSafeCurrentSpanAttributes([
                     'openemr.copilot.cache_hit' => false,
                     'openemr.copilot.used_fallback' => $usedFallback,
                     'openemr.copilot.llm_called' => true,
+                    // Token counts live on the inner KIND_CLIENT span (clinical_copilot.llm.complete).
+                    // Only the model name is set here so Langfuse shows it at the trace level
+                    // without creating a second "generation" that confuses cost inference.
                     self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $llmResponse->modelId,
                     self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $llmResponse->modelId,
-                    self::semConvAttr('GEN_AI_USAGE_INPUT_TOKENS', 'gen_ai.usage.input_tokens') => $llmResponse->inputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_OUTPUT_TOKENS', 'gen_ai.usage.output_tokens') => $llmResponse->outputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_PROMPT_TOKENS', 'gen_ai.usage.prompt_tokens') => $llmResponse->inputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_COMPLETION_TOKENS', 'gen_ai.usage.completion_tokens') => $llmResponse->outputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_TOTAL_TOKENS', 'gen_ai.usage.total_tokens') => $llmResponse->inputTokens + $llmResponse->outputTokens,
                     'openemr.copilot.usage_details' => 'input=' . $llmResponse->inputTokens
                         . ',output=' . $llmResponse->outputTokens
                         . ',total=' . ($llmResponse->inputTokens + $llmResponse->outputTokens),
                     'openemr.copilot.generation_type' => 'chat_completion',
                     'openemr.copilot.confidence_score' => $confidenceSignal['score'],
+                    'openemr.copilot.confidence_label' => $confidenceSignal['label'],
+                    'openemr.copilot.score_definition_version' => $confidenceSignal['definition_version'],
+                    'openemr.copilot.score_source' => $confidenceSignal['source'],
+                    'openemr.copilot.estimated_cost_usd' => $llmResponse->costUsd ?? $this->estimateCostUsd(
+                        $llmResponse->modelId,
+                        $llmResponse->inputTokens + $llmResponse->outputTokens
+                    ),
                 ]);
+                $this->addSafeEvent('clinical_copilot.briefing_generated', [
+                    'openemr.copilot.used_fallback' => $usedFallback,
+                    'openemr.copilot.confidence_score' => $confidenceSignal['score'],
+                    'openemr.copilot.score_definition_version' => $confidenceSignal['definition_version'],
+                    'openemr.copilot.score_source' => $confidenceSignal['source'],
+                ]);
+                $this->emitLangfuseTraceScores(
+                    requestType: 'briefing',
+                    traceId: $traceId,
+                    confidenceSignal: $confidenceSignal,
+                    usedFallback: $usedFallback,
+                    verificationStatus: $bundle->status->value,
+                    suggestedQuestionCount: count($suggestedQuestions),
+                    clinicianActionCount: count($clinicianActions),
+                );
 
                 $this->logTrace(
                     'briefing',
@@ -314,7 +589,14 @@ final class CoPilotService
                         $llmResponse->latencyMs,
                         $llmResponse->modelId,
                         $traceId,
+                        'briefing',
+                        $workflowSessionId,
+                        $requestId,
+                        null,
+                        0,
+                        $llmResponse->costUsd,
                     ),
+                    structured: $structuredPayload,
                 );
 
                 // Store in cache for next request.
@@ -333,6 +615,32 @@ final class CoPilotService
     }
 
     /**
+     * Same as getBriefing() but registers a progress callback on the LLM
+     * client before the call so callers can stream SSE progress events to the
+     * browser during the blocking LLM wait.
+     *
+     * The callback is always cleared (via finally) regardless of outcome so
+     * subsequent calls through the same client instance are unaffected.
+     *
+     * @param callable(string): void $onProgress
+     * @throws \OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException on bad token.
+     * @throws CoPilotException on LLM or assembly failure.
+     */
+    public function getBriefingWithProgress(
+        string $token,
+        int $userId,
+        int $pid,
+        callable $onProgress,
+    ): BriefingResponse {
+        $this->llmClient->setProgressCallback($onProgress);
+        try {
+            return $this->getBriefing($token, $userId, $pid);
+        } finally {
+            $this->llmClient->setProgressCallback(null);
+        }
+    }
+
+    /**
      * Answers a same-session clarification question about a flagged chart item.
      *
      * @throws \OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException on bad/expired/mismatched token.
@@ -343,6 +651,8 @@ final class CoPilotService
         return $this->observability->trace(
             'clinical_copilot.clarify',
             function () use ($token, $userId, $pid, $question): ClarifyResponse {
+                $requestId = $this->newRequestId();
+                $workflowSessionId = $this->buildWorkflowSessionId($token, $userId, $pid);
                 $this->observability->trace(
                     'clinical_copilot.session.validate',
                     fn() => $this->sessionManager->validate($token, $userId, $pid),
@@ -358,28 +668,38 @@ final class CoPilotService
                 );
                 $bundle = $this->observability->trace(
                     'clinical_copilot.verification.run',
-                    fn() => $this->verificationLayer->verify($evidence),
+                    fn() => $this->verificationLayer->verify($evidence, $pid),
                     ['openemr.copilot.request_type' => 'clarify'],
                     self::spanKind('KIND_INTERNAL'),
                 );
 
                 $questions = $bundle->suggestedPatientQuestions();
-                $this->observability->setCurrentSpanAttributes([
+                $this->setSafeCurrentSpanAttributes([
+                    'openemr.copilot.trace_schema_version' => self::TRACE_SCHEMA_VERSION,
+                    'openemr.copilot.request_id' => $requestId,
+                    'openemr.copilot.workflow_session_id' => $workflowSessionId,
+                    'openemr.copilot.turn_index' => 1,
                     'openemr.copilot.verification_status' => $bundle->status->value,
                     'openemr.copilot.flag_count' => count($bundle->flags),
                     'openemr.copilot.suggested_question_count' => count($questions),
                     'openemr.copilot.question_length' => mb_strlen($question),
+                    // PHI-clean closed-set tag emitted by Track 1 factory.
+                    'openemr.copilot.evidence_source' => $this->resolvedEvidenceSource(),
+                    // Same workflow_session_id as the briefing for this token+pid;
+                    // groups the multi-turn visit into one Langfuse session.
+                    'langfuse.session.id' => $workflowSessionId,
                 ]);
 
                 if ($bundle->status === VerificationStatus::CannotAnswer) {
                     $fallbackAnswer = 'The chart does not contain sufficient evidence to answer this question. '
                         . implode(' ', $questions);
                     $traceId = $this->observability->currentTraceId();
+                    $this->logObservabilityDiagnostics('clarify', $traceId);
 
-                    $this->observability->addEvent('clinical_copilot.clarify_fallback_without_llm', [
+                    $this->addSafeEvent('clinical_copilot.clarify_fallback_without_llm', [
                         'openemr.copilot.verification_status' => $bundle->status->value,
                     ]);
-                    $this->observability->setCurrentSpanAttributes([
+                    $this->setSafeCurrentSpanAttributes([
                         'openemr.copilot.used_fallback' => true,
                         'openemr.copilot.llm_called' => false,
                     ]);
@@ -400,18 +720,55 @@ final class CoPilotService
                         true,
                         0,
                     );
+                    $this->setSafeCurrentSpanAttributes([
+                        'openemr.copilot.confidence_score' => $confidenceSignal['score'],
+                        'openemr.copilot.confidence_label' => $confidenceSignal['label'],
+                        'openemr.copilot.score_definition_version' => $confidenceSignal['definition_version'],
+                        'openemr.copilot.score_source' => $confidenceSignal['source'],
+                    ]);
+                    $this->addSafeEvent('clinical_copilot.clarify_generated', [
+                        'openemr.copilot.used_fallback' => true,
+                        'openemr.copilot.confidence_score' => $confidenceSignal['score'],
+                        'openemr.copilot.score_definition_version' => $confidenceSignal['definition_version'],
+                        'openemr.copilot.score_source' => $confidenceSignal['source'],
+                    ]);
+                    $this->emitLangfuseTraceScores(
+                        requestType: 'clarify',
+                        traceId: $traceId,
+                        confidenceSignal: $confidenceSignal,
+                        usedFallback: true,
+                        verificationStatus: $bundle->status->value,
+                        suggestedQuestionCount: count($questions),
+                        clinicianActionCount: 0,
+                    );
 
                     return new ClarifyResponse(
                         answer: $fallbackAnswer,
                         verificationStatus: $bundle->status->value,
-                        suggestedPatientQuestion: $questions[0] ?? null,
+                        suggestedPatientQuestion: isset($questions[0]['text']) ? (string) $questions[0]['text'] : null,
                         clinicianActions: [],
                         promptVersion: PromptRegistry::getVersion(),
                         usedFallback: true,
                         confidenceSignal: $confidenceSignal,
-                        traceMetadata: $this->buildTraceMetadata(0, 0, 0.0, 'none', $traceId),
+                        traceMetadata: $this->buildTraceMetadata(
+                            0,
+                            0,
+                            0.0,
+                            'none',
+                            $traceId,
+                            'clarify',
+                            $workflowSessionId,
+                            $requestId,
+                            null,
+                            1,
+                        ),
                     );
                 }
+
+                // Track 7 #1 Phase 2.2: enforce the chart-context token budget
+                // on the clarify path. Same allocator + telemetry shape as
+                // briefing; reuses the constructor-injected dependency.
+                $bundle = $this->applyTokenBudget($bundle, 'clarify');
 
                 $chartBlock = PromptRegistry::buildChartDataBlock($bundle);
                 $messages   = [
@@ -421,7 +778,28 @@ final class CoPilotService
 
                 $llmResponse = $this->observability->trace(
                     'clinical_copilot.llm.complete',
-                    fn() => $this->llmClient->complete($messages),
+                    function () use ($messages): LlmResponse {
+                        $resp = $this->llmClient->complete($messages);
+                        // Strip date suffix (e.g. "-20250514") — same normalization
+                        // as the briefing path so model matches Langfuse model config.
+                        $langfuseModel = preg_replace('/-\d{8}$/', '', str_replace('.', '-', $resp->modelId))
+                            ?? str_replace('.', '-', $resp->modelId);
+                        $clarifyAttrs = [
+                            self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $langfuseModel,
+                            self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $langfuseModel,
+                            self::semConvAttr('GEN_AI_USAGE_INPUT_TOKENS', 'gen_ai.usage.input_tokens') => $resp->inputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_OUTPUT_TOKENS', 'gen_ai.usage.output_tokens') => $resp->outputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_PROMPT_TOKENS', 'gen_ai.usage.prompt_tokens') => $resp->inputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_COMPLETION_TOKENS', 'gen_ai.usage.completion_tokens') => $resp->outputTokens,
+                            self::semConvAttr('GEN_AI_USAGE_TOTAL_TOKENS', 'gen_ai.usage.total_tokens') => $resp->inputTokens + $resp->outputTokens,
+                        ];
+                        if ($resp->costUsd !== null) {
+                            $clarifyAttrs['openemr.copilot.estimated_cost_usd'] = $resp->costUsd;
+                            $clarifyAttrs['gen_ai.usage.cost'] = $resp->costUsd;
+                        }
+                        $this->observability->setCurrentSpanAttributes($clarifyAttrs);
+                        return $resp;
+                    },
                     [
                         'openemr.copilot.request_type' => 'clarify',
                         'gen_ai.system' => self::LLM_PROVIDER_NAME,
@@ -446,6 +824,7 @@ final class CoPilotService
                     )
                     : $llmResponse->text;
                 $traceId          = $this->observability->currentTraceId();
+                $this->logObservabilityDiagnostics('clarify', $traceId);
                 $clinicianActions = $this->extractClinicianActions($violations);
                 $confidenceSignal = $this->buildConfidenceSignal(
                     $bundle->status,
@@ -455,28 +834,51 @@ final class CoPilotService
                 );
 
                 if ($usedFallback) {
-                    $this->observability->addEvent('clinical_copilot.fallback_used', [
+                    $this->addSafeEvent('clinical_copilot.fallback_used', [
                         'openemr.copilot.violation_count'        => count($violations),
                         'openemr.copilot.clinician_action_count' => count($clinicianActions),
                     ]);
                 }
+                if (count($violations) > 0) {
+                    $this->addSafeEvent('clinical_copilot.validator_violation_detected', [
+                        'openemr.copilot.violation_count' => count($violations),
+                        'openemr.copilot.request_type' => 'clarify',
+                    ]);
+                }
 
-                $this->observability->setCurrentSpanAttributes([
+                $this->setSafeCurrentSpanAttributes([
                     'openemr.copilot.used_fallback' => $usedFallback,
                     'openemr.copilot.llm_called' => true,
                     self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $llmResponse->modelId,
                     self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $llmResponse->modelId,
-                    self::semConvAttr('GEN_AI_USAGE_INPUT_TOKENS', 'gen_ai.usage.input_tokens') => $llmResponse->inputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_OUTPUT_TOKENS', 'gen_ai.usage.output_tokens') => $llmResponse->outputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_PROMPT_TOKENS', 'gen_ai.usage.prompt_tokens') => $llmResponse->inputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_COMPLETION_TOKENS', 'gen_ai.usage.completion_tokens') => $llmResponse->outputTokens,
-                    self::semConvAttr('GEN_AI_USAGE_TOTAL_TOKENS', 'gen_ai.usage.total_tokens') => $llmResponse->inputTokens + $llmResponse->outputTokens,
                     'openemr.copilot.usage_details' => 'input=' . $llmResponse->inputTokens
                         . ',output=' . $llmResponse->outputTokens
                         . ',total=' . ($llmResponse->inputTokens + $llmResponse->outputTokens),
                     'openemr.copilot.generation_type' => 'chat_completion',
                     'openemr.copilot.confidence_score' => $confidenceSignal['score'],
+                    'openemr.copilot.confidence_label' => $confidenceSignal['label'],
+                    'openemr.copilot.score_definition_version' => $confidenceSignal['definition_version'],
+                    'openemr.copilot.score_source' => $confidenceSignal['source'],
+                    'openemr.copilot.estimated_cost_usd' => $llmResponse->costUsd ?? $this->estimateCostUsd(
+                        $llmResponse->modelId,
+                        $llmResponse->inputTokens + $llmResponse->outputTokens
+                    ),
                 ]);
+                $this->addSafeEvent('clinical_copilot.clarify_generated', [
+                    'openemr.copilot.used_fallback' => $usedFallback,
+                    'openemr.copilot.confidence_score' => $confidenceSignal['score'],
+                    'openemr.copilot.score_definition_version' => $confidenceSignal['definition_version'],
+                    'openemr.copilot.score_source' => $confidenceSignal['source'],
+                ]);
+                $this->emitLangfuseTraceScores(
+                    requestType: 'clarify',
+                    traceId: $traceId,
+                    confidenceSignal: $confidenceSignal,
+                    usedFallback: $usedFallback,
+                    verificationStatus: $bundle->status->value,
+                    suggestedQuestionCount: count($questions),
+                    clinicianActionCount: count($clinicianActions),
+                );
 
                 $this->logTrace(
                     'clarify',
@@ -492,7 +894,7 @@ final class CoPilotService
                 return new ClarifyResponse(
                     answer: $answerText,
                     verificationStatus: $bundle->status->value,
-                    suggestedPatientQuestion: count($questions) > 0 ? $questions[0] : null,
+                    suggestedPatientQuestion: isset($questions[0]['text']) ? (string) $questions[0]['text'] : null,
                     clinicianActions: $clinicianActions,
                     promptVersion: PromptRegistry::getVersion(),
                     usedFallback: $usedFallback,
@@ -503,6 +905,12 @@ final class CoPilotService
                         $llmResponse->latencyMs,
                         $llmResponse->modelId,
                         $traceId,
+                        'clarify',
+                        $workflowSessionId,
+                        $requestId,
+                        null,
+                        1,
+                        $llmResponse->costUsd,
                     ),
                 );
             },
@@ -575,7 +983,13 @@ final class CoPilotService
      *   latency_ms: float,
      *   model_id: string,
      *   estimated_cost_usd: float|null,
-     *   trace_id: string|null
+     *   trace_id: string|null,
+     *   trace_schema_version: string,
+     *   request_type: string,
+     *   copilot_request_id: string,
+     *   copilot_workflow_session_id: string,
+     *   parent_request_id: string|null,
+     *   turn_index: int
      * }
      */
     private function buildTraceMetadata(
@@ -584,6 +998,12 @@ final class CoPilotService
         float $latencyMs,
         string $modelId,
         ?string $traceId,
+        string $requestType,
+        string $workflowSessionId,
+        string $requestId,
+        ?string $parentRequestId,
+        int $turnIndex,
+        ?float $costUsd = null,
     ): array {
         $totalTokens = $inputTokens + $outputTokens;
         return [
@@ -592,9 +1012,67 @@ final class CoPilotService
             'total_tokens'  => $totalTokens,
             'latency_ms'    => $latencyMs,
             'model_id'      => $modelId,
-            'estimated_cost_usd' => $this->estimateCostUsd($modelId, $totalTokens),
+            'estimated_cost_usd' => $costUsd ?? $this->estimateCostUsd($modelId, $totalTokens),
             'trace_id'      => $traceId,
+            'trace_schema_version' => self::TRACE_SCHEMA_VERSION,
+            'request_type' => $requestType,
+            'copilot_request_id' => $requestId,
+            'copilot_workflow_session_id' => $workflowSessionId,
+            'parent_request_id' => $parentRequestId,
+            'turn_index' => max(0, $turnIndex),
         ];
+    }
+
+    private function newRequestId(): string
+    {
+        return bin2hex(random_bytes(8));
+    }
+
+    /**
+     * S12: feature flag for the JSON-schema briefing path. ON by default for
+     * the hackathon; opt out by setting COPILOT_BRIEFING_JSON_SCHEMA_ENABLED=0.
+     */
+    private function isJsonSchemaBriefingEnabled(): bool
+    {
+        $raw = getenv('COPILOT_BRIEFING_JSON_SCHEMA_ENABLED');
+        if (!is_string($raw) || $raw === '') {
+            return true;
+        }
+        return !in_array(strtolower(trim($raw)), ['0', 'false', 'no', 'off'], true);
+    }
+
+    /**
+     * S12: decode the LLM's structured-output text into a PHP array. Returns
+     * the decoded array on success; returns null on parse failure (caller
+     * routes to deterministic fallback).
+     *
+     * Tolerates a leading code-fence (```json ... ```) even though the prompt
+     * forbids it — defence in depth, not contract softening.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function decodeStructuredPayload(string $text): ?array
+    {
+        $trimmed = trim($text);
+        if ($trimmed === '') {
+            return null;
+        }
+        if (str_starts_with($trimmed, '```')) {
+            $stripped = preg_replace('/^```(?:json)?\s*|\s*```$/i', '', $trimmed);
+            if (is_string($stripped)) {
+                $trimmed = trim($stripped);
+            }
+        }
+        $decoded = json_decode($trimmed, true);
+        if (!is_array($decoded)) {
+            return null;
+        }
+        return $decoded;
+    }
+
+    private function buildWorkflowSessionId(string $token, int $userId, int $pid): string
+    {
+        return substr(hash('sha256', $token . '|' . $userId . '|' . $pid), 0, 32);
     }
 
     private function estimateCostUsd(string $modelId, int $totalTokens): ?float
@@ -611,7 +1089,7 @@ final class CoPilotService
 
     /**
      * @param list<\OpenEMR\ClinicalCoPilot\Verification\ClaimFlag> $flags
-     * @return array{score: int, label: string, rationale: string}
+     * @return array{score: int, label: string, rationale: string, definition_version: string, source: string}
      */
     private function buildConfidenceSignal(
         VerificationStatus $status,
@@ -627,9 +1105,18 @@ final class CoPilotService
         };
 
         $gapPenalty = min(count($flags) * 4, 24);
-        $fallbackPenalty = $usedFallback ? 18 : 0;
+        // When fallback was triggered AND chart gaps already explain the LLM's
+        // failure, halve the fallback penalty: gapPenalty already represents
+        // those gaps, so charging the full 18 again is double-counting and
+        // pushes confidence below 40 even when the verifier is doing its job.
+        $fallbackPenalty = $usedFallback
+            ? (count($flags) > 0 ? 9 : 18)
+            : 0;
         $actionPenalty = min($clinicianActionCount * 3, 12);
-        $score = max(5, min(99, $baseScore - $gapPenalty - $fallbackPenalty - $actionPenalty));
+        // Cap total penalty so a chart-gap-rich verifier can't drag a clinically
+        // accurate fallback below the "Guarded" tier purely by counting flags.
+        $totalPenalty = min($gapPenalty + $fallbackPenalty + $actionPenalty, 36);
+        $score = max(5, min(99, $baseScore - $totalPenalty));
 
         $label = match (true) {
             $score >= 85 => 'High confidence',
@@ -662,13 +1149,15 @@ final class CoPilotService
             'score' => $score,
             'label' => $label,
             'rationale' => implode(' ', $parts),
+            'definition_version' => '1.0.0',
+            'source' => 'runtime_deterministic',
         ];
     }
 
     /**
      * @param mixed $candidate
-     * @param array{score: int, label: string, rationale: string} $fallback
-     * @return array{score: int, label: string, rationale: string}
+     * @param array{score: int, label: string, rationale: string, definition_version: string, source: string} $fallback
+     * @return array{score: int, label: string, rationale: string, definition_version: string, source: string}
      */
     private function normalizeConfidenceSignal(mixed $candidate, array $fallback): array
     {
@@ -679,7 +1168,15 @@ final class CoPilotService
         $score = $candidate['score'] ?? null;
         $label = $candidate['label'] ?? null;
         $rationale = $candidate['rationale'] ?? null;
-        if (!is_int($score) || !is_string($label) || !is_string($rationale)) {
+        $definitionVersion = $candidate['definition_version'] ?? null;
+        $source = $candidate['source'] ?? null;
+        if (
+            !is_int($score)
+            || !is_string($label)
+            || !is_string($rationale)
+            || !is_string($definitionVersion)
+            || !is_string($source)
+        ) {
             return $fallback;
         }
 
@@ -687,6 +1184,187 @@ final class CoPilotService
             'score' => max(0, min(100, $score)),
             'label' => $label,
             'rationale' => $rationale,
+            'definition_version' => $definitionVersion,
+            'source' => $source,
         ];
+    }
+
+    /**
+     * @param array{score: int, label: string, rationale: string, definition_version: string, source: string} $confidenceSignal
+     */
+    private function emitLangfuseTraceScores(
+        string $requestType,
+        ?string $traceId,
+        array $confidenceSignal,
+        bool $usedFallback,
+        string $verificationStatus,
+        int $suggestedQuestionCount,
+        int $clinicianActionCount,
+    ): void {
+        if ($traceId === null || $traceId === '') {
+            return;
+        }
+
+        $this->observability->emitTraceScore(
+            'copilot_confidence',
+            (float) $confidenceSignal['score'],
+            'NUMERIC',
+            $requestType . ' | ' . $confidenceSignal['label']
+                . ' | v' . $confidenceSignal['definition_version']
+                . ' | ' . $confidenceSignal['source'],
+            $traceId,
+        );
+        $this->observability->emitTraceScore(
+            'copilot_confidence_normalized',
+            max(0.0, min(1.0, ((float) $confidenceSignal['score']) / 100.0)),
+            'NUMERIC',
+            $requestType . ' confidence normalized to 0..1',
+            $traceId,
+        );
+        $this->observability->emitTraceScore(
+            'copilot_verification_status',
+            $verificationStatus,
+            'CATEGORICAL',
+            $requestType . ' verification status',
+            $traceId,
+        );
+        $this->observability->emitTraceScore(
+            'copilot_used_fallback',
+            $usedFallback ? 1 : 0,
+            'BOOLEAN',
+            $requestType . ' fallback used',
+            $traceId,
+        );
+        $this->observability->emitTraceScore(
+            'copilot_doctor_actionability',
+            ($suggestedQuestionCount + $clinicianActionCount) > 0 ? 1 : 0,
+            'BOOLEAN',
+            $requestType . ' actionability signal',
+            $traceId,
+        );
+        $this->observability->emitTraceScore(
+            'copilot_helpfulness_band',
+            $this->helpfulnessBand(
+                score: (int) $confidenceSignal['score'],
+                hasActionability: ($suggestedQuestionCount + $clinicianActionCount) > 0,
+                usedFallback: $usedFallback,
+            ),
+            'CATEGORICAL',
+            $requestType . ' doctor-helpfulness band',
+            $traceId,
+        );
+    }
+
+    private function helpfulnessBand(int $score, bool $hasActionability, bool $usedFallback): string
+    {
+        if ($score >= 85 && !$usedFallback) {
+            return $hasActionability ? 'high_actionable' : 'high_informational';
+        }
+        if ($score >= 65) {
+            return $hasActionability ? 'moderate_actionable' : 'moderate_informational';
+        }
+        if ($hasActionability) {
+            return 'guarded_actionable';
+        }
+        return 'guarded_informational';
+    }
+
+    private function logObservabilityDiagnostics(string $requestType, ?string $traceId): void
+    {
+        $raw = getenv('COPILOT_DEBUG_OBSERVABILITY');
+        $enabled = is_string($raw) && in_array(strtolower(trim($raw)), ['1', 'true', 'yes', 'on'], true);
+        if (!$enabled) {
+            return;
+        }
+
+        $className = get_class($this->observability);
+        $sourceFile = 'unknown';
+        try {
+            $sourceFile = (new \ReflectionClass($this->observability))->getFileName() ?: 'unknown';
+        } catch (\Throwable) {
+            // Keep diagnostics best-effort only.
+        }
+
+        $this->logger->warning('ClinicalCoPilot: observability diagnostics', [
+            'request_type' => $requestType,
+            'observability_class' => $className,
+            'observability_source_file' => $sourceFile,
+            'trace_id' => $traceId,
+        ]);
+    }
+
+    /**
+     * Enforces metadata-only telemetry by allowlisting key prefixes.
+     * This keeps accidental ad-hoc keys out of exported span attributes.
+     *
+     * @param array<string, scalar|null> $attributes
+     */
+    private function setSafeCurrentSpanAttributes(array $attributes): void
+    {
+        $safe = [];
+        $dropped = [];
+        foreach ($attributes as $key => $value) {
+            if (!$this->isAllowedTelemetryKey((string) $key)) {
+                $dropped[] = (string) $key;
+                continue;
+            }
+            $safe[(string) $key] = $value;
+        }
+
+        if (count($safe) > 0) {
+            $this->observability->setCurrentSpanAttributes($safe);
+        }
+        if (count($dropped) > 0) {
+            $this->logger->warning('ClinicalCoPilot: dropped non-allowlisted span attributes', [
+                'dropped_keys' => $dropped,
+            ]);
+        }
+    }
+
+    /**
+     * Enforces event-name and event-attribute allowlists.
+     *
+     * @param array<string, scalar|null> $attributes
+     */
+    private function addSafeEvent(string $eventName, array $attributes = []): void
+    {
+        if (!in_array($eventName, self::ALLOWED_EVENT_NAMES, true)) {
+            $this->logger->warning('ClinicalCoPilot: blocked non-allowlisted event name', [
+                'event_name' => $eventName,
+            ]);
+            return;
+        }
+
+        $safe = [];
+        $dropped = [];
+        foreach ($attributes as $key => $value) {
+            if (!$this->isAllowedTelemetryKey((string) $key)) {
+                $dropped[] = (string) $key;
+                continue;
+            }
+            $safe[(string) $key] = $value;
+        }
+
+        $this->observability->addEvent($eventName, $safe);
+
+        if (count($dropped) > 0) {
+            $this->logger->warning('ClinicalCoPilot: dropped non-allowlisted event attributes', [
+                'event_name' => $eventName,
+                'dropped_keys' => $dropped,
+            ]);
+        }
+    }
+
+    private function isAllowedTelemetryKey(string $key): bool
+    {
+        // Langfuse-specific keys are exact-match allowlisted (not prefix). The
+        // narrow allowlist prevents accidental egress of arbitrary langfuse.*
+        // keys while still enabling the Sessions and Users platform features.
+        if ($key === 'langfuse.session.id' || $key === 'langfuse.user.id') {
+            return true;
+        }
+
+        return str_starts_with($key, 'openemr.copilot.')
+            || str_starts_with($key, 'gen_ai.');
     }
 }

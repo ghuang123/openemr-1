@@ -277,6 +277,450 @@ final class VerificationLayerTest extends TestCase
     }
 
     // -----------------------------------------------------------------
+    // Rule 7: Critical BP — hypertensive urgency / stage 1-2 hypertension
+    // -----------------------------------------------------------------
+
+    public function testHypertensiveUrgencyDiastolicFiresCriticalFlag(): void
+    {
+        // Lekisha Bosco (2026-05-02): BP 142/117 — diastolic 117 ≥ 110 → urgency.
+        $vitals = $this->vitals('2026-04-15', bps: 142, bpd: 117);
+        $bundle = $this->makeBundle(vitals: $vitals);
+
+        $result = $this->layer->verify($bundle);
+
+        $critical = $result->flagsOfKind(ClaimFlagKind::CriticalVitalSign);
+        $this->assertCount(1, $critical, 'Diastolic ≥ 110 must fire CriticalVitalSign');
+        $this->assertSame(ClaimFlagDomain::Vitals, $critical[0]->domain);
+        $this->assertNotNull($critical[0]->suggestedPatientQuestion);
+        $this->assertStringContainsString('142/117', $critical[0]->suggestedPatientQuestion ?? '');
+
+        // Critical fires; elevated does NOT additionally fire (mutually exclusive).
+        $elevated = $result->flagsOfKind(ClaimFlagKind::ElevatedVitalSign);
+        $this->assertCount(0, $elevated);
+    }
+
+    public function testHypertensiveUrgencySystolicFiresCriticalFlag(): void
+    {
+        $vitals = $this->vitals('2026-04-15', bps: 185, bpd: 100);
+        $bundle = $this->makeBundle(vitals: $vitals);
+
+        $result = $this->layer->verify($bundle);
+
+        $critical = $result->flagsOfKind(ClaimFlagKind::CriticalVitalSign);
+        $this->assertCount(1, $critical, 'Systolic ≥ 180 must fire CriticalVitalSign');
+    }
+
+    public function testStage12HypertensionFiresElevatedFlag(): void
+    {
+        $vitals = $this->vitals('2026-04-15', bps: 145, bpd: 95);
+        $bundle = $this->makeBundle(vitals: $vitals);
+
+        $result = $this->layer->verify($bundle);
+
+        $elevated = $result->flagsOfKind(ClaimFlagKind::ElevatedVitalSign);
+        $this->assertCount(1, $elevated, 'BP 145/95 must fire ElevatedVitalSign');
+        $this->assertSame(ClaimFlagDomain::Vitals, $elevated[0]->domain);
+        $this->assertNotNull($elevated[0]->suggestedPatientQuestion);
+
+        // Elevated fires; critical does NOT (below urgency threshold).
+        $critical = $result->flagsOfKind(ClaimFlagKind::CriticalVitalSign);
+        $this->assertCount(0, $critical);
+    }
+
+    public function testNormalBpFiresNoSeverityFlag(): void
+    {
+        $vitals = $this->vitals('2026-04-15', bps: 120, bpd: 80);
+        $bundle = $this->makeBundle(vitals: $vitals);
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::CriticalVitalSign));
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::ElevatedVitalSign));
+    }
+
+    public function testNullBpFiresNoSeverityFlag(): void
+    {
+        $vitals = $this->vitals('2026-04-15', bps: null, bpd: null);
+        $bundle = $this->makeBundle(vitals: $vitals);
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::CriticalVitalSign));
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::ElevatedVitalSign));
+    }
+
+    // -----------------------------------------------------------------
+    // Rule 8: Past-due reminders → patient questions (tobacco-only in v1)
+    // -----------------------------------------------------------------
+
+    public function testPastDueTobaccoReminderFiresSmokingQuestion(): void
+    {
+        // Lekisha Bosco (2026-05-02): "[PAST_DUE] Assessment: Tobacco" was in the
+        // reminders block but no smoking question in the patient questions list.
+        $bundle = $this->makeBundleWithReminders([
+            ['category' => 'Assessment', 'item' => 'Tobacco', 'due_status' => 'past_due'],
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $reminderFlags = $result->flagsOfKind(ClaimFlagKind::PastDueReminder);
+        $this->assertCount(1, $reminderFlags, 'Past-due tobacco reminder must fire PastDueReminder flag');
+        $this->assertSame(ClaimFlagDomain::Reminder, $reminderFlags[0]->domain);
+        $this->assertNotNull($reminderFlags[0]->suggestedPatientQuestion);
+        $this->assertStringContainsString('smoke', $reminderFlags[0]->suggestedPatientQuestion ?? '');
+    }
+
+    public function testPastDueTobaccoReminderHandlesBracketedDueStatus(): void
+    {
+        // The legacy reminders display formats due_status as "[PAST_DUE]" in some
+        // call paths. Rule must accept both bare and bracketed forms.
+        $bundle = $this->makeBundleWithReminders([
+            ['category' => 'Assessment', 'item' => 'Tobacco', 'due_status' => '[past_due]'],
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $reminderFlags = $result->flagsOfKind(ClaimFlagKind::PastDueReminder);
+        $this->assertCount(1, $reminderFlags);
+    }
+
+    public function testNonTobaccoReminderDoesNotFireFlag(): void
+    {
+        // Pap smear is past-due but not currently mapped to a question template.
+        $bundle = $this->makeBundleWithReminders([
+            ['category' => 'Examination', 'item' => 'Pap Smear', 'due_status' => 'past_due'],
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::PastDueReminder));
+    }
+
+    public function testFutureDueTobaccoReminderDoesNotFireFlag(): void
+    {
+        $bundle = $this->makeBundleWithReminders([
+            ['category' => 'Assessment', 'item' => 'Tobacco', 'due_status' => 'due'],
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::PastDueReminder));
+    }
+
+    // -----------------------------------------------------------------
+    // Rule 9: High-risk medication → urgent flag
+    // -----------------------------------------------------------------
+
+    public function testHighRiskMedicationFiresUrgentFlag(): void
+    {
+        // Warfarin is the canonical R5 case. Active medication (no enddate)
+        // with a recognised high-risk substring must surface an urgent flag.
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Warfarin 5 mg', begdate: '2025-01-01', enddate: null),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $hr = $result->flagsOfKind(ClaimFlagKind::HighRiskMedication);
+        $this->assertCount(1, $hr, 'Active warfarin must fire HighRiskMedication flag');
+        $this->assertSame(ClaimFlagDomain::Medication, $hr[0]->domain);
+        $this->assertSame('urgent', $hr[0]->kind->tier());
+        $this->assertStringContainsString('anticoagulant', $hr[0]->reason);
+        $this->assertNotNull($hr[0]->suggestedPatientQuestion);
+        $this->assertStringContainsString('Warfarin', $hr[0]->suggestedPatientQuestion ?? '');
+    }
+
+    public function testInactiveHighRiskMedicationDoesNotFireFlag(): void
+    {
+        // Med with enddate set → inactive → no flag.
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Warfarin 5 mg', begdate: '2018-01-01', enddate: '2019-06-01'),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::HighRiskMedication));
+    }
+
+    public function testNonHighRiskMedicationDoesNotFireFlag(): void
+    {
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Lisinopril 10 mg', begdate: '2023-01-01', enddate: null),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::HighRiskMedication));
+    }
+
+    // -----------------------------------------------------------------
+    // Rule 10: Drug-allergy conflict → critical flag
+    // -----------------------------------------------------------------
+
+    public function testDrugAllergyConflictFiresCriticalFlag(): void
+    {
+        // Documented allergy "Penicillin" + active prescription "Penicillin V".
+        // Substring match in either direction should trigger a critical flag.
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Penicillin V 500mg', begdate: '2026-04-01', enddate: null, id: 10),
+            ],
+            allergies: [
+                $this->allergy('Penicillin', reaction: 'hives', reactionTitle: 'Hives', id: 20),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $conflicts = $result->flagsOfKind(ClaimFlagKind::DrugAllergyConflict);
+        $this->assertCount(1, $conflicts, 'Penicillin med + Penicillin allergy must fire DrugAllergyConflict');
+        $this->assertSame('critical', $conflicts[0]->kind->tier());
+        $this->assertSame(ClaimFlagDomain::Allergy, $conflicts[0]->domain);
+        $this->assertStringContainsString('POTENTIAL CONFLICT', $conflicts[0]->reason);
+        $this->assertStringContainsString('Penicillin V', $conflicts[0]->reason);
+        $this->assertNotNull($conflicts[0]->suggestedPatientQuestion);
+    }
+
+    public function testDrugAllergyConflictNotTriggeredForUnrelatedNames(): void
+    {
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Lisinopril 10 mg', begdate: '2023-01-01', enddate: null),
+            ],
+            allergies: [
+                $this->allergy('Sulfa', reaction: 'rash', reactionTitle: 'Rash'),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::DrugAllergyConflict));
+    }
+
+    public function testDrugAllergyConflictSkipsInactiveMedication(): void
+    {
+        // Conflict only applies to ACTIVE meds; expired prescription must not
+        // fire the flag (the patient is no longer exposed).
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Penicillin V 500mg', begdate: '2018-04-01', enddate: '2018-05-01'),
+            ],
+            allergies: [
+                $this->allergy('Penicillin', reaction: null, reactionTitle: null),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::DrugAllergyConflict));
+    }
+
+    // -----------------------------------------------------------------
+    // Rule 0: PatientContextLost — pid mismatch hardens to CannotAnswer
+    // -----------------------------------------------------------------
+
+    public function testPatientContextLostFiresWhenPidMismatch(): void
+    {
+        // Bundle assembled for pid=7 but caller expects pid=42.
+        $bundle = $this->makeBundle();
+
+        $result = $this->layer->verify($bundle, expectedPid: 42);
+
+        $contextFlags = $result->flagsOfKind(ClaimFlagKind::PatientContextLost);
+        $this->assertCount(1, $contextFlags, 'pid mismatch must fire PatientContextLost');
+        $this->assertSame(ClaimFlagDomain::Session, $contextFlags[0]->domain);
+        $this->assertSame('critical', $contextFlags[0]->kind->tier());
+        $this->assertSame(VerificationStatus::CannotAnswer, $result->status,
+            'PatientContextLost must harden status to CannotAnswer before any LLM sees the bundle');
+        $this->assertStringContainsString('pid=1', $contextFlags[0]->reason);
+        $this->assertStringContainsString('pid=42', $contextFlags[0]->reason);
+    }
+
+    public function testNoFlagWhenPidMatches(): void
+    {
+        // Bundle pid=1, expected pid=1 — no flag, status determined by other rules.
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Atorvastatin', begdate: '2024-01-01', enddate: null),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle, expectedPid: 1);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::PatientContextLost));
+        $this->assertNotSame(VerificationStatus::CannotAnswer, $result->status);
+    }
+
+    public function testNoFlagWhenExpectedPidNull(): void
+    {
+        // Default null expectedPid preserves backward compatibility — caller
+        // that does not yet wire the pid must not see a PatientContextLost flag.
+        $bundle = $this->makeBundle(
+            medications: [
+                $this->med('Atorvastatin', begdate: '2024-01-01', enddate: null),
+            ],
+        );
+
+        $result = $this->layer->verify($bundle); // no expectedPid
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::PatientContextLost));
+    }
+
+    // -----------------------------------------------------------------
+    // Rule 11: Lab criticality thresholds — emit critical flags
+    // -----------------------------------------------------------------
+
+    public function testCriticalHyperkalemiaFires(): void
+    {
+        $bundle = $this->makeBundleWithLabs([
+            $this->lab('Potassium', '6.2', 'mmol/L', '2026-04-15'),
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $flags = $result->flagsOfKind(ClaimFlagKind::CriticalHyperkalemia);
+        $this->assertCount(1, $flags, 'K+ ≥ 6.0 must fire CriticalHyperkalemia');
+        $this->assertSame(ClaimFlagDomain::Lab, $flags[0]->domain);
+        $this->assertSame('critical', $flags[0]->kind->tier());
+        $this->assertStringContainsString('Potassium', $flags[0]->reason);
+        $this->assertStringContainsString('Same-day attention', $flags[0]->reason);
+        $this->assertNotNull($flags[0]->suggestedPatientQuestion);
+    }
+
+    public function testCriticalHypokalemiaFires(): void
+    {
+        $bundle = $this->makeBundleWithLabs([
+            $this->lab('Potassium', '2.8', 'mmol/L', '2026-04-15'),
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $flags = $result->flagsOfKind(ClaimFlagKind::CriticalHypokalemia);
+        $this->assertCount(1, $flags, 'K+ < 3.0 must fire CriticalHypokalemia');
+        $this->assertSame('critical', $flags[0]->kind->tier());
+    }
+
+    public function testCriticalHyperglycemiaFires(): void
+    {
+        $bundle = $this->makeBundleWithLabs([
+            $this->lab('Glucose', '450', 'mg/dL', '2026-04-15'),
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $flags = $result->flagsOfKind(ClaimFlagKind::CriticalHyperglycemia);
+        $this->assertCount(1, $flags, 'Glucose > 400 must fire CriticalHyperglycemia');
+        $this->assertSame('critical', $flags[0]->kind->tier());
+    }
+
+    public function testCriticalHypoglycemiaFires(): void
+    {
+        $bundle = $this->makeBundleWithLabs([
+            $this->lab('Glucose', '42', 'mg/dL', '2026-04-15'),
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $flags = $result->flagsOfKind(ClaimFlagKind::CriticalHypoglycemia);
+        $this->assertCount(1, $flags, 'Glucose < 50 must fire CriticalHypoglycemia');
+        $this->assertSame('critical', $flags[0]->kind->tier());
+    }
+
+    public function testCriticalINRFires(): void
+    {
+        $bundle = $this->makeBundleWithLabs([
+            $this->lab('INR', '6.1', '', '2026-04-15'),
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $flags = $result->flagsOfKind(ClaimFlagKind::CriticalINR);
+        $this->assertCount(1, $flags, 'INR > 5.0 must fire CriticalINR');
+        $this->assertSame('critical', $flags[0]->kind->tier());
+    }
+
+    public function testCriticalHyponatremiaFires(): void
+    {
+        $bundle = $this->makeBundleWithLabs([
+            $this->lab('Sodium', '128', 'mEq/L', '2026-04-15'),
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $flags = $result->flagsOfKind(ClaimFlagKind::CriticalHyponatremia);
+        $this->assertCount(1, $flags, 'Na < 130 must fire CriticalHyponatremia');
+        $this->assertSame('critical', $flags[0]->kind->tier());
+    }
+
+    public function testCriticalHypernatremiaFires(): void
+    {
+        $bundle = $this->makeBundleWithLabs([
+            $this->lab('Sodium', '152', 'mEq/L', '2026-04-15'),
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $flags = $result->flagsOfKind(ClaimFlagKind::CriticalHypernatremia);
+        $this->assertCount(1, $flags, 'Na > 150 must fire CriticalHypernatremia');
+        $this->assertSame('critical', $flags[0]->kind->tier());
+    }
+
+    public function testCriticalAnemiaFires(): void
+    {
+        $bundle = $this->makeBundleWithLabs([
+            $this->lab('Hemoglobin', '7.2', 'g/dL', '2026-04-15'),
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $flags = $result->flagsOfKind(ClaimFlagKind::CriticalAnemia);
+        $this->assertCount(1, $flags, 'Hgb < 8 must fire CriticalAnemia');
+        $this->assertSame('critical', $flags[0]->kind->tier());
+    }
+
+    public function testCriticalPolycythemiaFires(): void
+    {
+        $bundle = $this->makeBundleWithLabs([
+            $this->lab('Hemoglobin', '21.5', 'g/dL', '2026-04-15'),
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $flags = $result->flagsOfKind(ClaimFlagKind::CriticalPolycythemia);
+        $this->assertCount(1, $flags, 'Hgb > 20 must fire CriticalPolycythemia');
+        $this->assertSame('critical', $flags[0]->kind->tier());
+    }
+
+    public function testNormalLabsFireNoCriticalityFlags(): void
+    {
+        $bundle = $this->makeBundleWithLabs([
+            $this->lab('Potassium', '4.1', 'mmol/L', '2026-04-15'),
+            $this->lab('Glucose', '110', 'mg/dL', '2026-04-15'),
+            $this->lab('INR', '1.1', '', '2026-04-15'),
+            $this->lab('Sodium', '140', 'mEq/L', '2026-04-15'),
+            $this->lab('Hemoglobin', '14.0', 'g/dL', '2026-04-15'),
+        ]);
+
+        $result = $this->layer->verify($bundle);
+
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::CriticalHyperkalemia));
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::CriticalHypokalemia));
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::CriticalHyperglycemia));
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::CriticalHypoglycemia));
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::CriticalINR));
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::CriticalHyponatremia));
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::CriticalHypernatremia));
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::CriticalAnemia));
+        $this->assertCount(0, $result->flagsOfKind(ClaimFlagKind::CriticalPolycythemia));
+    }
+
+    // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
 
@@ -306,6 +750,59 @@ final class VerificationLayerTest extends TestCase
             reminders: [],
             labs: [],
             assembledAt: $assembledAt ?? new \DateTimeImmutable('2026-01-01T00:00:00Z'),
+        );
+    }
+
+    /**
+     * @param list<array{name: string, value: string, units: string, range: string|null, abnormal: string|null, date: string|null}> $labs
+     */
+    private function makeBundleWithLabs(array $labs): EvidenceBundle
+    {
+        return new EvidenceBundle(
+            pid: 1,
+            medications: [],
+            allergies: [],
+            encounters: [],
+            notes: [],
+            problems: [],
+            vitals: null,
+            reminders: [],
+            labs: $labs,
+            assembledAt: new \DateTimeImmutable('2026-01-01T00:00:00Z'),
+        );
+    }
+
+    /**
+     * @return array{name: string, value: string, units: string, range: string|null, abnormal: string|null, date: string|null}
+     */
+    private function lab(string $name, string $value, string $units, ?string $date): array
+    {
+        return [
+            'name'     => $name,
+            'value'    => $value,
+            'units'    => $units,
+            'range'    => null,
+            'abnormal' => null,
+            'date'     => $date,
+        ];
+    }
+
+    /**
+     * @param list<array{category: string, item: string, due_status: string}> $reminders
+     */
+    private function makeBundleWithReminders(array $reminders): EvidenceBundle
+    {
+        return new EvidenceBundle(
+            pid: 1,
+            medications: [],
+            allergies: [],
+            encounters: [],
+            notes: [],
+            problems: [],
+            vitals: null,
+            reminders: $reminders,
+            labs: [],
+            assembledAt: new \DateTimeImmutable('2026-01-01T00:00:00Z'),
         );
     }
 

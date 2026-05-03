@@ -36,23 +36,30 @@ final class LangfuseObservabilityFactory
     private const DEFAULT_SERVICE_NAME = 'openemr-clinical-copilot';
     private const DEFAULT_TIMEOUT_SECONDS = 5.0;
 
+    private ?TracerProvider $tracerProvider = null;
+    private string $resolvedExporterClass = '';
+
     public static function createFromEnvironment(LoggerInterface $logger): ObservabilityServiceInterface
     {
-        // Fast path: if explicitly disabled, skip SDK initialisation entirely.
-        // Uses getenv() directly (works in Apache mod_php; $_SERVER/$_ENV are not
-        // populated from Docker environment variables in this deployment context).
-        $enabledRaw = getenv('COPILOT_LANGFUSE_ENABLED');
-        if ($enabledRaw === false || $enabledRaw === '0' || in_array(strtolower(trim((string) $enabledRaw)), ['false', 'no', 'off'], true)) {
+        return (new self())->build($logger);
+    }
+
+    /**
+     * Instance variant of {@see self::createFromEnvironment()}. Stores the
+     * underlying TracerProvider on $this so {@see self::forceFlush()} and
+     * {@see self::healthProbe()} can drive it directly.
+     */
+    public function build(LoggerInterface $logger): ObservabilityServiceInterface
+    {
+        // Observability must be explicitly enabled in production-facing setups.
+        // We do not auto-enable based on key presence to avoid accidental data egress.
+        $enabledRaw = self::readEnv('COPILOT_LANGFUSE_ENABLED');
+        if (!self::parseBoolean($enabledRaw)) {
             return new NullObservabilityService();
         }
 
-        $enabledValue = self::readEnv('COPILOT_LANGFUSE_ENABLED');
         $publicKey    = self::readEnv('LANGFUSE_PUBLIC_KEY');
         $secretKey    = self::readEnv('LANGFUSE_SECRET_KEY');
-
-        if (!self::shouldEnable($enabledValue, $publicKey, $secretKey)) {
-            return new NullObservabilityService();
-        }
 
         if ($publicKey === '' || $secretKey === '') {
             $logger->warning(
@@ -73,11 +80,15 @@ final class LangfuseObservabilityFactory
             }
 
             $endpoint = self::resolveEndpoint();
+            $scoresEndpoint = self::resolveScoresEndpoint();
             $headers  = [
                 'Authorization'                 => 'Basic ' . base64_encode($publicKey . ':' . $secretKey),
                 'x-langfuse-ingestion-version'  => '4',
             ];
 
+            // Use JSON transport: the protobuf path triggers GPBDecodeException on
+            // some installations due to php-protobuf library version mismatches;
+            // JSON is equally supported by LangFuse and avoids the binary codec entirely.
             $transport = (new OtlpHttpTransportFactory())->create(
                 $endpoint,
                 ContentTypes::JSON,
@@ -86,11 +97,49 @@ final class LangfuseObservabilityFactory
                 self::resolveTimeoutSeconds(),
             );
             $exporter = new SpanExporter($transport);
+            $this->resolvedExporterClass = $exporter::class;
             $resource = self::buildResource();
+            $processor = self::buildSpanProcessor($exporter, $logger);
             $provider = TracerProvider::builder()
                 ->setResource($resource)
-                ->addSpanProcessor(new SimpleSpanProcessor($exporter))
+                ->addSpanProcessor($processor)
                 ->build();
+            $this->tracerProvider = $provider;
+
+            // Critical: BatchSpanProcessor queues spans in-memory and only exports
+            // periodically. PHP-FPM tears down the worker at request end; without
+            // this hook, queued spans are dropped and Langfuse receives empty
+            // trace shells. The shutdown flush is what converts batch buffering
+            // from a leak into a controlled batch.
+            register_shutdown_function(function () use ($logger): void {
+                try {
+                    $this->forceFlush(3000);
+                    $this->tracerProvider?->shutdown();
+                } catch (\Throwable $e) {
+                    $logger->warning('ClinicalCoPilot: shutdown flush failed', [
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+            });
+
+            $scoreEmitter = new LangfuseScoreEmitter(
+                $scoresEndpoint,
+                $publicKey,
+                $secretKey,
+                self::resolveTimeoutSeconds(),
+                $logger,
+            );
+
+            if (self::debugEnabled()) {
+                $logger->warning('ClinicalCoPilot: Langfuse observability diagnostics', [
+                    'endpoint' => $endpoint,
+                    'timeout_seconds' => self::resolveTimeoutSeconds(),
+                    'content_type' => ContentTypes::PROTOBUF,
+                    'span_processor' => get_class($processor),
+                    'otel_service_class_exists' => class_exists(OpenTelemetryObservabilityService::class),
+                    'otel_null_class_exists' => class_exists(NullObservabilityService::class),
+                ]);
+            }
 
             $logger->info('ClinicalCoPilot: Langfuse tracing initialised', [
                 'endpoint' => $endpoint,
@@ -101,6 +150,7 @@ final class LangfuseObservabilityFactory
             return new OpenTelemetryObservabilityService(
                 $provider->getTracer('openemr.clinical_copilot', '1.0.0'),
                 $provider,
+                $scoreEmitter,
             );
         } catch (\Throwable $exception) {
             $logger->warning('ClinicalCoPilot: failed to initialize Langfuse tracing; continuing without external tracing', [
@@ -111,13 +161,96 @@ final class LangfuseObservabilityFactory
         }
     }
 
-    private static function shouldEnable(string $enabledValue, string $publicKey, string $secretKey): bool
+    /**
+     * Force-flush any spans buffered by the BatchSpanProcessor. Returns the
+     * underlying TracerProvider's bool result, or false if no provider is held
+     * (i.e. {@see self::build()} either was not called or returned a Null
+     * service). The $timeoutMs argument is accepted for forward-compatibility
+     * with future cancellation-token plumbing; the current OTel SDK signature
+     * does not expose a millisecond cap on flush.
+     */
+    public function forceFlush(int $timeoutMs): bool
     {
-        if ($enabledValue === '') {
-            return $publicKey !== '' && $secretKey !== '';
+        if ($this->tracerProvider === null) {
+            return false;
+        }
+        try {
+            return $this->tracerProvider->forceFlush();
+        } catch (\Throwable $exception) {
+            return false;
+        }
+    }
+
+    /**
+     * Operator-facing health probe. Mirrors the JSON shape the
+     * langfuse_health AJAX action returns.
+     *
+     * @return array<string, scalar|null>
+     */
+    public function healthProbe(LoggerInterface $logger): array
+    {
+        $start = microtime(true);
+
+        if (!self::parseBoolean(self::readEnv('COPILOT_LANGFUSE_ENABLED'))) {
+            return [
+                'ok' => true,
+                'enabled' => false,
+                'reason' => 'tracing disabled by env',
+            ];
         }
 
-        return self::parseBoolean($enabledValue);
+        try {
+            $service = $this->build($logger);
+            if (!$service->isEnabled()) {
+                return [
+                    'ok' => false,
+                    'enabled' => true,
+                    'reason' => 'observability service unavailable (config invalid or credentials missing)',
+                ];
+            }
+
+            $service->trace(
+                'clinical_copilot.health_probe',
+                static function () use ($service): void {
+                    $service->setCurrentSpanAttributes([
+                        'openemr.copilot.request_type' => 'health_probe',
+                    ]);
+                },
+            );
+
+            $flushed = $this->forceFlush(3000);
+            $elapsedMs = (int) round((microtime(true) - $start) * 1000);
+
+            return [
+                'ok' => true,
+                'enabled' => true,
+                'host' => self::readEnv('LANGFUSE_HOST') ?: self::DEFAULT_LANGFUSE_HOST,
+                'exporter_class' => $this->resolvedExporterClass !== ''
+                    ? $this->resolvedExporterClass
+                    : $service::class,
+                'flush_succeeded' => $flushed,
+                'elapsed_ms' => $elapsedMs,
+            ];
+        } catch (\Throwable $exception) {
+            $logger->warning('ClinicalCoPilot: langfuse_health probe error', [
+                'error' => $exception->getMessage(),
+            ]);
+
+            return [
+                'ok' => false,
+                'enabled' => true,
+                'reason' => 'internal_error',
+            ];
+        }
+    }
+
+    private static function buildSpanProcessor(SpanExporter $exporter, LoggerInterface $logger): SimpleSpanProcessor
+    {
+        // PHP-FPM tears down each worker at request end, making BatchSpanProcessor
+        // counterproductive — the batch window never fires before shutdown. Use
+        // SimpleSpanProcessor which exports synchronously at span-end; the
+        // register_shutdown_function flush below is a belt-and-suspenders guard.
+        return new SimpleSpanProcessor($exporter);
     }
 
     private static function resolveEndpoint(): string
@@ -136,6 +269,24 @@ final class LangfuseObservabilityFactory
         }
 
         return rtrim($host, '/') . '/api/public/otel/v1/traces';
+    }
+
+    private static function resolveScoresEndpoint(): string
+    {
+        $explicitEndpoint = self::readEnv('LANGFUSE_SCORES_ENDPOINT');
+        if ($explicitEndpoint !== '') {
+            return $explicitEndpoint;
+        }
+
+        $host = self::readEnv('LANGFUSE_HOST');
+        if ($host === '') {
+            $host = self::readEnv('LANGFUSE_BASE_URL');
+        }
+        if ($host === '') {
+            $host = self::DEFAULT_LANGFUSE_HOST;
+        }
+
+        return rtrim($host, '/') . '/api/public/scores';
     }
 
     private static function resolveTimeoutSeconds(): float
@@ -174,10 +325,26 @@ final class LangfuseObservabilityFactory
         return in_array(strtolower(trim($value)), ['1', 'true', 'yes', 'on'], true);
     }
 
+    private static function readPositiveIntEnv(string $name, int $default): int
+    {
+        $raw = self::readEnv($name);
+        if ($raw === '' || !is_numeric($raw)) {
+            return $default;
+        }
+
+        $value = (int) $raw;
+        return $value > 0 ? $value : $default;
+    }
+
     private static function readEnv(string $name): string
     {
         $value = getenv($name);
 
         return is_string($value) ? trim($value) : '';
+    }
+
+    private static function debugEnabled(): bool
+    {
+        return self::parseBoolean(self::readEnv('COPILOT_DEBUG_OBSERVABILITY'));
     }
 }

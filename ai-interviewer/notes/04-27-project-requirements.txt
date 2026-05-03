@@ -1,0 +1,58 @@
+PROJECT: AgentForge — Clinical Co-Pilot
+Gauntlet AI — Austin Admission Track
+Week 1 Project Requirements Document
+
+THE SCENARIO
+A physician has 90 seconds between patient rooms. They need to recall who they're seeing, why,
+what changed since the last visit, what's on file, and what actually matters today.
+A Clinical Co-Pilot is an AI agent embedded directly into OpenEMR that gives a physician the context
+they need, the moment they need it — not a generic chatbot, but a system that knows THIS patient.
+
+WHY THIS MATTERS
+A confidently stated hallucination in a clinical setting doesn't just damage trust — it can directly
+harm a patient. The gap between a prototype that works in a demo and an agent trusted in a hospital
+is the entire scope of this project.
+
+THE HARD PROBLEMS
+1. Authorization & Access Control — who can query patient data? Enforce access, don't assume trust.
+2. Verification & Trust — every claim must be traceable to a source in the patient's actual record.
+   Source attribution + domain constraint enforcement are required.
+3. Speed vs. Completeness — 90-second window; must manage tradeoff explicitly.
+4. Data Security & HIPAA — PHI shapes every architectural decision. Shapes storage, transmission,
+   logging, and access. Must demonstrate understanding, not just knowing the acronym.
+5. Failure Modes — graceful degradation, transparent errors, predictable behavior are non-negotiable.
+
+CODEBASE: OpenEMR
+Fork from: https://github.com/openemr/openemr
+Integration challenge: orient in large complex system, integrate cleanly, not bolt-on.
+
+REQUIRED AGENT COMPONENTS
+1. Agentic Chatbot — multi-turn AI agent; maintains context; invokes tools; traces to user problems
+2. Verification System — every response passes through verification layer; source attribution +
+   domain constraint enforcement
+3. Observability — answer from logs: what did agent do, how long, did tools fail, token cost
+4. Evaluation — test suite that measures agent correctness, including failure modes and edge cases
+
+INTERVIEW PREP QUESTIONS (from project requirements):
+- Walk through your most important audit finding
+- Why did you design the verification layer the way you did?
+- What does your agent do when a tool fails or a record is missing?
+- Where are the trust boundaries in your system, and how are they enforced?
+- What does your eval suite test that a happy-path demo would not reveal?
+- How would you scale to a 500-bed hospital with 300 concurrent clinical users?
+- What failure mode worries you most, and why?
+
+DELIVERABLES
+- GitHub repo (forked from OpenEMR) with README, architecture overview, deployed link
+- AUDIT.md — security, performance, architecture, data quality, compliance audits
+- USERS.md — target user, workflow, specific use cases with "why an agent?" justification
+- ARCHITECTURE.md — technical details: framework choices, verification strategy, tradeoffs
+- Demo Video (3-5 min) per submission
+- Eval Dataset + AI Cost Analysis (actual dev spend + projected costs at 100/1K/10K/100K users)
+- Deployed Application (publicly accessible)
+- Social Post (final submission only, tag @GauntletAI)
+
+FINAL NOTE FROM REQUIREMENTS DOC:
+"The deliverable that matters is not the one that looks most impressive in a demo.
+It's the one you could defend in front of a hospital CTO who is deciding whether to put it
+in front of their physicians. That is the standard. Build to it."
