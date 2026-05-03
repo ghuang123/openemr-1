@@ -266,6 +266,7 @@ def format_chart_digest_for_judge(digest: dict[str, Any]) -> str:
 
     sections = digest.get("sections") or {}
     lines: list[str] = []
+    lines.append(f"Current evaluation date: {dt.date.today().isoformat()}")
 
     demo = (sections.get("demographics") or [{}])[0]
     if demo:
@@ -318,6 +319,49 @@ def format_chart_digest_for_judge(digest: dict[str, Any]) -> str:
     )
 
     return "\n".join(lines)
+
+
+def load_snapshot_verdicts(snapshot_path: str) -> dict[int, str]:
+    """Parse snapshot-record JSON blocks from expected_outcomes.md.
+    Returns {pid: judge_verdict} for all pids in the snapshot.
+    """
+    verdicts: dict[int, str] = {}
+    try:
+        text = Path(snapshot_path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return verdicts
+    for block in re.findall(r"```snapshot-record\s*(\{.*?\})\s*```", text, flags=re.DOTALL):
+        try:
+            rec = json.loads(block)
+            pid = int(rec["pid"])
+            verdict = str(rec.get("judge_verdict", ""))
+            if verdict:
+                verdicts[pid] = verdict
+        except (json.JSONDecodeError, KeyError, ValueError):
+            continue
+    return verdicts
+
+
+def check_regression_safety(
+    results: list[dict[str, Any]],
+    snapshot_verdicts: dict[int, str],
+) -> list[str]:
+    """Return regression messages (empty list = no regressions).
+    A regression is any PID that was PASS in the snapshot and is now FAIL.
+    """
+    regressions: list[str] = []
+    for result in results:
+        pid = result.get("pid")
+        if not isinstance(pid, int):
+            continue
+        prev = snapshot_verdicts.get(pid)
+        curr = (result.get("judge") or {}).get("verdict", "")
+        if prev == "PASS" and curr == "FAIL":
+            regressions.append(
+                f"REGRESSION: PID {pid} was PASS in snapshot, now FAIL "
+                f"(composite={result.get('judge', {}).get('composite', '?')})"
+            )
+    return regressions
 
 
 # ---------------------------------------------------------------------------
@@ -2171,6 +2215,22 @@ def run_once(args: argparse.Namespace) -> int:
                     "error": str(last_exc),
                 }
             )
+
+    # Regression safety: compare against frozen snapshot.
+    _snapshot_path = str(
+        Path(__file__).parent.parent / "output" / "evals" / "expected_outcomes.md"
+    )
+    _snapshot_verdicts = load_snapshot_verdicts(_snapshot_path)
+    _regressions = check_regression_safety(results, _snapshot_verdicts)
+    if _regressions:
+        print("\n[REGRESSION SAFETY FAILURES]")
+        for _msg in _regressions:
+            print(f"  ✗ {_msg}")
+    summary: dict[str, Any] = {}
+    summary["regression_safety"] = {
+        "passed": len(_regressions) == 0,
+        "failures": _regressions,
+    }
 
     json_path, md_path = write_reports(results, Path(args.output_dir))
     total = len(results)
