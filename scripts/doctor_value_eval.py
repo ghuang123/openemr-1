@@ -567,7 +567,7 @@ def _strip_json_fences(text: str) -> str:
     return t.strip()
 
 
-def call_judge_via_openrouter(
+def call_judge_via_anthropic(
     api_key: str,
     base_url: str,
     judge_model: str,
@@ -607,7 +607,6 @@ def call_judge_via_openrouter(
     req.add_header("Authorization", f"Bearer {api_key}")
     req.add_header("Content-Type", "application/json")
     req.add_header("HTTP-Referer", "https://github.com/openemr/openemr")
-    req.add_header("X-Title", "OpenEMR Clinical CoPilot Judge Eval")
 
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
@@ -615,7 +614,7 @@ def call_judge_via_openrouter(
     response = json.loads(raw)
     choices = response.get("choices") or []
     if not choices:
-        raise RuntimeError("judge: empty choices in OpenRouter response")
+        raise RuntimeError("judge: empty choices in Anthropic response")
     message_content = (choices[0].get("message") or {}).get("content") or ""
     parsed_text = _strip_json_fences(message_content)
 
@@ -837,7 +836,7 @@ def run_judge_self_check(
     out: dict[str, Any] = {"checks": [], "all_correct": True}
     for fx in JUDGE_FEW_SHOT_FIXTURES:
         try:
-            judge_out = call_judge_via_openrouter(
+            judge_out = call_judge_via_anthropic(
                 api_key,
                 base_url,
                 judge_model,
@@ -1016,7 +1015,7 @@ def evaluate_patient(
                     clarify_answer=clarify_answer,
                 )
             else:
-                judge_out = call_judge_via_openrouter(
+                judge_out = call_judge_via_anthropic(
                     api_key=judge_config["api_key"],
                     base_url=judge_config["base_url"],
                     judge_model=judge_config["model"],
@@ -1246,10 +1245,10 @@ def build_judge_config(args: argparse.Namespace) -> dict[str, Any] | None:
         return None
 
     mock_llm = bool(getattr(args, "mock_llm", False))
-    api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     if not api_key and not mock_llm:
         raise RuntimeError(
-            "--judge requires OPENROUTER_API_KEY in the environment "
+            "--judge requires ANTHROPIC_API_KEY in the environment "
             "(or pass --mock-llm for an offline deterministic stub)"
         )
 
@@ -1355,7 +1354,7 @@ def call_judge_mock(
     clinician_actions: list[str],
     clarify_answer: str,
 ) -> dict[str, Any]:
-    """Drop-in replacement for `call_judge_via_openrouter` that is fully offline."""
+    """Drop-in replacement for `call_judge_via_anthropic` that is fully offline."""
     h = _mock_judge_input_hash(
         chart_digest_text,
         briefing_text,
@@ -2287,14 +2286,13 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument(
         "--judge-model",
-        default="anthropic/claude-opus-4",
-        help="OpenRouter model id for the judge. Must be a tier above the system "
-        "under test (default: anthropic/claude-opus-4).",
+        default="claude-sonnet-4-6",
+        help="Anthropic model id for the judge (default: claude-sonnet-4-6).",
     )
     p.add_argument(
         "--judge-base-url",
-        default="https://openrouter.ai/api/v1",
-        help="Base URL for the judge LLM (OpenAI-compatible chat completions).",
+        default="https://api.anthropic.com/v1",
+        help="Base URL for the judge LLM (Anthropic-compatible chat completions).",
     )
     p.add_argument(
         "--judge-pass-threshold",

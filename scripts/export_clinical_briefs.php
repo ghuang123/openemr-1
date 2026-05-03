@@ -18,7 +18,7 @@ use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenCounter;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
-use OpenEMR\ClinicalCoPilot\Llm\OpenRouterClient;
+use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use OpenEMR\ClinicalCoPilot\Observability\LangfuseObservabilityFactory;
 use OpenEMR\ClinicalCoPilot\Service\CoPilotService;
 use OpenEMR\ClinicalCoPilot\Session\CoPilotSessionManager;
@@ -138,7 +138,7 @@ $logger->pushHandler(new StreamHandler('php://stderr', Logger::WARNING));
 
 $llmBaseUrl = (string) getenv('COPILOT_LLM_BASE_URL');
 $llmModel   = (string) (getenv('COPILOT_MODEL') ?: '');
-$apiKey     = (string) (getenv('OPENROUTER_API_KEY') ?: '');
+$apiKey     = (string) (getenv('ANTHROPIC_API_KEY') ?: '');
 $signingKey = (string) (getenv('COPILOT_SESSION_KEY') ?: '');
 $outputDir  = (string) (getenv('COPILOT_EXPORT_OUTPUT_DIR') ?: (__DIR__ . '/../output/evals'));
 $userId     = (int) (getenv('COPILOT_EXPORT_USER_ID') ?: 1);
@@ -160,7 +160,7 @@ $service = new CoPilotService(
     sessionManager:    new CoPilotSessionManager($clock, $logger, $signingKey),
     evidenceAssembler: new EvidenceAssembler($clock, $logger),
     verificationLayer: new VerificationLayer($logger),
-    llmClient:         new OpenRouterClient($apiKey, $logger, $llmModel, $llmBaseUrl),
+    llmClient:         new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
     validator:         new PostGenerationValidator($logger),
     logger:            $logger,
     observability:     LangfuseObservabilityFactory::createFromEnvironment($logger),

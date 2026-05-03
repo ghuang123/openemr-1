@@ -78,11 +78,11 @@ final class InsightGenerator
             ],
         ];
 
+        $insights = [];
         try {
-            /** @var LlmResponse $response */
-            $response = $this->observability->trace(
+            $insights = $this->observability->trace(
                 'clinical_copilot.voice_scribe.insight',
-                function () use ($messages): LlmResponse {
+                function () use ($messages): array {
                     $resp = $this->llmClient->complete($messages);
                     // Set gen_ai.* token/model attributes on THIS span so Langfuse
                     // classifies it as a GENERATION and infers cost correctly.
@@ -90,6 +90,10 @@ final class InsightGenerator
                     $costUsd = $resp->costUsd ?? 0.0;
                     $langfuseModel = preg_replace('/-\d{8}$/', '', str_replace('.', '-', $resp->modelId))
                         ?? str_replace('.', '-', $resp->modelId);
+                    $parsed = $this->parseAndValidate($resp);
+                    // insight_count is set here (inside the trace) so the span is still
+                    // open. Setting it after trace() returns would silently no-op because
+                    // Span::getCurrent() would point at the outer/invalid span.
                     $this->observability->setCurrentSpanAttributes([
                         'gen_ai.request.model'           => $langfuseModel,
                         'gen_ai.response.model'          => $langfuseModel,
@@ -103,24 +107,23 @@ final class InsightGenerator
                         'openemr.copilot.output_tokens'  => $resp->outputTokens,
                         // gen_ai.usage.cost is the confirmed Langfuse OTel attribute for
                         // direct cost injection (issue #11030). Bypasses model registry.
-                        'gen_ai.usage.cost' => $costUsd,
+                        'gen_ai.usage.cost'                      => $costUsd,
+                        'openemr.copilot.insight.generated_count' => count($parsed),
                     ]);
-                    return $resp;
+                    return $parsed;
                 },
-                ['openemr.copilot.request_type' => 'insight_generation'],
+                [
+                    'openemr.copilot.request_type' => 'insight_generation',
+                    // gen_ai.system is required by Langfuse to classify a span as a
+                    // generation. Without it the span is treated as an internal span
+                    // and token counts / cost are not associated with the model name.
+                    'gen_ai.system' => 'anthropic',
+                ],
                 0,
             );
         } catch (\Throwable $e) {
             $this->logger->warning('InsightGenerator: LLM call failed', ['exception' => $e]);
-            return [];
         }
-
-        $insights = $this->parseAndValidate($response);
-        // insight_count is set after parse since we need the validated count, not
-        // the raw LLM count. The gen_ai token/cost attrs were set inside the trace.
-        $this->observability->setCurrentSpanAttributes([
-            'openemr.copilot.insight.generated_count' => count($insights),
-        ]);
         return $insights;
     }
 
