@@ -81,6 +81,7 @@ final class InsightGenerator
         $spanInit = [
             'openemr.copilot.request_type' => 'insight_generation',
             'gen_ai.system'                => 'anthropic',
+            'gen_ai.operation.name'        => 'chat',
         ];
         if ($sessionId !== '') {
             $spanInit['openemr.copilot.session_id'] = $sessionId;

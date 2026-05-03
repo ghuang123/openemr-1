@@ -136,7 +136,8 @@ class PostVisitSummaryAgent
                         },
                         [
                             'openemr.copilot.request_type' => 'post_visit_summary',
-                            'gen_ai.system' => 'anthropic',
+                            'gen_ai.system'                => 'anthropic',
+                            'gen_ai.operation.name'        => 'chat',
                         ],
                     );
 
