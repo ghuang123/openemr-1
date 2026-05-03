@@ -16,7 +16,7 @@
 #   MYSQL_USER          — Railway MySQL plugin: ${{MYSQLUSER}}
 #   MYSQL_PASS          — Railway MySQL plugin: ${{MYSQLPASSWORD}}
 #   MYSQL_DATABASE      — Railway MySQL plugin: ${{MYSQLDATABASE}}
-#   OPENROUTER_API_KEY  — Cloud LLM key
+#   ANTHROPIC_API_KEY   — Anthropic API key (https://console.anthropic.com)
 #   COPILOT_SESSION_KEY — Random secret, min 32 chars
 #   OE_USER             — OpenEMR admin username (default: admin)
 #   OE_PASS             — OpenEMR admin password (default: pass)

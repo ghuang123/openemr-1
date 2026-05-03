@@ -586,6 +586,7 @@ final class CoPilotService
                         $requestId,
                         null,
                         0,
+                        $llmResponse->costUsd,
                     ),
                     structured: $structuredPayload,
                 );
@@ -902,6 +903,7 @@ final class CoPilotService
                         $requestId,
                         null,
                         1,
+                        $llmResponse->costUsd,
                     ),
                 );
             },
@@ -994,6 +996,7 @@ final class CoPilotService
         string $requestId,
         ?string $parentRequestId,
         int $turnIndex,
+        ?float $costUsd = null,
     ): array {
         $totalTokens = $inputTokens + $outputTokens;
         return [
@@ -1002,7 +1005,7 @@ final class CoPilotService
             'total_tokens'  => $totalTokens,
             'latency_ms'    => $latencyMs,
             'model_id'      => $modelId,
-            'estimated_cost_usd' => $this->estimateCostUsd($modelId, $totalTokens),
+            'estimated_cost_usd' => $costUsd ?? $this->estimateCostUsd($modelId, $totalTokens),
             'trace_id'      => $traceId,
             'trace_schema_version' => self::TRACE_SCHEMA_VERSION,
             'request_type' => $requestType,

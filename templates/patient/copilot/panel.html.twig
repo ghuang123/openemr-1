@@ -3752,13 +3752,17 @@
     };
 
     CP._renderTraceMeta = function (traceMetadata) {
-        // Engineering metadata (Model / Tokens / Cost / Path / Trace) intentionally
-        // suppressed from the doctor UI per product decision (2026-05-02): this is
-        // ops/debug noise for clinicians. Still emitted to Langfuse via server-side
-        // span attributes — operators can find it there. The element stays hidden.
-        if (CP.$traceMeta && CP.$traceMeta.length) {
-            CP.$traceMeta.text('').prop('hidden', true);
+        if (!CP.$traceMeta || !CP.$traceMeta.length) { return; }
+        if (!traceMetadata) {
+            CP.$traceMeta.prop('hidden', true).text('');
+            return;
         }
+        var model = traceMetadata.model_id || '–';
+        var cost = traceMetadata.estimated_cost_usd;
+        var costStr = (typeof cost === 'number' && Number.isFinite(cost))
+            ? '$' + cost.toFixed(4)
+            : 'cost pending';
+        CP.$traceMeta.text('Model: ' + model + ' Cost: ' + costStr).prop('hidden', false);
     };
 
     CP._renderMarkdownInto = function ($target, text) {
