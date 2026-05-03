@@ -72,17 +72,17 @@ PHP code.
 
 | Class | Role |
 |---|---|
-| `Recording/VoiceScribeService` | Persists transcript chunks and insight cards; handles doctor Accept/Edit/Dismiss review; enforces the evidence-quote substring guard. |
-| `Recording/InsightGenerator` | Calls the LLM with transcript + chart context; caps output at 5 insight cards (each max 200 chars, closed-set `kind`). Wrapped in a Langfuse span with `gen_ai.*` token/cost attributes. |
+| `Recording/VoiceScribeService` | Persists transcript chunks and insight cards; handles doctor Accept/Edit/Dismiss review; enforces the evidence-quote substring guard. On Accept/Edit, calls `PostVisitChartWriter::commitProposal()` immediately for insights with a `chart_target`. Exposes `chart_target_category` to the UI for destination badges. |
+| `Recording/InsightGenerator` | Calls the LLM with transcript + chart context. Outputs only `chart_update` kind — every insight must include a `chart_target` (`{category, operation, fields}`) or it is dropped. Empty state: `{"insights": []}` when nothing chartable is found. Caps at 5 cards (200 chars each). Langfuse span: `clinical_copilot.voice_scribe.insight`. |
 | `Recording/SttServiceFactory` | Resolves `COPILOT_STT_PROVIDER` to `OpenAIWhisperSttService` or `FakeSttService`. |
-| `VisitCapture/TranscriptPersistenceService` | Owns `copilot_session` and `copilot_transcript_event` writes for all event types including `transcript_correction`. `getConcatenatedTranscript()` returns the most recent `transcript_correction` event when present (full replacement), otherwise concatenates STT chunks. |
+| `VisitCapture/TranscriptPersistenceService` | Owns `copilot_session` and `copilot_transcript_event` writes for all event types including `transcript_correction`. `getConcatenatedTranscript()` returns the most recent `transcript_correction` event when present (full replacement), otherwise concatenates STT chunks. Stores STT quality delta: `original_length`, `corrected_length`, `similarity_score` (Levenshtein-based, 0–1) in `copilot_transcript_quality`. |
 
 ### Post-Visit
 
 | Class | Role |
 |---|---|
 | `PostVisit/PostVisitSummaryAgent` | After a voice session, calls the LLM to generate a `ProposalSet` (medications, problems, allergies, vitals) from the transcript and doctor-accepted insights. Accepts an optional `$acceptedInsights` array; includes a `[DOCTOR-ACCEPTED IN-VISIT INSIGHTS]` section in the prompt. Retries once on schema violation. Uses "last correction wins" logic for `transcript_correction` events. |
-| `PostVisit/PostVisitChartWriter` | Writes doctor-approved proposals to the OpenEMR chart tables; each write produces an encrypted audit row via `ChartWriteAuditService`. |
+| `PostVisit/PostVisitChartWriter` | Writes doctor-approved proposals to OpenEMR chart tables. Categories: `medication`, `problem`, `allergy` → `lists` table; `vital` → `form_vitals`; `note` → `pnotes`. Each write produces an encrypted audit row via `ChartWriteAuditService`. Used by both post-visit commit and in-visit insight Accept/Edit. |
 | `Audit/ChartWriteAuditService` | Logs `proposal`, `approval`, and `write` events to `copilot_chart_audit` with AES-256 encrypted `before_value` / `after_value`. |
 
 ### Observability
@@ -143,7 +143,7 @@ PHP code.
    - **Web Speech API** (live display): browser-local transcription; each final result appended to `CP._sessionText` and shown in the transcript panel. Final chunks POSTed as `action=session_record_event` (`event_type=final`) → `copilot_transcript_event`.
    - **MediaRecorder + Whisper** (high-fidelity persistence): 5-second audio chunks uploaded via `action=session_record_audio_chunk`; `OpenAIWhisperSttService` transcribes each chunk (Langfuse span: `clinical_copilot.voice_scribe.stt_chunk`). Result stored as `event_type=audio_chunk_transcribed`. Whisper vocabulary prompt pre-seeded with patient's active medications, problems, and allergies from the briefing for improved accuracy. Returned text updates `CP._sessionText`.
 3. Every 60 s, `action=session_record_generate_insights` calls `InsightGenerator::generate()` on the current `getConcatenatedTranscript()` output (Anthropic LLM, Langfuse span: `clinical_copilot.voice_scribe.insight`); output capped at 5 cards. Each insight stored as `event_type=insight_generated` + a `copilot_insight_review` row (`pending`). Every 5 s, `action=session_record_load` refreshes the insight rail UI.
-4. Doctor reviews each insight card (Accept / Edit / Dismiss) → `action=session_record_review` updates `copilot_insight_review.review_status` (Langfuse span: `clinical_copilot.voice_scribe.insight_review`). Edit-distance and outcome telemetry posted as Langfuse scores. Evidence-quote substring guard: `evidence_quote` must be a literal substring of the persisted transcript before accept/edit is permitted.
+4. Doctor reviews each insight card (Accept / Edit / Dismiss) → `action=session_record_review` updates `copilot_insight_review.review_status` (Langfuse span: `clinical_copilot.voice_scribe.insight_review`). Edit-distance and outcome telemetry posted as Langfuse scores (`copilot_doctor_edit_outcome`, `copilot_doctor_edit_distance`). Evidence-quote substring guard: `evidence_quote` must be a literal substring of the persisted transcript. **On Accept/Edit**: if the insight has a `chart_target`, `PostVisitChartWriter::commitProposal()` fires immediately; the response includes `chart_section` (`stats` or `pnotes`) so the UI calls `placeHtml()` to refresh that section live. A `copilot_insight_chart_write` score (1.0/0.0) is emitted to Langfuse. Card fades out after a successful write. Destination badge (e.g. `→ Problems`) shown on each card before review. Empty rail state: *"Chart session updates will surface here as conversation unfolds."*
 5. **Optional — transcript correction:** Doctor clicks **Edit** in the transcript panel, corrects Whisper errors in the textarea, then clicks **Save** → `action=session_record_event` with `event_type=transcript_correction` (full replacement text). All subsequent `getConcatenatedTranscript()` calls — including insight generation and post-visit summary — return the corrected version. Works during an active session and after session close.
 6. 30-minute hard cap enforced client-side; `_sessionStop()` fires automatically at 30 min.
 7. **Stop Session** → `action=session_record_close` sets `copilot_session.status=completed` and `ended_at_utc` (Langfuse span: `clinical_copilot.session.end`).
@@ -172,6 +172,7 @@ All tables use `CREATE TABLE IF NOT EXISTS` and are safe to re-run.
 | `copilot_proposal_review` | `sql/copilot_proposal_review.sql` | Doctor review decisions for post-visit `ProposalSet` proposals; `doctor_edited_fields_json` stores edited field values. |
 | `copilot_chart_audit` | `sql/copilot_chart_audit.sql` | Immutable audit log for AI-driven chart writes; `event_type` ENUM `proposal | approval | write`; `before_value` / `after_value` are AES-256 encrypted JSON. |
 | `copilot_doctor_edits` | `sql/copilot_doctor_edits.sql` | Closed-loop edit deltas: encrypted `ai_draft` + `doctor_final`, `outcome` enum, `levenshtein` distance, `surface` enum, `model_id`, `prompt_version`. |
+| `copilot_transcript_quality` | `sql/copilot_transcript_quality.sql` | STT quality delta per session: `original_length`, `corrected_length`, `similarity_score` (0–1 Levenshtein ratio). One row per session, upserted on save. |
 | `copilot_briefing_cache` | (auto-created by `BriefingCache`) | LLM briefing cache keyed by `(pid, evidence_hash, prompt_version)`; lazy-created on first write. |
 
 ---
