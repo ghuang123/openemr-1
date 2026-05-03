@@ -1035,7 +1035,8 @@ apply_copilot_schema() {
                     /copilot-sql/copilot_voice_scribe.sql \
                     /copilot-sql/copilot_chart_audit.sql \
                     /copilot-sql/copilot_proposal_review.sql \
-                    /copilot-sql/copilot_doctor_edits.sql; do
+                    /copilot-sql/copilot_doctor_edits.sql \
+                    /copilot-sql/copilot_transcript_quality.sql; do
         [ -f "$sql_file" ] || continue
         "${PHP_BIN}" -r "
             mysqli_report(MYSQLI_REPORT_OFF);

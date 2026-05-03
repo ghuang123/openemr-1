@@ -407,6 +407,81 @@ final class TranscriptPersistenceService
         return implode("\n", $parts);
     }
 
+    /**
+     * Returns the concatenated raw STT output for a session (event_type IN
+     * 'final', 'audio_chunk_transcribed'), ordered by id ASC. Excludes any
+     * transcript_correction events so callers can compare the original machine
+     * output to a doctor correction.
+     *
+     * Returns empty string on error or when no STT events exist.
+     */
+    public function getOriginalSttTranscript(string $sessionId): string
+    {
+        try {
+            $rows = QueryUtils::fetchRecords(
+                'SELECT content, event_type FROM copilot_transcript_event'
+                . ' WHERE session_id = ? AND event_type IN (?, ?)'
+                . ' ORDER BY id ASC',
+                [$sessionId, 'final', 'audio_chunk_transcribed'],
+            );
+        } catch (\Throwable) {
+            return '';
+        }
+
+        if (!is_array($rows)) {
+            return '';
+        }
+
+        $parts = [];
+        foreach ($rows as $row) {
+            $content = is_string($row['content'] ?? null)
+                ? $this->decryptFromStorage(trim($row['content']))
+                : '';
+            if ($content !== '') {
+                $parts[] = $content;
+            }
+        }
+        return implode("\n", $parts);
+    }
+
+    /**
+     * Computes the PHP similar_text() similarity between the original STT
+     * output and the corrected transcript, then persists a row in
+     * copilot_transcript_quality. No-ops when both strings are empty.
+     *
+     * The ON DUPLICATE KEY UPDATE guard makes the call idempotent: a second
+     * call with the same correction_event_id simply refreshes the score.
+     */
+    public function recordTranscriptQuality(
+        string $sessionId,
+        int $correctionEventId,
+        string $original,
+        string $corrected,
+    ): void {
+        $origLen = mb_strlen($original);
+        $corrLen = mb_strlen($corrected);
+
+        if ($origLen === 0 && $corrLen === 0) {
+            return;
+        }
+
+        $percent = 0.0;
+        similar_text($original, $corrected, $percent);
+        $score = round($percent / 100.0, 4);
+
+        try {
+            QueryUtils::sqlStatementThrowException(
+                'INSERT INTO copilot_transcript_quality'
+                . ' (session_id, correction_event_id, original_length, corrected_length, similarity_score)'
+                . ' VALUES (?, ?, ?, ?, ?)'
+                . ' ON DUPLICATE KEY UPDATE similarity_score = VALUES(similarity_score)',
+                [$sessionId, $correctionEventId, $origLen, $corrLen, $score],
+            );
+        } catch (\Throwable $e) {
+            $this->logger->warning('TranscriptPersistenceService: failed to record quality', ['exception' => $e]);
+        }
+    }
+
     // ── Private helpers ───────────────────────────────────────────────────
 
     private function generateUuid(): string

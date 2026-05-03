@@ -105,6 +105,7 @@ COPY sql/copilot_session.sql \
      sql/copilot_chart_audit.sql \
      sql/copilot_proposal_review.sql \
      sql/copilot_doctor_edits.sql \
+     sql/copilot_transcript_quality.sql \
      /copilot-sql/
 
 # ── Default env (override at runtime via Railway dashboard) ───────────────────

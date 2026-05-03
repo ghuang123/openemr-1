@@ -330,8 +330,17 @@ try {
                 }
 
                 $persistence = new TranscriptPersistenceService($logger);
-                $persistence->recordEvent($sessionIdIn, $eventType, $content, $sourceTimestamp, $chunkSeq);
+                $eventId = $persistence->recordEvent($sessionIdIn, $eventType, $content, $sourceTimestamp, $chunkSeq);
                 echo json_encode(['ok' => true]);
+
+                // When the doctor saves a corrected transcript, compute and
+                // persist a similarity score against the original STT output.
+                // Done after the response is assembled (but before break) so
+                // any quality-write failure never affects the HTTP response.
+                if ($eventType === 'transcript_correction' && $eventId !== null) {
+                    $original = $persistence->getOriginalSttTranscript($sessionIdIn);
+                    $persistence->recordTranscriptQuality($sessionIdIn, $eventId, $original, $content);
+                }
             } catch (\Throwable $e) {
                 error_log('copilot session_record_event error: ' . $e->getMessage());
                 echo json_encode(['ok' => false, 'error' => 'Internal error recording event']);
