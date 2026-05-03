@@ -60,13 +60,10 @@ final class AnthropicClient
         $raw = str_replace('.', '-', $raw);
         $this->resolvedModel = $raw;
 
-        // Opus is blocked — it is cost-prohibitive and not approved for this deployment.
-        // Only claude-sonnet-* and claude-haiku-* are permitted.
+        // Opus is cost-prohibitive — silently rewrite to Sonnet so a bad env var
+        // never takes down the service.
         if (stripos($this->resolvedModel, 'opus') !== false) {
-            throw new \InvalidArgumentException(
-                "Model '{$this->resolvedModel}' is not permitted. "
-                . 'Only claude-sonnet and claude-haiku models are allowed.'
-            );
+            $this->resolvedModel = self::DEFAULT_MODEL;
         }
     }
 
