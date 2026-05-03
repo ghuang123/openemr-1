@@ -8,31 +8,35 @@ The architecture is intentionally narrow:
 
 - one physician,
 - one open patient chart,
-- one manually invoked pre-visit briefing,
+- briefing auto-generated on chart open (manual re-invoke available as fallback),
 - same-session follow-up clarification (manual or automatic),
-- and rule-based in-visit auto-insight when a voice session is active.
+- rule-based in-visit auto-insight when a voice session is active,
+- and human-in-the-loop post-visit chart updates after doctor review of AI proposals.
 
-The architecture is not designed around general clinical question answering, population workflows, autonomous chart summarization, or AI-driven write actions. Its job is to produce chart-grounded answers that are useful in the pre-visit window and during the visit itself, without bypassing OpenEMR permissions, overstating data quality, or creating a new PHI logging problem.
+The architecture is not designed around general clinical question answering, population workflows, or autonomous write actions. Its job is to produce chart-grounded answers useful in the pre-visit window and during the visit, and to route AI-proposed chart updates through explicit doctor approval — without bypassing OpenEMR permissions, overstating data quality, or creating a new PHI logging problem.
 
 ## MVP Scope
 
 ### In scope
 
 - Embedded launch from within the OpenEMR chart workflow for the currently open patient.
-- Manual invocation by the physician.
-- One patient-specific pre-visit briefing.
+- Auto-generated pre-visit briefing on chart open; manual re-invoke as fallback.
 - Same-session follow-up clarification about a flagged medication, allergy, encounter, or note-derived statement (manual or automatically triggered).
 - In-visit auto-insight: rule-based lexical question detection in a live voice session automatically triggers the existing clarify pathway without additional physician input.
-- Read-only use of supported chart data already visible in the current environment.
+- In-visit voice scribe: persisted recording, STT transcription, AI-generated insight cards reviewed per-card by the doctor (Accept / Edit / Dismiss).
+- Post-visit summary: after the session ends, the doctor triggers one LLM call that reads accepted insights + transcript + chart context and produces a structured set of proposed chart updates.
+- Human-in-the-loop chart write-back: each proposal is reviewed individually (Accept / Edit / Reject) before `PostVisitChartWriter` writes to OpenEMR tables. Every approved write produces an encrypted audit row in `copilot_chart_audit` via `ChartWriteAuditService`.
+- Read-only chart access for all pre-visit and in-visit flows; structured write-back only post-visit and only after explicit per-proposal doctor approval.
 - Deterministic verification rules that downgrade incomplete evidence to uncertainty.
 
 ### Deferred
 
+- Autonomous chart write-back without per-field approval — the architecture requires human sign-off on every proposed change before it touches the record.
 - Schedule context pre-fetch before chart open.
 - Multi-patient or batch workflows.
 - External records, CCDA document reasoning, or HIE integration.
-- **Autonomous chart write-back without per-field approval** — fully autonomous writes remain deferred. **Human-in-the-loop write-back for post-visit proposals (medications, problems, allergies, vitals) is now implemented behind a doctor Accept/Edit/Reject review UI** (commits 9cd404d0d, ab5f51631, f4678ff63). Each write produces an encrypted audit row in `copilot_chart_audit` via `ChartWriteAuditService`.
 - Diagnostic suggestions, treatment recommendations, or autonomous clinical decision support.
+- Voice-scribe encounter-form fill (Phase 2/3) — same transcript pipeline, but writing structured encounter fields (CC, HPI, ROS, vitals, plan); deferred pending the per-field authorization and evaluation surface that flow requires.
 
 Schedule context pre-fetch remains a valid future extension from [USERS.md](/Users/gracehuang/Dev/Gauntlet/openemr/USERS.md:241), but it is intentionally deferred from the committed MVP architecture. Supporting it now would add a second entry point, a second patient-context establishment path, and a broader authorization and evaluation surface before the core chart-open trust flow is stable.
 
@@ -48,6 +52,50 @@ The architecture is constrained by six facts already established in the repo:
 6. Any external LLM path that receives PHI requires a signed BAA-governed deployment posture; without that, real-patient deployment must default to a local or self-hosted model path. [AUDIT.md](/Users/gracehuang/Dev/Gauntlet/openemr/AUDIT.md:441)
 
 These are not implementation details. They are the reason the architecture centers on narrow scope, minimal data movement, deterministic verification, explicit uncertainty, and a model deployment posture that is conditional on PHI handling rules rather than assumed by default.
+
+## Three Problems We're Solving
+
+Every architectural decision traces to one of three real pain points that physicians using OpenEMR experience today. If a capability doesn't address one of these, it doesn't belong in the system.
+
+### Problem 1 — The chart is split; the doctor has 90 seconds
+
+Before entering the exam room, a physician needs to know: what changed since the last visit, what in the chart is uncertain, and what to ask the patient first. To answer that today, they open the Medications tab, the Allergies tab, the Encounters tab, and the Notes tab separately, then mentally combine them — in under two minutes, while the patient is already waiting.
+
+**What we built:** a single pre-visit briefing that auto-generates when the chart opens and synthesizes across all chart sections into one ranked, uncertainty-aware answer. The physician doesn't navigate to multiple tabs. The question "what do I need to know right now?" is answered before they even click anything.
+
+**Architecture consequence:** the briefing fires automatically on session establishment (not on a button press). The evidence assembler pulls all 12 slices at once; the verifier applies rules before the model runs; the output is ranked by urgency tier. Every step is code-determined, not model-determined — so a physician with a 90-second window gets the same evidence coverage every time, not whatever the model decided to emphasize.
+
+### Problem 2 — OpenEMR's search and navigation require precision the workflow doesn't support
+
+OpenEMR's patient search requires exact name formatting — a full-name search against a partial-name index fails silently or returns no results. During a visit, questions come up mid-conversation that require navigating away from the current view: switching to the lab tab, the med list, the allergy panel. Every navigation breaks eye contact with the patient.
+
+**What we built:** the Co-Pilot never asks the doctor to search for a patient. It inherits the active `pid` from whichever chart is already open — there is no name input, no ambiguous match, no search failure. During the visit, auto-insight detects clinical questions spoken aloud and surfaces chart-grounded answers in the panel without any tab switch or typing. After the visit, one click generates a structured post-visit summary; each proposed chart update is reviewed in a single card-based UI rather than navigating to each individual chart section.
+
+**Architecture consequence:** the session token is bound to `userId + pid` before any chart read. Name-based resolution is architecturally absent — not discouraged, absent. The AUDIT.md finding (§2.1) that names are not unique identifiers is the specific reason `pid` is the only patient identity the system accepts.
+
+### Problem 3 — OpenEMR is fragile in ways that destroy physician trust
+
+The existing system has well-documented reliability issues: screens freeze on insurance field entry, prescription errors throw cryptic validation failures, and the session cookie design makes the application vulnerable to session hijacking in ways that are difficult for clinicians to diagnose. When the tool fails during a patient visit, the physician either loses time debugging or falls back to memory — neither is acceptable.
+
+**What we built:** the Co-Pilot is fail-safe at every layer. `LoggingSafetyGate` blocks boot rather than starting in an unsafe state. The post-generation validator catches unsafe LLM output before it reaches the doctor — the fallback path is a safe deterministic response, not a blank screen. If the LLM times out (45-second hard cap), the doctor gets a structured response. If the session token expires mid-visit, the panel shows a clear notice without freezing the recording. If Langfuse is unreachable, a `NullObservabilityService` is injected and everything continues silently. The most likely failure mode is "slightly degraded confidence score," not a crashed workflow.
+
+**Architecture consequence:** every system boundary has a named failure mode and a defined safe default. The `LoggingSafetyGate` means a misconfigured logging setting doesn't silently expose PHI — it blocks the Co-Pilot and shows an admin-actionable error. The deterministic fallback means the doctor always gets a response; whether it came from the LLM or from the verifier directly is indicated by the trust rail badge.
+
+## Why Not an Agentic Chatbot
+
+The Co-Pilot is a multi-turn conversational system — but it is not an agentic chatbot with open-ended tool selection. That distinction is deliberate and has clinical safety consequences.
+
+An agentic system lets the model decide which tools to call and in what order. That design is powerful for open-ended tasks. In a clinical context it creates three unacceptable risks:
+
+**1. Non-deterministic evidence boundary.** If the model decides which chart sections to retrieve, it can skip the allergy lookup while answering a medication question, or skip the labs while answering a vitals question. The verifier must see the full picture before any synthesis — the model must not decide what evidence to collect. In our pipeline, the evidence assembler runs before the model is called, and the set of slices is fixed by code.
+
+**2. Unauditable access patterns.** HIPAA requires that every PHI access be explainable after the fact. "The agent decided to look at this patient's labs" is not an explanation a compliance officer can review. Our pipeline commits to a specific, code-determined set of evidence reads before any model call, making every access pattern deterministic and auditable regardless of the model's behavior.
+
+**3. Trust destruction from confident wrong answers.** A physician who receives one confident wrong answer — the wrong medication status, a dismissed allergy — stops trusting the system. An agentic loop can produce intermediate reasoning states that look plausible but aren't chart-grounded. Our verifier runs before the model; the validator runs after. The model cannot produce a response that contradicts the verifier's evidence without the validator catching it and routing to the safe fallback.
+
+**What "multi-turn" means here.** The system does support multi-turn conversation — briefing followed by follow-up clarification questions. That capability exists because USERS.md identifies a specific need: "the physician may immediately ask 'why is that uncertain?' or 'which med are you talking about?'" Multi-turn is scoped to one patient, one session, and one evidence context. It is not open-ended Q&A. Every clarify call re-runs the full evidence assembly and verification pipeline against the same `pid` — the model cannot "remember" a previous turn in a way that bypasses the evidence layer.
+
+**The rule:** every capability in the system must trace to a specific user problem in USERS.md. Multi-turn conversation traces to the clarification use case. Auto-insight traces to the mid-visit question detection use case. Post-visit proposals trace to the chart-update friction use case. If a proposed capability cannot point to a USERS.md use case, it does not belong in the system regardless of what is technically possible.
 
 ## Core Decisions
 
@@ -92,13 +140,14 @@ The co-pilot is a deterministic pipeline, not a ReAct loop or multi-agent system
 
 This is a deliberate constraint. ReAct loops allow a model to decide which tools to call and in what order — useful for open-ended tasks, but unsafe in a clinical context where the evidence boundary and data sources must be fully determined by code, not inferred by the model. The single-shot pipeline keeps the model's role strictly bounded to phrasing.
 
-### 6. LLM selection: model-agnostic routing with automatic fallback
+### 6. LLM selection: Anthropic direct with local fallback option
 
-The synthesis layer uses the OpenRouter API, which provides a model-agnostic routing layer over a large set of hosted models. The choice of model is controlled entirely by the `COPILOT_MODEL` environment variable — no code change required to swap models.
+The synthesis layer calls the Anthropic Messages API directly via `AnthropicClient`. The choice of model is controlled entirely by the `COPILOT_MODEL` environment variable — no code change required to swap models.
 
-**Primary model (code default):** `anthropic/claude-sonnet-4.6` — strong clinical reasoning, follows verification constraints well
-**Automatic fallback chain:** `google/gemini-2.5-flash` → `deepseek/deepseek-chat` → `moonshotai/kimi-k2` — tried in order on transient errors (network failure, 429, 5xx); non-retriable errors (400/401/403) do not trigger fallback
-**Local path:** set `COPILOT_LLM_BASE_URL` to any OpenAI-compatible endpoint (e.g., Ollama) — the same client code runs; `isOpenRouter` is set to false and the fallback path is disabled
+**Primary model (code default):** `claude-sonnet-4-6` — strong clinical reasoning, follows verification constraints well
+**Local path:** set `COPILOT_LLM_BASE_URL` to any OpenAI-compatible endpoint (e.g., Ollama) — the same client interface runs against a local model; the Anthropic-specific client is swapped for the OpenRouter-compatible client
+
+> **Migration note:** the codebase previously routed through OpenRouter. As of commit `db1ede54c`, the default path is Anthropic direct via `ANTHROPIC_API_KEY`. `OpenRouterClient` remains in the codebase for local/Ollama development paths and is selected when `COPILOT_LLM_BASE_URL` is set. For any real-PHI deployment, use Anthropic direct with a signed BAA — OpenRouter does not offer a BAA.
 
 Key constraints on the model:
 - Max output: 800 tokens (enforced by the API call, not by the model)
@@ -107,7 +156,7 @@ Key constraints on the model:
 - Structured output: not required — the model returns prose; the post-generation validator checks it with regex rules
 - Context window: total input is typically under 3,000 tokens (evidence bundle + system prompt); well within any model's window
 
-**Rationale for OpenRouter over direct provider APIs:** single client code path for both cloud and local models; fallback across providers without managing multiple API keys; model can be changed without code review.
+**Rationale for Anthropic direct over a routing layer:** a direct API integration eliminates an intermediary from the PHI egress path and makes the BAA chain simpler — Anthropic offers a BAA; OpenRouter does not. The model can still be swapped via `COPILOT_MODEL` without a code change, and local Ollama models remain available via `COPILOT_LLM_BASE_URL`.
 
 ### 7. Observability from day one, metadata only
 
@@ -226,15 +275,21 @@ data layer without changing safety properties.
 
 ## API Surface
 
-The co-pilot backend exposes three REST endpoints, all under the standard OpenEMR API auth layer:
+All co-pilot actions are handled by a single AJAX endpoint (`clinical_copilot_ajax.php`) using OpenEMR session credentials rather than REST bearer tokens, with a `POST` field `action` routing to the correct handler. The endpoint is gated on a valid OpenEMR session before the `action` switch is reached.
 
-| Method | Path | Purpose |
+| Action | Flow | Purpose |
 |--------|------|---------|
-| `POST` | `/api/copilot/session` | Issue a short-lived HMAC-signed co-pilot token bound to `userId + pid`. Token lifetime: 60 minutes (3600s, default; configurable via `COPILOT_SESSION_TTL_SECONDS` env var, valid range 60–7200s). |
-| `POST` | `/api/copilot/briefing` | Generate or return a cached pre-visit briefing. Requires valid token. |
-| `POST` | `/api/copilot/clarify` | Answer a same-session clarification question. Requires valid token + same `pid`. |
-
-All three require a valid OpenEMR REST user session (enforced by `RestConfig::request_authorization_check` before the controller is reached). The co-pilot adds a narrower patient-context binding layer on top.
+| `session` | All | Issue a short-lived HMAC-signed co-pilot token bound to `userId + pid`. TTL: 900s default (configurable via `COPILOT_SESSION_TTL_SECONDS`). |
+| `briefing` | Pre-visit | Generate or return a cached pre-visit briefing. Requires valid token. |
+| `briefing_stream` | Pre-visit | Streaming variant of briefing — same pipeline, SSE output. |
+| `clarify` | In-visit | Answer a same-session follow-up question. Requires valid token + same `pid`. |
+| `session_record_start` | Voice scribe | Start a persisted voice session; returns `session_id` + feature flags. |
+| `session_record_event` | Voice scribe | Append a transcript chunk or insight payload to `copilot_transcript_event`. Also computes transcript quality delta when `event_type = transcript_correction`. |
+| `session_record_close` | Voice scribe | Close the session; emits session-level review counters to Langfuse. |
+| `summarize_visit` | Post-visit | Fetch accepted insights for the session, call `PostVisitSummaryAgent`, return a `ProposalSet` of structured chart-update proposals. |
+| `proposal_review` | Post-visit | Record doctor's Accept / Edit / Reject decision for one proposal into `copilot_proposal_review`; emit `copilot_proposal_outcome` and `copilot_proposal_edit_distance` Langfuse scores. |
+| `record_action_edit` | Closed-loop | Persist one doctor edit-delta into `copilot_doctor_edits` via `DoctorEditService`; emit `copilot_doctor_edit_outcome` + `copilot_doctor_edit_distance` Langfuse scores. |
+| `langfuse_health` | Ops | Lightweight health-check; confirms Langfuse credentials are reachable. |
 
 ## Pipeline overview (May 2026)
 
@@ -308,7 +363,13 @@ tiers (Critical, High, Normal):
 | `family_history` | Normal | structured family-history columns (Phase 1, S9) |
 
 Patient demographics for the current chart are resolved alongside slice
-fetch. Output is an immutable `EvidenceBundle` keyed to one `pid`, with a
+fetch. `EvidenceBundle` carries `patientAgeYears` (integer, nullable) and
+`patientSex` (string, nullable) derived from `patient_data`. These are
+included in the chart data block sent to the model and drive an
+age-appropriateness constraint in the system prompt (v1.6.0): the model
+is instructed to adjust clinical language and screening-reminder framing
+to the patient's age and sex rather than applying generic population
+defaults. Output is an immutable `EvidenceBundle` keyed to one `pid`, with a
 plain-array `assemble()` accessor for tests and lightweight consumers.
 
 The evidence layer has been generalized through `EvidenceSourceInterface`
@@ -450,7 +511,7 @@ The gate checks exactly two things: SQL SELECT query audit logging (`audit_event
 
 > **Railway / Docker deployment:** `copilot-start.sh` proactively sets both globals to safe values (`audit_events_query = 0`, `api_log_option = 1`) on every boot, immediately after post-install. OpenEMR's shipped defaults are unsafe (`audit_events_query = 1`, `api_log_option = 2`); without this override the gate would block the Co-Pilot on every fresh deploy.
 
-Credential presence (`COPILOT_SESSION_KEY`, `OPENROUTER_API_KEY`) is checked separately in the controller constructor before the gate runs — a missing key causes an immediate `bootError` with a distinct admin message.
+Credential presence (`COPILOT_SESSION_KEY`, `ANTHROPIC_API_KEY`) is checked separately in the controller constructor before the gate runs — a missing key causes an immediate `bootError` with a distinct admin message.
 
 ## Test Strategy
 
@@ -460,7 +521,7 @@ The test suite has two layers, both runnable without a database or Docker.
 
 **Product-level evals** (`tests/Tests/Isolated/ClinicalCoPilot/ProductLevelEvalTest.php`) exercise the full evidence → verification → LLM → post-validation pipeline with fixture data. They test four dimensions: source grounding (no hallucinated facts), uncertainty preservation (null-date medications must not appear active), out-of-scope guard (no diagnoses or treatment plans), and pipeline integrity (mock LLM, cache hit/miss, fallback path, PII exclusion from chart block).
 
-Tests tagged `#[Group('live')]` make real LLM calls via OpenRouter and are excluded from CI unless `OPENROUTER_API_KEY` is set in the environment.
+Tests tagged `#[Group('live')]` make real LLM calls via the Anthropic API and are excluded from CI unless `ANTHROPIC_API_KEY` is set in the environment.
 
 ```bash
 # Run all isolated tests (no Docker required)
@@ -784,6 +845,10 @@ would route raw audio through a write path fails the build.
 - `copilot_insight_review` — review action per insight (`pending` →
   `accepted | edited | dismissed`, with `applied_to_chart` boolean).
   `edited_text` is encrypted at rest via `CryptoInterface` when present.
+- `copilot_proposal_review` — stores the doctor's verdict on each post-visit
+  AI proposal (`proposal_id` UUIDv4, `review_status` in `accepted | edited | rejected`,
+  `doctor_edited_fields` JSON when edited, `reviewed_by`, `reviewed_at_utc`).
+  Upserted on retry — a second review of the same `proposal_id` overwrites the first.
 
 ### Edit-on-accept signal
 
@@ -951,7 +1016,7 @@ These are tracked in `docs/COVERAGE_MATRIX.md` and `docs/EVAL_INVENTORY.md`:
 - Sentence-by-sentence claim grounding (every sentence linked to a claim id).
 - Drift dashboard (suppression / override / completion rates).
 - `UndatedNoteAssertion` validator rule (enum case exists; rule not yet wired).
-- OpenRouter 429 → fallback isolated test.
+- LLM provider 429 / rate-limit → fallback isolated test.
 
 ## Failure Modes
 
@@ -984,7 +1049,7 @@ Invalidate the co-pilot session and require the physician to restart from the cu
 The target workflow is bounded by the 30-90 second pre-visit window.
 
 **Hard limits (enforced in code):**
-- LLM call timeout: 45 seconds (`OpenRouterClient::TIMEOUT_SECONDS`)
+- LLM call timeout: 45 seconds (`AnthropicClient::TIMEOUT_SECONDS`)
 - Clarification input cap: 500 characters (before model call)
 
 **Targets (not enforced SLOs):**
@@ -1011,9 +1076,9 @@ At higher volumes (1K-100K daily users), the architecture would introduce async 
 
 **Per-request token usage (measured on demo data):** ~900 input tokens, ~350 output tokens per briefing; ~600 input tokens per clarification.
 
-**Cost at free tier (current MVP):** $0 — the Llama 3.3 8B model on OpenRouter's free tier has no per-token charge.
+**Cost at current default (Anthropic claude-sonnet-4-6):** Anthropic input/output pricing applies per token. At ~900 input + ~350 output tokens per briefing, a 100-physician-day clinic (~3,000 daily briefings) runs well under $50/month in LLM spend at current Anthropic pricing. Infrastructure (Railway) dominates. Full breakdown in `docs/cost-analysis.md`.
 
-**Cost at paid tier:** at OpenRouter's ~$0.05/M token pricing for comparable open models, 100K daily briefings = ~$45/month in LLM spend. Infrastructure (Railway) dominates. Full breakdown in `docs/cost-analysis.md`.
+**Local/zero-cost path:** set `COPILOT_LLM_BASE_URL` to an Ollama endpoint and use any open model — no per-token cost, no external API key required. Quality tradeoffs apply; see `docs/TRADEOFFS.md`.
 
 **Briefing cache:** avoids LLM calls for repeat chart opens within a session (1-hour TTL for full evidence; 15-minute TTL for thin evidence). Estimated cache hit rate in typical clinic workflow: 60-80% of within-session repeat opens.
 
@@ -1059,8 +1124,8 @@ The default reference posture for implementation is:
 
 | Environment | Hosting | Model path | Notes |
 |---|---|---|---|
-| **Demo / cloud** | Railway (`openemr-app-production.up.railway.app`) | OpenRouter free tier | Custom `docker/copilot-start.sh` writes `sqlconf.php` from env vars on every boot; imports schema on first boot |
-| **Local development** | Docker Compose (`localhost:8300`) | OpenRouter or local Ollama via `COPILOT_LLM_BASE_URL` | `docker/development-easy/docker-compose.yml` |
+| **Demo / cloud** | Railway (`openemr-app-production.up.railway.app`) | Anthropic direct (`ANTHROPIC_API_KEY`) | Custom `docker/copilot-start.sh` writes `sqlconf.php` from env vars on every boot; imports schema on first boot |
+| **Local development** | Docker Compose (`localhost:8300`) | Anthropic direct or local Ollama via `COPILOT_LLM_BASE_URL` | `docker/development-easy/docker-compose.yml` |
 
 **CI/CD:** not implemented. Railway redeployments are triggered manually via `railway up`. No automated pipeline for agent updates yet.
 
@@ -1068,7 +1133,7 @@ The default reference posture for implementation is:
 
 ### Alternative posture (local model, no PHI egress)
 
-If a deployment requires no PHI egress, the same architecture can substitute a local or self-hosted model — set `COPILOT_LLM_BASE_URL` to any OpenAI-compatible endpoint and leave `OPENROUTER_API_KEY` unset. The same verification, observability, and authorization constraints apply.
+If a deployment requires no PHI egress, the same architecture can substitute a local or self-hosted model — set `COPILOT_LLM_BASE_URL` to any OpenAI-compatible endpoint and leave `ANTHROPIC_API_KEY` unset. The same verification, observability, and authorization constraints apply.
 
 ## Evaluation and Testing
 
@@ -1126,7 +1191,7 @@ spellcheck, and styling checks on every PR.
   the inherited multi-version isolated suite.
 - **Daily live-eval job** (`live-eval`): runs `composer phpunit -- --group
   live` against the synthetic-personas fixture set when
-  `OPENROUTER_API_KEY` is set as a repo secret. Output is archived as a
+  `ANTHROPIC_API_KEY` is set as a repo secret. Output is archived as a
   build artifact named `eval-results-${sha}` for regression comparison.
   Skips with a clear `::notice::` log line when the secret is absent —
   this avoids burning credits on forks and keeps the workflow safe by
@@ -1233,7 +1298,7 @@ The Clinical Co-Pilot is a fork of OpenEMR and is released under the same licens
 
 The three root-level architecture documents (`AUDIT.md`, `USERS.md`, `ARCHITECTURE.md`) are included in the repo as part of the deliverable. The evaluation dataset and test suite in `tests/Tests/ClinicalCoPilot/` are also included.
 
-No proprietary dependencies are introduced. The only external runtime dependency is the OpenRouter API key (or a self-hosted model endpoint) which is operator-supplied via environment variable.
+No proprietary dependencies are introduced. The only external runtime dependency is the Anthropic API key (or a self-hosted model endpoint) which is operator-supplied via environment variable.
 
 ## Architecture Summary
 
