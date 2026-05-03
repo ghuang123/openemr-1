@@ -1654,31 +1654,6 @@
                  # future iteration wants the chat affordance back.
                  #}
 
-                {# Post-visit review section — hidden until summarize_visit returns proposals #}
-                <section id="cp-postvisit-review-section" class="cp-review-section" hidden>
-                    <div class="cp-review-header">
-                        <p class="cp-review-title">Post-Visit Review</p>
-                        <p id="cp-review-subtext" class="cp-review-subtext">
-                            Review each proposal before committing any chart updates.
-                        </p>
-                    </div>
-                    <div class="cp-review-body">
-                        <p id="cp-review-progress" class="cp-review-progress"></p>
-                        <div id="cp-review-loading" class="cp-review-loading" hidden>
-                            <div class="cp-spinner" role="status" aria-label="Loading"></div>
-                            Generating review proposals...
-                        </div>
-                        <div id="cp-review-list" class="cp-review-list"></div>
-                        <p id="cp-review-empty" class="cp-review-empty" hidden></p>
-                        <div class="cp-review-commit-wrap">
-                            <button type="button" id="cp-review-commit-btn" class="cp-btn-primary" disabled>
-                                Commit Accepted Updates
-                            </button>
-                            <span id="cp-review-commit-status" class="cp-review-inline-status" aria-live="polite"></span>
-                        </div>
-                    </div>
-                </section>
-
                 {# Live transcript area — shown when session recording is active or has content #}
                 <div id="cp-transcript-section" class="cp-transcript-section" hidden>
                     <hr class="cp-divider">
@@ -1728,6 +1703,31 @@
                         </p>
                     </div>
                 </div>
+
+                {# Post-visit review section — hidden until summarize_visit returns; always below transcript #}
+                <section id="cp-postvisit-review-section" class="cp-review-section" hidden>
+                    <div class="cp-review-header">
+                        <p class="cp-review-title">Post-Visit Review</p>
+                        <p id="cp-review-subtext" class="cp-review-subtext">
+                            Review each proposal before committing any chart updates.
+                        </p>
+                    </div>
+                    <div class="cp-review-body">
+                        <p id="cp-review-progress" class="cp-review-progress"></p>
+                        <div id="cp-review-loading" class="cp-review-loading" hidden>
+                            <div class="cp-spinner" role="status" aria-label="Loading"></div>
+                            Generating review proposals...
+                        </div>
+                        <div id="cp-review-list" class="cp-review-list"></div>
+                        <p id="cp-review-empty" class="cp-review-empty" hidden></p>
+                        <div class="cp-review-commit-wrap">
+                            <button type="button" id="cp-review-commit-btn" class="cp-btn-primary" disabled>
+                                Commit Accepted Updates
+                            </button>
+                            <span id="cp-review-commit-status" class="cp-review-inline-status" aria-live="polite"></span>
+                        </div>
+                    </div>
+                </section>
             </div>
         </div>{# /cp-state-briefed #}
 
@@ -2735,10 +2735,10 @@
         CP.$postVisitReviewSection.prop('hidden', true);
         CP.$reviewLoading.prop('hidden', true);
         CP.$reviewProgress.text('');
-        CP.$reviewSubtext.text('Review each proposal before committing any chart updates.');
+        CP.$reviewSubtext.prop('hidden', false).text('Review each proposal before committing any chart updates.');
         CP.$reviewList.empty();
         CP.$reviewEmpty.prop('hidden', true);
-        CP.$reviewCommitBtn.prop('disabled', true).text('Commit Accepted Updates');
+        CP.$reviewCommitBtn.prop('hidden', false).prop('disabled', true).text('Commit Accepted Updates');
         CP.$reviewCommitStatus.text('').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
         CP._sessionStop();
         CP._sessionText = '';
@@ -3358,9 +3358,9 @@
             CP.$reviewProgress.text('');
             CP.$reviewList.empty();
             CP.$reviewLoading.prop('hidden', true);
-            CP.$reviewEmpty.prop('hidden', false);
-            CP.$reviewCommitBtn.prop('disabled', true);
-            CP.$reviewSubtext.text('No transcript events were captured in this recording.');
+            CP.$reviewSubtext.prop('hidden', true);
+            CP.$reviewCommitBtn.prop('hidden', true);
+            CP.$reviewEmpty.prop('hidden', false).text('No transcript events were captured in this recording.');
             return;
         }
 
@@ -3371,9 +3371,9 @@
         CP.$reviewEmpty.prop('hidden', true);
         CP.$reviewLoading.prop('hidden', false);
         CP.$reviewProgress.text('Preparing post-visit proposals...');
-        CP.$reviewCommitBtn.prop('disabled', true);
+        CP.$reviewCommitBtn.prop('hidden', false).prop('disabled', true);
         CP.$reviewCommitStatus.text('').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
-        CP.$reviewSubtext.text('Summarizing transcript into reviewable chart proposals.');
+        CP.$reviewSubtext.prop('hidden', false).text('Summarizing transcript into reviewable chart proposals.');
 
         $.post(CP.ajaxUrl, {
             csrf_token_form: CP.csrf,
@@ -3409,14 +3409,24 @@
         CP.$postVisitReviewSection.prop('hidden', false);
 
         if (proposals.length === 0) {
-            CP.$reviewEmpty.prop('hidden', false).text('No chart proposals were generated from this recording.');
+            CP.$reviewSubtext.prop('hidden', true);
+            CP.$reviewCommitBtn.prop('hidden', true);
+            CP.$reviewEmpty.prop('hidden', false).text(
+                (proposalSet && proposalSet.summary_text)
+                    ? proposalSet.summary_text
+                    : 'No chart proposals were generated from this recording.'
+            );
             CP.$reviewProgress.text('');
-            CP.$reviewSubtext.text('Review complete.');
             return;
         }
 
+        CP.$reviewCommitBtn.prop('hidden', false);
         CP.$reviewEmpty.prop('hidden', true);
-        CP.$reviewSubtext.text((proposalSet && proposalSet.summary_text) ? proposalSet.summary_text : 'Review and confirm each proposal before chart commit.');
+        CP.$reviewSubtext.prop('hidden', false).text(
+            (proposalSet && proposalSet.summary_text)
+                ? proposalSet.summary_text
+                : 'Review and confirm each proposal before chart commit.'
+        );
 
         proposals.forEach(function (proposal) {
             var category = String(proposal.category || '').toLowerCase();
