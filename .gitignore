@@ -53,6 +53,7 @@ docker/development-easy-redis/docker-compose.override.yml
 ai-interviewer/
 
 # AI agent workflow artifacts — local only
+CLAUDE.md
 docs/superpowers/
 output/
 .cursor/
