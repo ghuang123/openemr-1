@@ -124,6 +124,49 @@ final class VoiceScribeService
     }
 
     /**
+     * Persists a live query Q&A exchange as a copilot_transcript_event row
+     * with event_type='live_query'. The answer is encrypted via CryptoInterface
+     * before storage since it contains chart-derived clinical content.
+     * Returns the event id, or null on failure.
+     */
+    public function recordLiveQuery(
+        string $sessionId,
+        string $question,
+        string $answer,
+        float $confidence,
+        string $modelId,
+        float $latencyMs,
+    ): ?int {
+        try {
+            $payloadJson = json_encode([
+                'question'   => $question,
+                'answer'     => $this->encryptForStorage($answer),
+                'confidence' => $confidence,
+                'model_id'   => $modelId,
+                'latency_ms' => round($latencyMs, 1),
+            ], JSON_UNESCAPED_SLASHES);
+            if (!is_string($payloadJson)) {
+                $this->logger->warning('VoiceScribeService: live query encode failed');
+                return null;
+            }
+            $payloadJson = $this->truncate($payloadJson, self::MAX_TRANSCRIPT_CHARS);
+
+            $now = gmdate('Y-m-d H:i:s');
+            QueryUtils::sqlStatementThrowException(
+                'INSERT INTO copilot_transcript_event'
+                . ' (session_id, event_type, content, source_timestamp_utc, chunk_seq, created_at_utc)'
+                . ' VALUES (?, ?, ?, ?, ?, ?)',
+                [$sessionId, 'live_query', $payloadJson, $now, 0, $now],
+            );
+            $lastId = QueryUtils::fetchSingleValue('SELECT LAST_INSERT_ID() AS id', 'id', []);
+            return is_numeric($lastId) ? (int) $lastId : null;
+        } catch (\Throwable $e) {
+            $this->logger->error('VoiceScribeService: recordLiveQuery failed', ['exception' => $e]);
+            return null;
+        }
+    }
+
+    /**
      * Reviews an insight (Accept / Edit / Dismiss). Returns the per-row
      * edit distance when review_status='edited' (computed against the
      * original insight text), or null otherwise.

@@ -589,17 +589,7 @@
     padding-left: 28px;
 }
 .cp-action-list li.cp-tier-critical::before {
-    content: "\26A0"; /* ⚠ warning sign */
-    background: transparent;
-    border-radius: 0;
-    width: auto;
-    height: auto;
-    left: 8px;
-    top: 6px;
-    color: var(--cp-rose);
-    font-size: 13px;
-    font-weight: 700;
-    line-height: 1;
+    content: none;
 }
 .cp-action-list li.cp-tier-urgent {
     border-left: 3px solid var(--cp-amber);
@@ -607,34 +597,45 @@
     padding-left: 28px;
 }
 .cp-action-list li.cp-tier-urgent::before {
-    content: "\25B3"; /* △ white up-pointing triangle */
-    background: transparent;
-    border-radius: 0;
-    width: auto;
-    height: auto;
-    left: 8px;
-    top: 5px;
-    color: var(--cp-amber);
-    font-size: 13px;
-    font-weight: 700;
-    line-height: 1;
+    content: none;
 }
 .cp-action-list li.cp-tier-standard {
     border-left: 3px solid var(--cp-teal);
     padding-left: 28px;
 }
 .cp-action-list li.cp-tier-standard::before {
-    content: "\25EF"; /* ◯ large circle */
-    background: transparent;
-    border-radius: 0;
-    width: auto;
-    height: auto;
+    content: none;
+}
+.cp-tier-icon {
+    position: absolute;
     left: 8px;
-    top: 4px;
-    color: var(--cp-teal);
+    width: 14px;
+    text-align: center;
     font-size: 13px;
     font-weight: 700;
     line-height: 1;
+    cursor: help;
+}
+.cp-tier-icon--critical {
+    top: 6px;
+    color: var(--cp-rose);
+}
+.cp-tier-icon--critical::before {
+    content: "\26A0"; /* ⚠ warning sign */
+}
+.cp-tier-icon--urgent {
+    top: 5px;
+    color: var(--cp-amber);
+}
+.cp-tier-icon--urgent::before {
+    content: "\25B3"; /* △ white up-pointing triangle */
+}
+.cp-tier-icon--standard {
+    top: 4px;
+    color: var(--cp-teal);
+}
+.cp-tier-icon--standard::before {
+    content: "\25EF"; /* ◯ large circle */
 }
 
 .cp-action-show-more {
@@ -1446,6 +1447,55 @@
     color: var(--cp-muted);
     cursor: not-allowed;
 }
+/* ── Live Q&A ─────────────────────────────────────────────────────────── */
+#cp-live-qa-section {
+    margin-top: 4px;
+}
+.cp-qa-answers-wrap {
+    margin-top: 4px;
+}
+.cp-qa-card {
+    background: #eef3f8;
+    border-radius: var(--cp-radius-sm);
+    padding: 12px 16px;
+    margin-bottom: 8px;
+}
+.cp-qa-question {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--cp-navy);
+    margin: 0 0 6px;
+}
+.cp-qa-answer {
+    font-size: 13px;
+    color: var(--cp-text);
+    line-height: 1.6;
+    margin: 0 0 4px;
+}
+.cp-qa-sources {
+    font-size: 11px;
+    color: var(--cp-muted);
+    margin: 4px 0 0;
+}
+.cp-qa-low-confidence {
+    font-size: 12px;
+    color: var(--cp-muted);
+    font-style: italic;
+    margin: 4px 0 0;
+}
+.cp-qa-error {
+    font-size: 12px;
+    color: #dc2626;
+    margin: 4px 0 0;
+}
+.cp-qa-loading {
+    font-size: 12px;
+    color: var(--cp-muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 4px 0 0;
+}
 /* ── Mobile ───────────────────────────────────────────────────────────── */
 @media (max-width: 575px) {
     #cp-panel {
@@ -1655,7 +1705,7 @@
 
                 <hr class="cp-divider">
 
-                {# S18 (UI cleanup): "Ask a Follow-Up" affordance removed
+                {# S18 (UI cleanup): clarify / "Ask a Chart Question" affordance removed
                  # from the panel. The clarify backend + endpoint remain
                  # intact; only the UI input + preset chips + log are gone.
                  # Re-add by restoring the cp-clarify-section markup if a
@@ -1710,6 +1760,13 @@
                             Chart session updates will surface here as conversation unfolds.
                         </p>
                     </div>
+                </div>
+
+                {# Live Q&A — auto-surfaces when a question is detected in the live transcript #}
+                <div id="cp-live-qa-section" hidden>
+                    <hr class="cp-divider">
+                    <p class="cp-section-eyebrow">Chart Questions</p>
+                    <div id="cp-qa-answers" class="cp-qa-answers-wrap" aria-live="polite"></div>
                 </div>
 
                 {# Post-visit review section — hidden until summarize_visit returns; always below transcript #}
@@ -1917,6 +1974,9 @@
         CP.$clinicianActionsList = $('#cp-clinician-actions-list');
         CP.$clinicianActionsMore = $('#cp-clinician-actions-more');
 
+        CP.$liveQaSection   = $('#cp-live-qa-section');
+        CP.$qaAnswers       = $('#cp-qa-answers');
+
         CP._bindEvents();
         CP._placeButton();
         CP._initSpeech();
@@ -2093,6 +2153,7 @@
                     var finalText = event.results[i][0].transcript;
                     CP._sessionText += finalText + ' ';
                     CP._sessionFinalEventCount++;
+                    CP._detectAndAnswerQuestion(finalText);
                     /* Persist final chunk — only when a recording session is active */
                     if (CP._activeRecordingSessionId) {
                         var seq = CP._chunkSeq++;
@@ -2177,6 +2238,10 @@
 
         CP.$transcriptSection.prop('hidden', false);
         CP.$transcript.empty();
+        CP.$liveQaSection.prop('hidden', false);   /* gate: shown while CP._sessionId is active */
+        CP.$qaAnswers.empty();
+        CP._qaLastQuestion  = '';
+        CP._qaLastQuestionTime = 0;
         CP.$sessionBtn.addClass('cp-rec-active').attr('aria-label', 'Stop session recording');
         CP.$sessionBtnLabel.text('Stop Session');
         CP.$sessionTimer.prop('hidden', false).text('0:00');
@@ -2229,6 +2294,7 @@
         CP.$sessionBtnLabel.text('Start Session');
         CP.$sessionTimer.prop('hidden', true);
         if (!CP._sessionText.trim()) { CP.$transcriptSection.prop('hidden', true); }
+        CP.$liveQaSection.prop('hidden', true);    /* gate: hidden when CP._sessionId is cleared */
         /* Persist session close — fire-and-forget; failure is silent */
         if (CP._activeRecordingSessionId) {
             var closingId = CP._activeRecordingSessionId;
@@ -2245,6 +2311,68 @@
             });
         }
         CP._summarizeVisitAfterStop(capturedSessionId, capturedEventCount);
+    };
+
+    /* ── Live Q&A — auto-detection from STT transcript ────────────────── */
+    /* Scans each final STT chunk for question sentences. Detected questions
+     * are deduped against the last 30 s to avoid re-firing on partial repeats
+     * from the Speech API's rolling-window re-emit behaviour.               */
+    CP._qaLastQuestion     = '';
+    CP._qaLastQuestionTime = 0;
+
+    CP._detectAndAnswerQuestion = function (text) {
+        if (!text || !CP._activeRecordingSessionId) { return; }
+        /* Extract sentences ending with '?' */
+        var sentences = text.match(/[^.!?]*\?/g);
+        if (!sentences || sentences.length === 0) { return; }
+        var question = $.trim(sentences[sentences.length - 1]);
+        if (!question) { return; }
+        /* Dedupe: skip if same question within 30 s */
+        var now = Date.now();
+        if (question === CP._qaLastQuestion && (now - CP._qaLastQuestionTime) < 30000) { return; }
+        CP._qaLastQuestion     = question;
+        CP._qaLastQuestionTime = now;
+        CP._submitLiveQuery(question);
+    };
+
+    CP._submitLiveQuery = function (question) {
+        if (!question) { return; }
+
+        var $card = $('<div class="cp-qa-card"></div>');
+        $card.append($('<p class="cp-qa-question"></p>').text('Q: ' + question));
+        var $loading = $('<p class="cp-qa-loading"></p>');
+        $loading.append('<span class="cp-spinner" role="status" aria-label="Loading"></span>');
+        $loading.append(' Searching chart…');
+        $card.append($loading);
+        CP.$qaAnswers.prepend($card);
+
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action:          'session_live_query',
+            pid:             CP.pid,
+            session_id:      CP._activeRecordingSessionId,
+            workflow_session_id: CP._getWorkflowSessionId(),
+            question:        question
+        }).done(function (data) {
+            $loading.remove();
+            if (data && data.ok) {
+                $card.append($('<p class="cp-qa-answer"></p>').text('A: ' + (data.answer || '')));
+                if (Array.isArray(data.source_domains) && data.source_domains.length > 0) {
+                    var domains = data.source_domains.map(function (d) {
+                        return d.replace(/_/g, ' ');
+                    }).join(', ');
+                    $card.append($('<p class="cp-qa-sources"></p>').text('Sources: ' + domains));
+                }
+                if (data.confidence < 0.5 || data.used_fallback === true) {
+                    $card.append('<p class="cp-qa-low-confidence">Answer could not be grounded in chart data.</p>');
+                }
+            } else {
+                $card.append($('<p class="cp-qa-error"></p>').text((data && data.error) || 'An error occurred.'));
+            }
+        }).fail(function (xhr) {
+            $loading.remove();
+            $card.append($('<p class="cp-qa-error"></p>').text(CP._extractError(xhr, 'Request failed. Please try again.')));
+        });
     };
 
     /* ── Voice-Scribe (MediaRecorder + cloud STT + insight rail) ────────── */
@@ -2319,6 +2447,7 @@
                 fd.append('action',           'session_record_audio_chunk');
                 fd.append('pid',              CP.pid);
                 fd.append('session_id',       sessionId);
+                fd.append('workflow_session_id', CP._getWorkflowSessionId());
                 fd.append('chunk_seq',        seq);
                 fd.append('source_timestamp', new Date().toISOString());
                 fd.append('whisper_prompt',   whisperPrompt);
@@ -2336,6 +2465,7 @@
                         CP._sessionText += resp.text + ' ';
                         CP.$transcript.empty();
                         CP.$transcript.append($('<span>').text(CP._sessionText));
+                        CP._detectAndAnswerQuestion(resp.text);
                     }
                 }).fail(function () {
                     console.warn('[copilot voice-scribe] audio chunk POST failed for seq ' + seq);
@@ -2499,7 +2629,8 @@
             csrf_token_form: CP.csrf,
             action:          'session_record_generate_insights',
             pid:             CP.pid,
-            session_id:      sessionId
+            session_id:      sessionId,
+            workflow_session_id: CP._getWorkflowSessionId()
         }).always(function () {
             CP._voiceInsightInFlight = false;
         }).fail(function () {
@@ -3112,6 +3243,24 @@
 
     CP._TIER_RANK = { 'critical': 0, 'urgent': 1, 'standard': 2 };
 
+    CP._tierTitle = function (tier) {
+        var tierTitles = {
+            critical: 'Critical finding — requires immediate clinical assessment',
+            urgent:   'Attention — address during this visit',
+            standard: 'Routine — data gap or stale evidence to review'
+        };
+        return tierTitles[tier] || '';
+    };
+
+    CP._appendTierIcon = function ($item, tier) {
+        var title = CP._tierTitle(tier);
+        $('<span>')
+            .addClass('cp-tier-icon cp-tier-icon--' + tier)
+            .attr('title', title)
+            .attr('aria-hidden', 'true')
+            .prependTo($item);
+    };
+
     CP._renderActionList = function ($card, $list, $moreBtn, items, surface) {
         var normalizedItems;
         $list.empty();
@@ -3157,20 +3306,14 @@
             CP.briefingData.trace_metadata &&
             CP.briefingData.trace_metadata.trace_id) || '';
 
-        var tierTitles = {
-            critical: 'Critical finding — requires immediate clinical assessment',
-            urgent:   'Attention — address during this visit',
-            standard: 'Routine — data gap or stale evidence to review'
-        };
-
         classified.forEach(function (entry, displayIndex) {
             // <li class="cp-tier-{tier}"> ... </li>
-            // Icon is supplied via ::before pseudo-element in CSS so screen
-            // readers do not double-announce the glyph alongside the text.
-            // title= gives sighted users a hover explanation of the tier icon.
+            // Render a real icon span instead of CSS-only generated content so
+            // the hover target and the visible glyph are the same element.
             var $item = $('<li>')
                 .addClass('cp-tier-' + entry.tier)
-                .attr('title', tierTitles[entry.tier] || '');
+                .attr('title', CP._tierTitle(entry.tier));
+            CP._appendTierIcon($item, entry.tier);
 
             if (editEnabled) {
                 // Stopgap: derive a UUIDv4-shaped draft id client-side. Once
@@ -3805,10 +3948,20 @@
         }
         var model = traceMetadata.model_id || '–';
         var cost = traceMetadata.estimated_cost_usd;
+        var inputTokens = Number(traceMetadata.input_tokens || 0);
+        var outputTokens = Number(traceMetadata.output_tokens || 0);
+        var totalTokens = Number(traceMetadata.total_tokens || (inputTokens + outputTokens) || 0);
         var costStr = (typeof cost === 'number' && Number.isFinite(cost))
             ? '$' + cost.toFixed(4)
             : 'cost pending';
-        CP.$traceMeta.text('Model: ' + model + ' Cost: ' + costStr).prop('hidden', false);
+        var parts = ['Model: ' + model];
+        if (totalTokens > 0 || inputTokens > 0 || outputTokens > 0) {
+            parts.push('Input: ' + inputTokens);
+            parts.push('Output: ' + outputTokens);
+            parts.push('Total: ' + totalTokens);
+        }
+        parts.push('Cost: ' + costStr);
+        CP.$traceMeta.text(parts.join('  |  ')).prop('hidden', false);
     };
 
     CP._renderMarkdownInto = function ($target, text) {
@@ -4046,7 +4199,11 @@
                     var $li = $('<li>');
                     if (isReminderSection) {
                         var rendered = CP._renderReminderBullet(item);
-                        $li.addClass('cp-tier-' + rendered.tier).text(rendered.text);
+                        $li
+                            .addClass('cp-tier-' + rendered.tier)
+                            .attr('title', CP._tierTitle(rendered.tier))
+                            .text(rendered.text);
+                        CP._appendTierIcon($li, rendered.tier);
                     } else {
                         $li.text(item);
                     }
@@ -4131,12 +4288,12 @@
                 tier = 'standard';
             }
             var text = (typeof item.text === 'string') ? item.text : '';
-            var tierTitles = {
-                critical: 'Critical finding — requires immediate clinical assessment',
-                urgent:   'Attention — address during this visit',
-                standard: 'Routine — data gap or stale evidence to review'
-            };
-            $('<li>').addClass('cp-tier-' + tier).attr('title', tierTitles[tier] || '').text(text).appendTo($list);
+            var $item = $('<li>')
+                .addClass('cp-tier-' + tier)
+                .attr('title', CP._tierTitle(tier))
+                .text(text);
+            CP._appendTierIcon($item, tier);
+            $item.appendTo($list);
         });
     };
 

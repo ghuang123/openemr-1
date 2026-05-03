@@ -46,7 +46,9 @@ use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
 use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use OpenEMR\ClinicalCoPilot\Observability\LangfuseObservabilityFactory;
 use OpenEMR\ClinicalCoPilot\PostVisit\PostVisitChartWriter;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
 use OpenEMR\ClinicalCoPilot\Recording\InsightGenerator;
+use OpenEMR\ClinicalCoPilot\Recording\LiveVisitQueryService;
 use OpenEMR\ClinicalCoPilot\Recording\SttException;
 use OpenEMR\ClinicalCoPilot\Recording\SttServiceFactory;
 use OpenEMR\ClinicalCoPilot\Recording\VoiceScribeService;
@@ -84,6 +86,26 @@ function copilot_error(int $code, string $errorCode, string $message, bool $retr
 function copilot_check_csrf(): void
 {
     CsrfUtils::checkCsrfInput(INPUT_POST);
+}
+
+function copilot_normalize_workflow_session_id(?string $workflowSessionId): string
+{
+    if (!is_string($workflowSessionId)) {
+        return '';
+    }
+
+    $normalized = strtolower(trim($workflowSessionId));
+    return preg_match('/^[a-f0-9]{32}$/', $normalized) === 1 ? $normalized : '';
+}
+
+function copilot_langfuse_session_id(?string $workflowSessionId, string $fallbackSessionId = ''): string
+{
+    $normalizedWorkflow = copilot_normalize_workflow_session_id($workflowSessionId);
+    if ($normalizedWorkflow !== '') {
+        return $normalizedWorkflow;
+    }
+
+    return trim($fallbackSessionId);
 }
 
 $sessionFactory = SessionWrapperFactory::getInstance();
@@ -282,16 +304,26 @@ try {
 
         case 'session_record_start':
             try {
-                $workflowSessionId = is_string($_POST['workflow_session_id'] ?? null)
-                    ? $_POST['workflow_session_id']
-                    : '';
+                $workflowSessionId = copilot_normalize_workflow_session_id($_POST['workflow_session_id'] ?? null);
                 $mode        = is_string($_POST['mode'] ?? null) ? $_POST['mode'] : 'persisted';
                 $persistence = new TranscriptPersistenceService($logger);
                 $startObs    = LangfuseObservabilityFactory::createFromEnvironment($logger);
                 $sessionId   = $startObs->trace(
                     'clinical_copilot.session.start',
-                    static function () use ($persistence, $pid, $userId, $workflowSessionId, $mode): ?string {
-                        return $persistence->startSession($pid, $userId, $workflowSessionId, $mode);
+                    static function () use ($persistence, $pid, $userId, $workflowSessionId, $mode, $startObs): ?string {
+                        $sid = $persistence->startSession($pid, $userId, $workflowSessionId, $mode);
+                        if ($sid !== null) {
+                            // Set inside the callback so the span is still open.
+                            $attrs = [
+                                'openemr.copilot.session_id' => $sid,
+                                'langfuse.session.id'        => copilot_langfuse_session_id($workflowSessionId, $sid),
+                            ];
+                            if ($workflowSessionId !== '') {
+                                $attrs['openemr.copilot.workflow_session_id'] = $workflowSessionId;
+                            }
+                            $startObs->setCurrentSpanAttributes($attrs);
+                        }
+                        return $sid;
                     },
                     ['openemr.copilot.request_type' => 'session_start'],
                     0,
@@ -299,7 +331,6 @@ try {
                 if ($sessionId === null) {
                     echo json_encode(['ok' => false, 'error' => 'Failed to start recording session']);
                 } else {
-                    $startObs->setCurrentSpanAttributes(['openemr.copilot.session_id' => $sessionId]);
                     echo json_encode([
                         'ok' => true,
                         'session_id' => $sessionId,
@@ -359,16 +390,23 @@ try {
 
                 $closeObs    = LangfuseObservabilityFactory::createFromEnvironment($logger);
                 $persistence = new TranscriptPersistenceService($logger);
+                $sessionRow  = $persistence->getSession($sessionIdIn);
+                $workflowSessionId = copilot_normalize_workflow_session_id($sessionRow['workflow_session_id'] ?? null);
+                $closeAttrs = [
+                    'openemr.copilot.request_type' => 'session_end',
+                    'openemr.copilot.session_id'   => $sessionIdIn,
+                    'langfuse.session.id'          => copilot_langfuse_session_id($workflowSessionId, $sessionIdIn),
+                    'openemr.copilot.close_status' => $status,
+                ];
+                if ($workflowSessionId !== '') {
+                    $closeAttrs['openemr.copilot.workflow_session_id'] = $workflowSessionId;
+                }
                 $closeObs->trace(
                     'clinical_copilot.session.end',
                     static function () use ($persistence, $sessionIdIn, $status): void {
                         $persistence->closeSession($sessionIdIn, $status);
                     },
-                    [
-                        'openemr.copilot.request_type' => 'session_end',
-                        'openemr.copilot.session_id'   => $sessionIdIn,
-                        'openemr.copilot.close_status' => $status,
-                    ],
+                    $closeAttrs,
                     0,
                 );
 
@@ -462,6 +500,7 @@ try {
                 $whisperPrompt = is_string($_POST['whisper_prompt'] ?? null)
                     ? mb_substr(trim($_POST['whisper_prompt']), 0, 900)
                     : '';
+                $workflowSessionId = copilot_normalize_workflow_session_id($_POST['workflow_session_id'] ?? null);
 
                 $sttFactory  = new SttServiceFactory($logger);
                 $stt         = $sttFactory->create();
@@ -473,8 +512,11 @@ try {
                         fn() => $stt->transcribe($audioBytes, $mimeType, 'en', $whisperPrompt),
                         [
                             'openemr.copilot.request_type'       => 'stt_chunk',
+                            'openemr.copilot.session_id'         => $sessionIdIn,
+                            'langfuse.session.id'                => copilot_langfuse_session_id($workflowSessionId, $sessionIdIn),
                             'openemr.copilot.chunk_seq'          => $chunkSeq,
                             'openemr.copilot.whisper_prompt_len' => mb_strlen($whisperPrompt),
+                            'openemr.copilot.workflow_session_id' => $workflowSessionId !== '' ? $workflowSessionId : null,
                         ],
                         0,
                     );
@@ -537,6 +579,10 @@ try {
                     break;
                 }
 
+                $workflowSessionId = copilot_normalize_workflow_session_id(
+                    $_POST['workflow_session_id'] ?? ($sessionRow['workflow_session_id'] ?? null)
+                );
+
                 $chartContextJson = json_encode(
                     $evidenceSourceFactory->forPatient($pid)->assemble($pid),
                     JSON_UNESCAPED_SLASHES,
@@ -548,7 +594,7 @@ try {
                     $logger,
                     LangfuseObservabilityFactory::createFromEnvironment($logger),
                 );
-                $insights   = $generator->generate($transcriptSoFar, $chartContextJson);
+                $insights   = $generator->generate($transcriptSoFar, $chartContextJson, $sessionIdIn, $workflowSessionId);
 
                 $persistedIds = [];
                 $now = gmdate('Y-m-d H:i:s');
@@ -859,12 +905,17 @@ try {
                 $commitObs      = LangfuseObservabilityFactory::createFromEnvironment($logger);
                 $proposalCount  = is_array($proposalSet['proposals'] ?? null) ? count($proposalSet['proposals']) : 0;
                 /** @var array<string, mixed> $writerResult */
+                $traceId = trim(is_string($proposalSet['trace_id'] ?? null) ? $proposalSet['trace_id'] : '');
+                $workflowSessionId = copilot_normalize_workflow_session_id($proposalSet['workflow_session_id'] ?? null);
                 $writerResult   = $commitObs->trace(
                     'clinical_copilot.post_visit.chart_commit',
                     static fn() => $writer->commitProposalSet($proposalSet, $userId),
                     [
                         'openemr.copilot.request_type'      => 'chart_commit',
                         'openemr.copilot.proposals_count'   => $proposalCount,
+                        'openemr.copilot.workflow_session_id' => $workflowSessionId !== '' ? $workflowSessionId : null,
+                        'langfuse.session.id'               => copilot_langfuse_session_id($workflowSessionId),
+                        'openemr.copilot.source_trace_id'   => preg_match('/^[a-f0-9]{32}$/', $traceId) === 1 ? $traceId : null,
                     ],
                     0,
                 );
@@ -1201,6 +1252,72 @@ try {
                     'draft_id' => $draftId,
                 ]);
                 copilot_error(500, 'ERR_RECORD_EDIT_FAILED', 'Failed to record doctor edit.');
+            }
+            break;
+
+        case 'session_live_query':
+            if (!copilot_voice_scribe_enabled()) {
+                echo json_encode([
+                    'ok' => false,
+                    'error_code' => 'ERR_FEATURE_DISABLED',
+                    'error' => 'Voice-scribe is disabled. Set COPILOT_VOICE_SCRIBE_ENABLED=1 to enable.',
+                ]);
+                break;
+            }
+
+            try {
+                $sessionIdIn = is_string($_POST['session_id'] ?? null) ? $_POST['session_id'] : '';
+                $question    = trim(is_string($_POST['question'] ?? null) ? $_POST['question'] : '');
+
+                if ($sessionIdIn === '' || $question === '') {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_MISSING_INPUT', 'error' => 'session_id and question are required']);
+                    break;
+                }
+                if (mb_strlen($question) > COPILOT_MAX_CLARIFY_QUESTION_CHARS) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_QUESTION_TOO_LONG', 'error' => 'Question must be 500 characters or fewer']);
+                    break;
+                }
+
+                $voiceScribe = new VoiceScribeService($logger, new CryptoGen());
+                $sessionRow  = $voiceScribe->getSession($sessionIdIn);
+                if ($sessionRow === null || (int) ($sessionRow['pid'] ?? 0) !== $pid) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_SESSION_NOT_FOUND', 'error' => 'Session not found']);
+                    break;
+                }
+
+                $liveQueryLlm = new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl);
+                $assembler    = new EvidenceAssembler($clock, $logger);
+                $liveObs      = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                $liveService  = new LiveVisitQueryService($liveQueryLlm, $assembler, $logger, $liveObs);
+                $workflowSessionId = copilot_normalize_workflow_session_id(
+                    $_POST['workflow_session_id'] ?? ($sessionRow['workflow_session_id'] ?? null)
+                );
+
+                $response = $liveService->query($pid, $question, $sessionIdIn, $workflowSessionId);
+
+                $voiceScribe->recordLiveQuery(
+                    $sessionIdIn,
+                    $question,
+                    $response->answer,
+                    $response->confidence,
+                    $response->modelId,
+                    $response->latencyMs,
+                );
+
+                echo json_encode([
+                    'ok'                       => true,
+                    'answer'                   => $response->answer,
+                    'source_domains'           => $response->sourceDomains,
+                    'confidence'               => $response->confidence,
+                    'suggested_patient_question' => $response->suggestedPatientQuestion,
+                    'used_fallback'            => $response->usedFallback,
+                    'model_id'                 => $response->modelId,
+                    'latency_ms'               => round($response->latencyMs, 1),
+                    'cost_usd'                 => $response->costUsd,
+                ]);
+            } catch (\Throwable $e) {
+                $logger->error('copilot session_live_query error', ['exception' => $e]);
+                echo json_encode(['ok' => false, 'error' => 'Internal error processing live query']);
             }
             break;
 

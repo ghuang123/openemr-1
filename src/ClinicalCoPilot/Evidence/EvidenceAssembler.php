@@ -238,7 +238,7 @@ class EvidenceAssembler implements EvidenceSourceInterface
      *     active: int|null
      * }>
      */
-    protected function fetchMedications(int $pid): array
+    public function fetchMedications(int $pid): array
     {
         $sql = "SELECT
                     l.id,
@@ -291,7 +291,7 @@ class EvidenceAssembler implements EvidenceSourceInterface
      *     verification_status: string|null
      * }>
      */
-    protected function fetchAllergies(int $pid): array
+    public function fetchAllergies(int $pid): array
     {
         $sql = "SELECT
                     l.id,
@@ -340,7 +340,7 @@ class EvidenceAssembler implements EvidenceSourceInterface
      *     provider_id: int|null
      * }>
      */
-    protected function fetchRecentEncounters(int $pid): array
+    public function fetchRecentEncounters(int $pid): array
     {
         $sql = "SELECT
                     fe.id,
@@ -382,7 +382,7 @@ class EvidenceAssembler implements EvidenceSourceInterface
      *     encounter_id: int|null
      * }>
      */
-    protected function fetchRecentNotes(int $pid): array
+    public function fetchRecentNotes(int $pid): array
     {
         $sql = "SELECT
                     fs.id,
@@ -424,7 +424,7 @@ class EvidenceAssembler implements EvidenceSourceInterface
      *     activity: int|null
      * }>
      */
-    protected function fetchProblems(int $pid): array
+    public function fetchProblems(int $pid): array
     {
         $sql = "SELECT
                     l.id,
@@ -492,7 +492,7 @@ class EvidenceAssembler implements EvidenceSourceInterface
      *     }
      * }|null
      */
-    protected function fetchRecentVitals(int $pid): ?array
+    public function fetchRecentVitals(int $pid): ?array
     {
         $sql = "SELECT
                     fv.date,
@@ -817,7 +817,7 @@ class EvidenceAssembler implements EvidenceSourceInterface
      *     date: string|null
      * }>
      */
-    protected function fetchRecentLabs(int $pid): array
+    public function fetchRecentLabs(int $pid): array
     {
         $sql = "SELECT
                     pr.result_text  AS name,
@@ -876,7 +876,7 @@ class EvidenceAssembler implements EvidenceSourceInterface
      *     note: string|null
      * }>
      */
-    protected function fetchImmunizations(int $pid): array
+    public function fetchImmunizations(int $pid): array
     {
         $sql = "SELECT
                     i.id,

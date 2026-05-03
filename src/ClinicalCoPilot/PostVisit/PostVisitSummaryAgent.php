@@ -68,11 +68,11 @@ class PostVisitSummaryAgent
         array $acceptedInsights = [],
     ): array {
         try {
+            $safeWorkflowSessionId = $this->normalizeWorkflowSessionId($workflowSessionId, $sessionId, $pid, $userId);
             return $this->observability->trace(
                 'clinical_copilot.post_visit.summarize',
-                function () use ($pid, $userId, $sessionId, $workflowSessionId, $acceptedInsights): array {
+                function () use ($pid, $userId, $sessionId, $safeWorkflowSessionId, $acceptedInsights): array {
                     $generatedAt = gmdate('Y-m-d\TH:i:s\Z');
-                    $safeWorkflowSessionId = $this->normalizeWorkflowSessionId($workflowSessionId, $sessionId, $pid, $userId);
                     $traceId = $this->observability->currentTraceId() ?? $this->randomHex32();
 
                     $transcript = $this->observability->trace(
@@ -136,7 +136,8 @@ class PostVisitSummaryAgent
                         },
                         [
                             'openemr.copilot.request_type' => 'post_visit_summary',
-                            'gen_ai.system' => 'anthropic',
+                            'gen_ai.system'                => 'anthropic',
+                            'gen_ai.operation.name'        => 'chat',
                         ],
                     );
 
@@ -214,7 +215,12 @@ class PostVisitSummaryAgent
 
                     return $proposalSet;
                 },
-                ['openemr.copilot.request_type' => 'post_visit_summary']
+                [
+                    'openemr.copilot.request_type' => 'post_visit_summary',
+                    'openemr.copilot.session_id' => $sessionId,
+                    'openemr.copilot.workflow_session_id' => $safeWorkflowSessionId,
+                    'langfuse.session.id' => $safeWorkflowSessionId,
+                ]
             );
         } catch (\Throwable $e) {
             $this->logger->error('PostVisitSummaryAgent: summarize failed', ['exception' => $e]);

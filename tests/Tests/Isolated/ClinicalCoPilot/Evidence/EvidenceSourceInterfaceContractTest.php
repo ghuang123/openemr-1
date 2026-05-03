@@ -37,32 +37,32 @@ use Psr\Log\NullLogger;
  */
 final class StubbedEvidenceAssembler extends EvidenceAssembler
 {
-    protected function fetchMedications(int $pid): array
+    public function fetchMedications(int $pid): array
     {
         return [];
     }
 
-    protected function fetchAllergies(int $pid): array
+    public function fetchAllergies(int $pid): array
     {
         return [];
     }
 
-    protected function fetchRecentEncounters(int $pid): array
+    public function fetchRecentEncounters(int $pid): array
     {
         return [];
     }
 
-    protected function fetchRecentNotes(int $pid): array
+    public function fetchRecentNotes(int $pid): array
     {
         return [];
     }
 
-    protected function fetchProblems(int $pid): array
+    public function fetchProblems(int $pid): array
     {
         return [];
     }
 
-    protected function fetchRecentVitals(int $pid): ?array
+    public function fetchRecentVitals(int $pid): ?array
     {
         return null;
     }
@@ -72,12 +72,12 @@ final class StubbedEvidenceAssembler extends EvidenceAssembler
         return [];
     }
 
-    protected function fetchRecentLabs(int $pid): array
+    public function fetchRecentLabs(int $pid): array
     {
         return [];
     }
 
-    protected function fetchImmunizations(int $pid): array
+    public function fetchImmunizations(int $pid): array
     {
         return [];
     }
