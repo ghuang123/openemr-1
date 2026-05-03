@@ -47,7 +47,7 @@ final class FakeSttService implements SttServiceInterface
         return $this->callCount;
     }
 
-    public function transcribe(string $audioBytes, string $mimeType, string $language = 'en'): SttResult
+    public function transcribe(string $audioBytes, string $mimeType, string $language = 'en', string $vocabPrompt = ''): SttResult
     {
         if ($this->shouldThrow) {
             throw new SttException('FakeSttService: configured to throw');
