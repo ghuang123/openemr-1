@@ -1450,52 +1450,6 @@
 #cp-live-qa-section {
     margin-top: 4px;
 }
-#cp-qa-input {
-    width: 100%;
-    min-height: 60px;
-    padding: 8px 10px;
-    border: 1px solid var(--cp-border);
-    border-radius: var(--cp-radius-sm);
-    font-size: 13px;
-    font-family: inherit;
-    color: var(--cp-text);
-    background: var(--cp-surface);
-    resize: vertical;
-    line-height: 1.5;
-    box-sizing: border-box;
-}
-#cp-qa-input:focus {
-    outline: 2px solid var(--cp-teal);
-    outline-offset: -1px;
-    border-color: var(--cp-teal);
-}
-.cp-qa-input-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-top: 6px;
-}
-.cp-qa-submit-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-shrink: 0;
-}
-.cp-qa-char-counter {
-    font-size: 11px;
-    color: var(--cp-muted);
-}
-.cp-qa-char-counter--warn {
-    color: #dc2626;
-    font-weight: 600;
-}
-.cp-qa-inline-error {
-    font-size: 12px;
-    color: #dc2626;
-    flex: 1;
-    min-height: 16px;
-}
 .cp-qa-answers-wrap {
     margin-top: 4px;
 }
@@ -1807,22 +1761,10 @@
                     </div>
                 </div>
 
-                {# Live Q&A section — shown only when a recording session is active #}
+                {# Live Q&A — auto-surfaces when a question is detected in the live transcript #}
                 <div id="cp-live-qa-section" hidden>
                     <hr class="cp-divider">
-                    <p class="cp-section-eyebrow">Ask a Chart Question</p>
-                    <textarea id="cp-qa-input"
-                              aria-label="Type a question about this patient's chart"
-                              placeholder="Type a question about this patient's chart…"
-                              maxlength="500"
-                              rows="2"></textarea>
-                    <div class="cp-qa-input-footer">
-                        <span class="cp-qa-inline-error" id="cp-qa-inline-error" aria-live="polite"></span>
-                        <div class="cp-qa-submit-row">
-                            <span class="cp-qa-char-counter" id="cp-qa-char-counter">0 / 500</span>
-                            <button type="button" id="cp-qa-submit" class="cp-btn-primary">Ask</button>
-                        </div>
-                    </div>
+                    <p class="cp-section-eyebrow">Chart Questions</p>
                     <div id="cp-qa-answers" class="cp-qa-answers-wrap" aria-live="polite"></div>
                 </div>
 
@@ -2032,16 +1974,11 @@
         CP.$clinicianActionsMore = $('#cp-clinician-actions-more');
 
         CP.$liveQaSection   = $('#cp-live-qa-section');
-        CP.$qaInput         = $('#cp-qa-input');
-        CP.$qaSubmit        = $('#cp-qa-submit');
-        CP.$qaCharCounter   = $('#cp-qa-char-counter');
-        CP.$qaInlineError   = $('#cp-qa-inline-error');
         CP.$qaAnswers       = $('#cp-qa-answers');
 
         CP._bindEvents();
         CP._placeButton();
         CP._initSpeech();
-        CP._initLiveQaSection();
     };
 
     /* ── Button Placement ───────────────────────────────────────────────── */
@@ -2215,6 +2152,7 @@
                     var finalText = event.results[i][0].transcript;
                     CP._sessionText += finalText + ' ';
                     CP._sessionFinalEventCount++;
+                    CP._detectAndAnswerQuestion(finalText);
                     /* Persist final chunk — only when a recording session is active */
                     if (CP._activeRecordingSessionId) {
                         var seq = CP._chunkSeq++;
@@ -2301,9 +2239,8 @@
         CP.$transcript.empty();
         CP.$liveQaSection.prop('hidden', false);   /* gate: shown while CP._sessionId is active */
         CP.$qaAnswers.empty();
-        CP.$qaInput.val('');
-        CP.$qaCharCounter.text('0 / 500').removeClass('cp-qa-char-counter--warn');
-        CP.$qaInlineError.text('');
+        CP._qaLastQuestion  = '';
+        CP._qaLastQuestionTime = 0;
         CP.$sessionBtn.addClass('cp-rec-active').attr('aria-label', 'Stop session recording');
         CP.$sessionBtnLabel.text('Stop Session');
         CP.$sessionTimer.prop('hidden', false).text('0:00');
@@ -2375,38 +2312,30 @@
         CP._summarizeVisitAfterStop(capturedSessionId, capturedEventCount);
     };
 
-    /* ── Live Q&A ──────────────────────────────────────────────────────── */
-    CP._initLiveQaSection = function () {
-        CP.$qaInput.on('input', function () {
-            var charCount = CP.$qaInput.val().length;
-            CP.$qaCharCounter.text(charCount + ' / 500');
-            if (charCount > 500) {
-                CP.$qaCharCounter.addClass('cp-qa-char-counter--warn');
-            } else {
-                CP.$qaCharCounter.removeClass('cp-qa-char-counter--warn');
-            }
-        });
+    /* ── Live Q&A — auto-detection from STT transcript ────────────────── */
+    /* Scans each final STT chunk for question sentences. Detected questions
+     * are deduped against the last 30 s to avoid re-firing on partial repeats
+     * from the Speech API's rolling-window re-emit behaviour.               */
+    CP._qaLastQuestion     = '';
+    CP._qaLastQuestionTime = 0;
 
-        CP.$qaInput.on('keydown', function (e) {
-            if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                CP._submitLiveQuery();
-            }
-        });
-
-        CP.$qaSubmit.on('click', function () {
-            CP._submitLiveQuery();
-        });
+    CP._detectAndAnswerQuestion = function (text) {
+        if (!text || !CP._activeRecordingSessionId) { return; }
+        /* Extract sentences ending with '?' */
+        var sentences = text.match(/[^.!?]*\?/g);
+        if (!sentences || sentences.length === 0) { return; }
+        var question = $.trim(sentences[sentences.length - 1]);
+        if (!question) { return; }
+        /* Dedupe: skip if same question within 30 s */
+        var now = Date.now();
+        if (question === CP._qaLastQuestion && (now - CP._qaLastQuestionTime) < 30000) { return; }
+        CP._qaLastQuestion     = question;
+        CP._qaLastQuestionTime = now;
+        CP._submitLiveQuery(question);
     };
 
-    CP._submitLiveQuery = function () {
-        var question = $.trim(CP.$qaInput.val());
+    CP._submitLiveQuery = function (question) {
         if (!question) { return; }
-        if (question.length > 500) {
-            CP.$qaInlineError.text('Question must be 500 characters or fewer.');
-            return;
-        }
-        CP.$qaInlineError.text('');
 
         var $card = $('<div class="cp-qa-card"></div>');
         $card.append($('<p class="cp-qa-question"></p>').text('Q: ' + question));
@@ -2415,8 +2344,6 @@
         $loading.append(' Searching chart…');
         $card.append($loading);
         CP.$qaAnswers.prepend($card);
-
-        CP.$qaSubmit.prop('disabled', true);
 
         $.post(CP.ajaxUrl, {
             csrf_token_form: CP.csrf,
@@ -2443,10 +2370,6 @@
         }).fail(function (xhr) {
             $loading.remove();
             $card.append($('<p class="cp-qa-error"></p>').text(CP._extractError(xhr, 'Request failed. Please try again.')));
-        }).always(function () {
-            CP.$qaSubmit.prop('disabled', false);
-            CP.$qaInput.val('');
-            CP.$qaCharCounter.text('0 / 500').removeClass('cp-qa-char-counter--warn');
         });
     };
 
@@ -2539,6 +2462,7 @@
                         CP._sessionText += resp.text + ' ';
                         CP.$transcript.empty();
                         CP.$transcript.append($('<span>').text(CP._sessionText));
+                        CP._detectAndAnswerQuestion(resp.text);
                     }
                 }).fail(function () {
                     console.warn('[copilot voice-scribe] audio chunk POST failed for seq ' + seq);
