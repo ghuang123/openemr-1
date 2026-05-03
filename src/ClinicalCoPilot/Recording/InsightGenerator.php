@@ -156,6 +156,7 @@ Hard rules:
 - NEVER recommend a specific drug, dose, or imaging order — defer to the doctor.
 - NEVER recommend imaging.
 - Every insight must have a chart_target with a valid category (problem, medication, allergy, or note).
+- The transcript may contain speech-to-text errors (e.g., "terafine" = terbinafine, "be Venom" = bee venom). Interpret drug names and clinical terms charitably — use the most plausible medical interpretation. Even short or garbled transcripts should produce insights when clinical content is present.
 PROMPT;
     }
 

@@ -85,10 +85,11 @@ Rules you MUST follow:
 5. summary_text must be <= 400 characters.
 6. For medication/problem/allergy date fields, if unknown default begdate to today's date.
 7. For vital proposals, fields may include only: bps, bpd, weight, temperature, pulse, measurement_at_utc.
-8. If transcript is short, unclear, or off-topic, return summary_text explaining no chart update and proposals as [].
+8. ALWAYS extract proposals for any medication name, allergy, problem, or vital mentioned — even if the transcript is short or contains speech-to-text artifacts. Short clinical transcripts routinely contain the most important data. Only return proposals: [] when the transcript contains zero medical content (e.g., pure small talk, silence, or a test phrase with no clinical information).
 9. Do not invent facts. Use only chart context and transcript evidence.
 10. Insights in [DOCTOR-ACCEPTED IN-VISIT INSIGHTS] were validated by the doctor during the visit — treat them as high-confidence evidence when generating proposals.
 11. review_status must be "pending"; doctor_edited_fields, doctor_review_at_utc, chart_write_status, chart_write_external_id, chart_write_error must be null.
+12. STT transcripts contain errors (e.g., "terafine" = terbinafine, "be Venom" = bee venom). Interpret drug names and clinical terms charitably — use the most plausible medical interpretation and note the correction in rationale.
 
 Output must be strict JSON only with no markdown, no code fences, and no extra text.
 PROMPT;
