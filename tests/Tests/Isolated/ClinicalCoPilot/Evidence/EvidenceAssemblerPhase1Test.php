@@ -355,23 +355,23 @@ final class EvidenceAssemblerPhase1Test extends TestCase
                 return [19, 'Female'];
             }
 
-            protected function fetchMedications(int $pid): array { return []; }
+            public function fetchMedications(int $pid): array { return []; }
 
-            protected function fetchAllergies(int $pid): array { return []; }
+            public function fetchAllergies(int $pid): array { return []; }
 
-            protected function fetchRecentEncounters(int $pid): array { return []; }
+            public function fetchRecentEncounters(int $pid): array { return []; }
 
-            protected function fetchRecentNotes(int $pid): array { return []; }
+            public function fetchRecentNotes(int $pid): array { return []; }
 
-            protected function fetchProblems(int $pid): array { return []; }
+            public function fetchProblems(int $pid): array { return []; }
 
-            protected function fetchRecentVitals(int $pid): ?array { return null; }
+            public function fetchRecentVitals(int $pid): ?array { return null; }
 
             protected function fetchClinicalReminders(int $pid): array { return []; }
 
-            protected function fetchRecentLabs(int $pid): array { return []; }
+            public function fetchRecentLabs(int $pid): array { return []; }
 
-            protected function fetchImmunizations(int $pid): array { return []; }
+            public function fetchImmunizations(int $pid): array { return []; }
 
             protected function fetchFamilyHistory(int $pid): array { return []; }
 

@@ -17,6 +17,7 @@ declare(strict_types=1);
 namespace OpenEMR\ClinicalCoPilot\Llm;
 
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
+use OpenEMR\ClinicalCoPilot\Llm\LiveQueryResponse;
 
 final class FakeLlmClient
 {
@@ -78,6 +79,59 @@ final class FakeLlmClient
             outputTokens: 50,
             modelId: 'fake-model-v1',
             latencyMs: 1.0,
+        );
+    }
+
+    /**
+     * Deterministic multi-turn stub — executes all provided tools once and
+     * returns $fixedResponse as the answer.
+     *
+     * @param list<array{role: string, content: string|list<mixed>}> $messages
+     * @param list<array{name: string, description: string, input_schema: array<string, mixed>}> $tools
+     * @param callable(string, array<string, mixed>): string $toolExecutor
+     * @throws CoPilotException when configured to throw.
+     */
+    public function completeMultiTurn(
+        array $messages,
+        array $tools,
+        callable $toolExecutor,
+        int $maxIterations = 6,
+    ): LiveQueryResponse {
+        if ($this->shouldThrow) {
+            throw new CoPilotException('FakeLlmClient: configured to throw');
+        }
+
+        $this->callCount++;
+
+        $sourceDomains = [];
+        foreach ($tools as $tool) {
+            $name = is_string($tool['name'] ?? null) ? $tool['name'] : '';
+            if ($name !== '') {
+                $sourceDomains[] = $name;
+                try {
+                    ($toolExecutor)($name, []);
+                } catch (\Throwable) {
+                    // best-effort in test stubs
+                }
+            }
+        }
+
+        $answer = !empty($this->responseQueue)
+            ? array_shift($this->responseQueue)
+            : ($this->fixedResponse ?? 'No matching information found in the chart.');
+
+        return new LiveQueryResponse(
+            answer: $answer,
+            sourceDomains: $sourceDomains,
+            confidence: 0.85,
+            suggestedPatientQuestion: null,
+            usedFallback: false,
+            promptVersion: '1.0.0-fake',
+            inputTokens: 100,
+            outputTokens: 50,
+            modelId: 'fake-model-v1',
+            latencyMs: 1.0,
+            costUsd: 0.0,
         );
     }
 

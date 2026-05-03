@@ -46,7 +46,9 @@ use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
 use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use OpenEMR\ClinicalCoPilot\Observability\LangfuseObservabilityFactory;
 use OpenEMR\ClinicalCoPilot\PostVisit\PostVisitChartWriter;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
 use OpenEMR\ClinicalCoPilot\Recording\InsightGenerator;
+use OpenEMR\ClinicalCoPilot\Recording\LiveVisitQueryService;
 use OpenEMR\ClinicalCoPilot\Recording\SttException;
 use OpenEMR\ClinicalCoPilot\Recording\SttServiceFactory;
 use OpenEMR\ClinicalCoPilot\Recording\VoiceScribeService;
@@ -1211,6 +1213,69 @@ try {
                     'draft_id' => $draftId,
                 ]);
                 copilot_error(500, 'ERR_RECORD_EDIT_FAILED', 'Failed to record doctor edit.');
+            }
+            break;
+
+        case 'session_live_query':
+            if (!copilot_voice_scribe_enabled()) {
+                echo json_encode([
+                    'ok' => false,
+                    'error_code' => 'ERR_FEATURE_DISABLED',
+                    'error' => 'Voice-scribe is disabled. Set COPILOT_VOICE_SCRIBE_ENABLED=1 to enable.',
+                ]);
+                break;
+            }
+
+            try {
+                $sessionIdIn = is_string($_POST['session_id'] ?? null) ? $_POST['session_id'] : '';
+                $question    = trim(is_string($_POST['question'] ?? null) ? $_POST['question'] : '');
+
+                if ($sessionIdIn === '' || $question === '') {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_MISSING_INPUT', 'error' => 'session_id and question are required']);
+                    break;
+                }
+                if (mb_strlen($question) > COPILOT_MAX_CLARIFY_QUESTION_CHARS) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_QUESTION_TOO_LONG', 'error' => 'Question must be 500 characters or fewer']);
+                    break;
+                }
+
+                $voiceScribe = new VoiceScribeService($logger, new CryptoGen());
+                $sessionRow  = $voiceScribe->getSession($sessionIdIn);
+                if ($sessionRow === null || (int) ($sessionRow['pid'] ?? 0) !== $pid) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_SESSION_NOT_FOUND', 'error' => 'Session not found']);
+                    break;
+                }
+
+                $liveQueryLlm = new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl);
+                $assembler    = new EvidenceAssembler($clock, $logger);
+                $liveObs      = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                $liveService  = new LiveVisitQueryService($liveQueryLlm, $assembler, $logger, $liveObs);
+
+                $response = $liveService->query($pid, $question, $sessionIdIn);
+
+                $voiceScribe->recordLiveQuery(
+                    $sessionIdIn,
+                    $question,
+                    $response->answer,
+                    $response->confidence,
+                    $response->modelId,
+                    $response->latencyMs,
+                );
+
+                echo json_encode([
+                    'ok'                       => true,
+                    'answer'                   => $response->answer,
+                    'source_domains'           => $response->sourceDomains,
+                    'confidence'               => $response->confidence,
+                    'suggested_patient_question' => $response->suggestedPatientQuestion,
+                    'used_fallback'            => $response->usedFallback,
+                    'model_id'                 => $response->modelId,
+                    'latency_ms'               => round($response->latencyMs, 1),
+                    'cost_usd'                 => $response->costUsd,
+                ]);
+            } catch (\Throwable $e) {
+                $logger->error('copilot session_live_query error', ['exception' => $e]);
+                echo json_encode(['ok' => false, 'error' => 'Internal error processing live query']);
             }
             break;
 
