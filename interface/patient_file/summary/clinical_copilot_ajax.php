@@ -290,8 +290,16 @@ try {
                 $startObs    = LangfuseObservabilityFactory::createFromEnvironment($logger);
                 $sessionId   = $startObs->trace(
                     'clinical_copilot.session.start',
-                    static function () use ($persistence, $pid, $userId, $workflowSessionId, $mode): ?string {
-                        return $persistence->startSession($pid, $userId, $workflowSessionId, $mode);
+                    static function () use ($persistence, $pid, $userId, $workflowSessionId, $mode, $startObs): ?string {
+                        $sid = $persistence->startSession($pid, $userId, $workflowSessionId, $mode);
+                        if ($sid !== null) {
+                            // Set inside the callback so the span is still open.
+                            $startObs->setCurrentSpanAttributes([
+                                'openemr.copilot.session_id' => $sid,
+                                'langfuse.session_id'        => $sid,
+                            ]);
+                        }
+                        return $sid;
                     },
                     ['openemr.copilot.request_type' => 'session_start'],
                     0,
@@ -299,7 +307,6 @@ try {
                 if ($sessionId === null) {
                     echo json_encode(['ok' => false, 'error' => 'Failed to start recording session']);
                 } else {
-                    $startObs->setCurrentSpanAttributes(['openemr.copilot.session_id' => $sessionId]);
                     echo json_encode([
                         'ok' => true,
                         'session_id' => $sessionId,
@@ -367,6 +374,7 @@ try {
                     [
                         'openemr.copilot.request_type' => 'session_end',
                         'openemr.copilot.session_id'   => $sessionIdIn,
+                        'langfuse.session_id'          => $sessionIdIn,
                         'openemr.copilot.close_status' => $status,
                     ],
                     0,
@@ -473,6 +481,8 @@ try {
                         fn() => $stt->transcribe($audioBytes, $mimeType, 'en', $whisperPrompt),
                         [
                             'openemr.copilot.request_type'       => 'stt_chunk',
+                            'openemr.copilot.session_id'         => $sessionIdIn,
+                            'langfuse.session_id'                => $sessionIdIn,
                             'openemr.copilot.chunk_seq'          => $chunkSeq,
                             'openemr.copilot.whisper_prompt_len' => mb_strlen($whisperPrompt),
                         ],
@@ -548,7 +558,7 @@ try {
                     $logger,
                     LangfuseObservabilityFactory::createFromEnvironment($logger),
                 );
-                $insights   = $generator->generate($transcriptSoFar, $chartContextJson);
+                $insights   = $generator->generate($transcriptSoFar, $chartContextJson, $sessionIdIn);
 
                 $persistedIds = [];
                 $now = gmdate('Y-m-d H:i:s');

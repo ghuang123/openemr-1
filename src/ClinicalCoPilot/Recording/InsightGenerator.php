@@ -60,7 +60,7 @@ final class InsightGenerator
      *                                  (already token-budgeted upstream)
      * @return list<array{kind: string, text: string, quote: string, confidence: float, chart_target: array<string, mixed>}>
      */
-    public function generate(string $transcriptSoFar, string $chartContextJson): array
+    public function generate(string $transcriptSoFar, string $chartContextJson, string $sessionId = ''): array
     {
         $transcriptSoFar = trim($transcriptSoFar);
         if ($transcriptSoFar === '') {
@@ -77,6 +77,15 @@ final class InsightGenerator
                 'content' => $this->buildUserPrompt($transcriptSoFar, $chartContextJson),
             ],
         ];
+
+        $spanInit = [
+            'openemr.copilot.request_type' => 'insight_generation',
+            'gen_ai.system'                => 'anthropic',
+        ];
+        if ($sessionId !== '') {
+            $spanInit['openemr.copilot.session_id'] = $sessionId;
+            $spanInit['langfuse.session_id']         = $sessionId;
+        }
 
         $insights = [];
         try {
@@ -112,13 +121,7 @@ final class InsightGenerator
                     ]);
                     return $parsed;
                 },
-                [
-                    'openemr.copilot.request_type' => 'insight_generation',
-                    // gen_ai.system is required by Langfuse to classify a span as a
-                    // generation. Without it the span is treated as an internal span
-                    // and token counts / cost are not associated with the model name.
-                    'gen_ai.system' => 'anthropic',
-                ],
+                $spanInit,
                 0,
             );
         } catch (\Throwable $e) {
