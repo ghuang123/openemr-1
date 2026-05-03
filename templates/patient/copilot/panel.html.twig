@@ -3157,12 +3157,20 @@
             CP.briefingData.trace_metadata &&
             CP.briefingData.trace_metadata.trace_id) || '';
 
+        var tierTitles = {
+            critical: 'Critical finding — requires immediate clinical assessment',
+            urgent:   'Attention — address during this visit',
+            standard: 'Routine — data gap or stale evidence to review'
+        };
+
         classified.forEach(function (entry, displayIndex) {
             // <li class="cp-tier-{tier}"> ... </li>
             // Icon is supplied via ::before pseudo-element in CSS so screen
             // readers do not double-announce the glyph alongside the text.
+            // title= gives sighted users a hover explanation of the tier icon.
             var $item = $('<li>')
-                .addClass('cp-tier-' + entry.tier);
+                .addClass('cp-tier-' + entry.tier)
+                .attr('title', tierTitles[entry.tier] || '');
 
             if (editEnabled) {
                 // Stopgap: derive a UUIDv4-shaped draft id client-side. Once
