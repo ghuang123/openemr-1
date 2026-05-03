@@ -31,13 +31,17 @@ use Psr\Log\LoggerInterface;
 
 final class InsightGenerator
 {
-    /** Closed-set classification used by the prompt — keeps Langfuse spans PHI-clean. */
+    /** Closed-set classification used by the prompt — insights are chart triggers only. */
     public const ALLOWED_KINDS = [
-        'red_flag',          // potentially dangerous symptom needing escalation
-        'follow_up_question', // suggested clarifier for the doctor to ask
-        'chart_update',       // a fact worth recording in the chart
-        'medication_check',   // double-check current medications / interactions
-        'patient_education',  // information to share with the patient
+        'chart_update',  // a fact worth recording in the chart (only supported kind)
+    ];
+
+    /** Valid chart_target categories. */
+    public const ALLOWED_CHART_TARGET_CATEGORIES = [
+        'problem',
+        'medication',
+        'allergy',
+        'note',
     ];
 
     private const MAX_TEXT_CHARS    = 200;
@@ -54,7 +58,7 @@ final class InsightGenerator
      * @param string $transcriptSoFar  concatenated final transcript chunks
      * @param string $chartContextJson  pre-rendered chart-context JSON blob
      *                                  (already token-budgeted upstream)
-     * @return list<array{kind: string, text: string, quote: string, confidence: float}>
+     * @return list<array{kind: string, text: string, quote: string, confidence: float, chart_target: array<string, mixed>}>
      */
     public function generate(string $transcriptSoFar, string $chartContextJson): array
     {
@@ -119,24 +123,33 @@ final class InsightGenerator
         return <<<PROMPT
 You are a real-time clinical scribe assistant supporting a doctor during
 an active patient visit. Read the transcript-so-far and the patient's
-chart context, then surface up to {$this->maxInsightsLabel()} short, high-signal insights the
-doctor can act on RIGHT NOW.
+chart context, then surface up to {$this->maxInsightsLabel()} chart entries that should be
+created based on what was discussed RIGHT NOW.
+
+Only surface insights that have a direct chart entry to create.
+Each insight MUST include a chart_target with a category and fields.title.
 
 Output requirements (strict — non-conforming output will be discarded):
 
 - Return ONLY a JSON object: {"insights": [...]}.
 - Each insight is an object with keys:
-    "kind"       (string, one of: red_flag, follow_up_question, chart_update, medication_check, patient_education)
-    "text"       (string, <= 200 chars, the actionable insight)
-    "quote"      (string, <= 280 chars, a SHORT verbatim quote from the transcript or a chart fact that grounds the insight)
-    "confidence" (number between 0 and 1)
+    "kind"         (string, must be: "chart_update")
+    "text"         (string, <= 200 chars, the actionable insight for the doctor)
+    "quote"        (string, <= 280 chars, a SHORT verbatim quote from the transcript that grounds the insight)
+    "confidence"   (number between 0 and 1)
+    "chart_target" (object with "category", "operation", and "fields"):
+        For problem:    {"category": "problem",    "operation": "add", "fields": {"title": "<problem name>",  "begdate": "<YYYY-MM-DD>"}}
+        For medication: {"category": "medication", "operation": "add", "fields": {"title": "<drug name>",     "begdate": "<YYYY-MM-DD>"}}
+        For allergy:    {"category": "allergy",    "operation": "add", "fields": {"title": "<allergen>",      "reaction": "<reaction if mentioned>"}}
+        For note:       {"category": "note",       "operation": "add", "fields": {"title": "Visit Note",      "body": "<the clinical observation>"}}
 - No markdown, no prose, no commentary outside the JSON object.
-- If the transcript so far is too thin to extract anything safely, return {"insights": []}.
+- If nothing chartable was discussed, return {"insights": []}.
 
 Hard rules:
 - NEVER invent symptoms, medications, or chart facts.
 - NEVER recommend a specific drug, dose, or imaging order — defer to the doctor.
-- Prefer "follow_up_question" when uncertain.
+- NEVER recommend imaging.
+- Every insight must have a chart_target with a valid category (problem, medication, allergy, or note).
 PROMPT;
     }
 
@@ -152,7 +165,7 @@ PROMPT;
     }
 
     /**
-     * @return list<array{kind: string, text: string, quote: string, confidence: float}>
+     * @return list<array{kind: string, text: string, quote: string, confidence: float, chart_target: array<string, mixed>}>
      */
     private function parseAndValidate(LlmResponse $response): array
     {
@@ -184,7 +197,7 @@ PROMPT;
 
     /**
      * @param mixed $entry
-     * @return array{kind: string, text: string, quote: string, confidence: float}|null
+     * @return array{kind: string, text: string, quote: string, confidence: float, chart_target: array<string, mixed>}|null
      */
     private function normalizeOne(mixed $entry): ?array
     {
@@ -214,11 +227,31 @@ PROMPT;
         };
         $confidence = max(0.0, min(1.0, $confidence));
 
+        // chart_target is required: must be an array with a valid category string.
+        $chartTarget = $entry['chart_target'] ?? null;
+        if (!is_array($chartTarget)) {
+            return null;
+        }
+        $category = is_string($chartTarget['category'] ?? null) ? $chartTarget['category'] : null;
+        if ($category === null || !in_array($category, self::ALLOWED_CHART_TARGET_CATEGORIES, true)) {
+            return null;
+        }
+
+        // Normalise chart_target fields to a clean array.
+        /** @var array<string, mixed> $fields */
+        $fields = is_array($chartTarget['fields'] ?? null) ? $chartTarget['fields'] : [];
+        $normalizedTarget = [
+            'category'  => $category,
+            'operation' => is_string($chartTarget['operation'] ?? null) ? $chartTarget['operation'] : 'add',
+            'fields'    => $fields,
+        ];
+
         return [
-            'kind'       => $kind,
-            'text'       => $text,
-            'quote'      => $quote,
-            'confidence' => $confidence,
+            'kind'         => $kind,
+            'text'         => $text,
+            'quote'        => $quote,
+            'confidence'   => $confidence,
+            'chart_target' => $normalizedTarget,
         ];
     }
 

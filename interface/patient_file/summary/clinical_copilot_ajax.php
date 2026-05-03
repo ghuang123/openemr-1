@@ -714,11 +714,75 @@ try {
                     $logger->warning('session_record_review telemetry failed', ['exception' => $telemetryErr]);
                 }
 
+                // Chart write: if accepted/edited and insight has a chart_target, commit it now.
+                $chartWriteSection = null;
+                if ($ok && in_array($reviewStatus, ['accepted', 'edited'], true)) {
+                    try {
+                        $payload      = $voiceScribe->getInsightPayload($insightIdIn);
+                        $chartTarget  = is_array($payload['chart_target'] ?? null) ? $payload['chart_target'] : null;
+                        $insightPid   = isset($payload['pid']) && (int) $payload['pid'] > 0
+                            ? (int) $payload['pid']
+                            : $pid;
+                        if ($chartTarget !== null && is_string($chartTarget['category'] ?? null)) {
+                            $category = $chartTarget['category'];
+                            // Generate a proper UUIDv4 as proposal_id (required by validateProposal).
+                            $uuidBytes    = random_bytes(16);
+                            $uuidBytes[6] = chr((ord($uuidBytes[6]) & 0x0f) | 0x40);
+                            $uuidBytes[8] = chr((ord($uuidBytes[8]) & 0x3f) | 0x80);
+                            $uuidHex      = bin2hex($uuidBytes);
+                            $proposalId   = sprintf(
+                                '%s-%s-%s-%s-%s',
+                                substr($uuidHex, 0, 8),
+                                substr($uuidHex, 8, 4),
+                                substr($uuidHex, 12, 4),
+                                substr($uuidHex, 16, 4),
+                                substr($uuidHex, 20, 12)
+                            );
+                            $proposal = [
+                                'proposal_id'  => $proposalId,
+                                'patient_pid'  => $insightPid,
+                                'category'     => $category,
+                                'operation'    => is_string($chartTarget['operation'] ?? null) ? $chartTarget['operation'] : 'add',
+                                'fields'       => is_array($chartTarget['fields'] ?? null) ? $chartTarget['fields'] : [],
+                            ];
+                            $auditSvc   = new \OpenEMR\ClinicalCoPilot\Audit\ChartWriteAuditService(new CryptoGen());
+                            $writer     = new \OpenEMR\ClinicalCoPilot\PostVisit\PostVisitChartWriter($auditSvc);
+                            $writeResult = $writer->commitProposal($proposal, $userId);
+                            // Set chart_section so JS knows which fragment to refresh.
+                            $chartWriteSection = match ($category) {
+                                'problem', 'medication', 'allergy' => 'stats',
+                                'note' => 'pnotes',
+                                default => null,
+                            };
+                            // Track in Langfuse.
+                            try {
+                                $chartObs = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                                $chartObs->emitTraceScore(
+                                    name: 'copilot_insight_chart_write',
+                                    value: ($writeResult['status'] ?? '') === 'committed' ? 1.0 : 0.0,
+                                    dataType: 'NUMERIC',
+                                    comment: sprintf(
+                                        'insight=%d | category=%s | status=%s',
+                                        $insightIdIn,
+                                        $category,
+                                        $writeResult['status'] ?? 'unknown'
+                                    ),
+                                    traceId: isset($traceId) && is_string($traceId) ? $traceId : null,
+                                    discriminator: (string) $insightIdIn,
+                                );
+                            } catch (\Throwable) {}
+                        }
+                    } catch (\Throwable $chartErr) {
+                        $logger->warning('session_record_review chart write failed', ['exception' => $chartErr]);
+                    }
+                }
+
                 echo json_encode([
-                    'ok' => $ok,
+                    'ok'               => $ok,
                     'insight_event_id' => $insightIdIn,
                     'review_status'    => $reviewStatus,
                     'edit_distance'    => $editDistance,
+                    'chart_section'    => $chartWriteSection,
                 ]);
             } catch (\Throwable $e) {
                 $logger->error('copilot session_record_review error', ['exception' => $e]);

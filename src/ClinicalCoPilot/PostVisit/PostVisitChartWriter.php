@@ -17,7 +17,7 @@ class PostVisitChartWriter
         'allergy' => 'allergy',
     ];
 
-    private const ALLOWED_CATEGORIES = ['medication', 'problem', 'allergy', 'vital'];
+    private const ALLOWED_CATEGORIES = ['medication', 'problem', 'allergy', 'vital', 'note'];
     private const ALLOWED_OPERATIONS = ['add', 'modify', 'discontinue'];
 
     private ChartWriteAuditServiceInterface $auditService;
@@ -95,6 +95,19 @@ class PostVisitChartWriter
                     'error_code' => null,
                     'error' => null,
                     'external_id' => $externalId,
+                    'committed_at_utc' => gmdate('Y-m-d\TH:i:s\Z'),
+                ];
+                $this->audit($userId, $proposal, 1, 'committed', null);
+                return $committed;
+            }
+
+            if ($category === 'note') {
+                $this->insertPnoteRecord($pid, $fields, $userId);
+                $committed = [
+                    'proposal_id' => $proposalId,
+                    'status' => 'committed',
+                    'error_code' => null,
+                    'error' => null,
                     'committed_at_utc' => gmdate('Y-m-d\TH:i:s\Z'),
                 ];
                 $this->audit($userId, $proposal, 1, 'committed', null);
@@ -323,6 +336,21 @@ class PostVisitChartWriter
         ];
 
         return $this->dbInsert('lists', $columns);
+    }
+
+    /**
+     * @param array<string, mixed> $fields
+     */
+    private function insertPnoteRecord(int $pid, array $fields, int $userId): void
+    {
+        $title = is_string($fields['title'] ?? null) ? $fields['title'] : 'Visit Note';
+        $body  = is_string($fields['body']  ?? null) ? $fields['body']  : '';
+        $now   = gmdate('Y-m-d H:i:s');
+        QueryUtils::sqlStatementThrowException(
+            'INSERT INTO pnotes (pid, date, title, body, user, activity, authorized, message_status)'
+            . ' VALUES (?, ?, ?, ?, ?, 1, 1, ?)',
+            [$pid, $now, $title, $body, (string) $userId, 'New'],
+        );
     }
 
     /**

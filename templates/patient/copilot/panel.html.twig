@@ -1078,6 +1078,14 @@
     color: var(--cp-muted);
     font-style: italic;
 }
+.cp-insight-dest {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: var(--cp-teal);
+    margin-left: auto;
+}
 
 /* ── Clarify Section ──────────────────────────────────────────────────── */
 .cp-clarify-section {
@@ -1699,7 +1707,7 @@
                         </div>
                         <ul id="cp-insight-list" class="cp-insight-list"></ul>
                         <p id="cp-insight-empty" class="cp-insight-empty" hidden>
-                            Listening — insights will appear after about a minute of dialogue.
+                            Chart session updates will surface here as conversation unfolds.
                         </p>
                     </div>
                 </div>
@@ -2544,15 +2552,17 @@
         if (ins.review_status === 'dismissed') { statusClass = ' cp-insight-item--dismissed'; }
 
         var $li = $('<li class="cp-insight-item' + statusClass + '" data-insight-id="' + ins.insight_event_id + '"></li>');
-        var $kind = $('<span class="cp-insight-kind cp-insight-kind--' + (ins.kind || 'follow_up_question') + '"></span>')
-            .text(ins.kind || 'follow_up_question');
-        var $text  = $('<p class="cp-insight-text"></p>').text(ins.text || '');
-        var $quote = $('<p class="cp-insight-quote"></p>').text('“' + (ins.quote || '') + '”');
-        var $actions = $('<div class="cp-insight-actions"></div>');
-        var $accept  = $('<button type="button">Accept</button>');
-        var $edit    = $('<button type="button">Edit</button>');
-        var $dismiss = $('<button type="button">Dismiss</button>');
-        var $editArea = $('<div class="cp-insight-edit-area"><textarea></textarea><button type="button" class="cp-insight-save-btn">Save edit</button></div>');
+        var $kind = $('<span class=”cp-insight-kind cp-insight-kind--' + (ins.kind || 'chart_update') + '”></span>')
+            .text(ins.kind || 'chart_update');
+        var categoryLabel = {'problem': '→ Problems', 'medication': '→ Medications', 'allergy': '→ Allergies', 'note': '→ Notes'}[ins.chart_target_category] || '';
+        var $dest = $('<span class=”cp-insight-dest”></span>').text(categoryLabel);
+        var $text  = $('<p class=”cp-insight-text”></p>').text(ins.text || '');
+        var $quote = $('<p class=”cp-insight-quote”></p>').text('”' + (ins.quote || '') + '”');
+        var $actions = $('<div class=”cp-insight-actions”></div>');
+        var $accept  = $('<button type=”button”>Accept</button>');
+        var $edit    = $('<button type=”button”>Edit</button>');
+        var $dismiss = $('<button type=”button”>Dismiss</button>');
+        var $editArea = $('<div class=”cp-insight-edit-area”><textarea></textarea><button type=”button” class=”cp-insight-save-btn”>Save edit</button></div>');
         var $editTextarea = $editArea.find('textarea');
         $editTextarea.val(ins.edited_text || ins.text || '');
 
@@ -2566,7 +2576,7 @@
         });
 
         $actions.append($accept, $edit, $dismiss);
-        $li.append($kind, $text, $quote, $actions, $editArea);
+        $li.append($kind, $dest, $text, $quote, $actions, $editArea);
         return $li;
     };
 
@@ -2582,11 +2592,29 @@
             data.edited_text = editedText;
         }
         $.post(CP.ajaxUrl, data).done(function (resp) {
-            if (resp && resp.ok && $li) {
-                $li.removeClass('cp-insight-item--accepted cp-insight-item--edited cp-insight-item--dismissed');
-                if (reviewStatus === 'accepted')  { $li.addClass('cp-insight-item--accepted'); }
-                if (reviewStatus === 'edited')    { $li.addClass('cp-insight-item--edited'); }
-                if (reviewStatus === 'dismissed') { $li.addClass('cp-insight-item--dismissed'); }
+            if (resp && resp.ok) {
+                if ($li) {
+                    if (reviewStatus === 'accepted' || reviewStatus === 'dismissed') {
+                        // Fade out the card
+                        $li.css({'transition': 'opacity 400ms, transform 400ms', 'opacity': '0', 'transform': 'translateX(20px)'});
+                        setTimeout(function () { $li.remove(); }, 420);
+                    } else if (reviewStatus === 'edited') {
+                        $li.removeClass('cp-insight-item--accepted cp-insight-item--edited cp-insight-item--dismissed');
+                        $li.addClass('cp-insight-item--edited');
+                    }
+                }
+                // Refresh the chart section if a chart write happened
+                if (resp.chart_section === 'stats') {
+                    setTimeout(function () {
+                        if (typeof placeHtml === 'function') { placeHtml('stats.php', 'stats_div', true); }
+                        else if (typeof window.placeHtml === 'function') { window.placeHtml('stats.php', 'stats_div', true); }
+                    }, 500);
+                } else if (resp.chart_section === 'pnotes') {
+                    setTimeout(function () {
+                        if (typeof placeHtml === 'function') { placeHtml('pnotes_fragment.php', 'pnotes_ps_expand'); }
+                        else if (typeof window.placeHtml === 'function') { window.placeHtml('pnotes_fragment.php', 'pnotes_ps_expand'); }
+                    }, 500);
+                }
             }
         }).fail(function () {
             console.warn('[copilot voice-scribe] review POST failed');

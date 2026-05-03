@@ -31,19 +31,22 @@ final class InsightGeneratorTest extends TestCase
 
     public function testValidJsonProducesInsightCards(): void
     {
+        $chartTarget = ['category' => 'problem', 'operation' => 'add', 'fields' => ['title' => 'Chest pain', 'begdate' => '2026-05-03']];
         $payload = json_encode([
             'insights' => [
                 [
-                    'kind' => 'red_flag',
+                    'kind' => 'chart_update',
                     'text' => 'Patient reports chest pain radiating to left arm.',
                     'quote' => 'It started yesterday and goes down my left arm.',
                     'confidence' => 0.85,
+                    'chart_target' => $chartTarget,
                 ],
                 [
-                    'kind' => 'follow_up_question',
+                    'kind' => 'chart_update',
                     'text' => 'Ask whether pain is associated with exertion.',
                     'quote' => 'I notice it when I climb stairs.',
                     'confidence' => 0.6,
+                    'chart_target' => ['category' => 'note', 'operation' => 'add', 'fields' => ['title' => 'Visit Note', 'body' => 'Exertional chest pain noted']],
                 ],
             ],
         ]);
@@ -53,17 +56,18 @@ final class InsightGeneratorTest extends TestCase
         $result = $gen->generate('chest pain transcript ...', '{"problems":[]}');
 
         self::assertCount(2, $result);
-        self::assertSame('red_flag', $result[0]['kind']);
+        self::assertSame('chart_update', $result[0]['kind']);
         self::assertSame(0.85, $result[0]['confidence']);
-        self::assertSame('follow_up_question', $result[1]['kind']);
+        self::assertSame('chart_update', $result[1]['kind']);
     }
 
     public function testUnknownKindIsDropped(): void
     {
+        $chartTarget = ['category' => 'problem', 'operation' => 'add', 'fields' => ['title' => 'Hypertension', 'begdate' => '2026-05-03']];
         $payload = json_encode([
             'insights' => [
-                ['kind' => 'send_to_specialist', 'text' => 'send', 'quote' => 'q', 'confidence' => 0.9],
-                ['kind' => 'chart_update',       'text' => 'BP today 150/95', 'quote' => 'BP 150/95', 'confidence' => 0.7],
+                ['kind' => 'send_to_specialist', 'text' => 'send', 'quote' => 'q', 'confidence' => 0.9, 'chart_target' => $chartTarget],
+                ['kind' => 'chart_update',       'text' => 'BP today 150/95', 'quote' => 'BP 150/95', 'confidence' => 0.7, 'chart_target' => $chartTarget],
             ],
         ]);
         $gen = new InsightGenerator(new FakeLlmClient($payload), new NullLogger());
@@ -75,11 +79,12 @@ final class InsightGeneratorTest extends TestCase
 
     public function testTextOver200CharsIsDropped(): void
     {
-        $tooLong = str_repeat('a', 201);
+        $tooLong    = str_repeat('a', 201);
+        $chartTarget = ['category' => 'note', 'operation' => 'add', 'fields' => ['title' => 'Visit Note', 'body' => 'observation']];
         $payload = json_encode([
             'insights' => [
-                ['kind' => 'red_flag', 'text' => $tooLong, 'quote' => 'q', 'confidence' => 0.5],
-                ['kind' => 'red_flag', 'text' => 'short', 'quote' => 'q', 'confidence' => 0.5],
+                ['kind' => 'chart_update', 'text' => $tooLong, 'quote' => 'q', 'confidence' => 0.5, 'chart_target' => $chartTarget],
+                ['kind' => 'chart_update', 'text' => 'short',  'quote' => 'q', 'confidence' => 0.5, 'chart_target' => $chartTarget],
             ],
         ]);
         $gen = new InsightGenerator(new FakeLlmClient($payload), new NullLogger());
@@ -97,13 +102,15 @@ final class InsightGeneratorTest extends TestCase
 
     public function testResultIsCappedAt5Insights(): void
     {
+        $chartTarget = ['category' => 'note', 'operation' => 'add', 'fields' => ['title' => 'Visit Note', 'body' => 'observation']];
         $insights = [];
         for ($i = 0; $i < 8; $i++) {
             $insights[] = [
-                'kind' => 'follow_up_question',
-                'text' => 'Q ' . $i,
-                'quote' => 'q',
-                'confidence' => 0.5,
+                'kind'         => 'chart_update',
+                'text'         => 'Q ' . $i,
+                'quote'        => 'q',
+                'confidence'   => 0.5,
+                'chart_target' => $chartTarget,
             ];
         }
         $payload = json_encode(['insights' => $insights]);
@@ -115,9 +122,10 @@ final class InsightGeneratorTest extends TestCase
 
     public function testFencedJsonIsAccepted(): void
     {
+        $chartTarget = ['category' => 'medication', 'operation' => 'add', 'fields' => ['title' => 'Lisinopril', 'begdate' => '2026-05-03']];
         $inner = json_encode([
             'insights' => [
-                ['kind' => 'medication_check', 'text' => 'verify lisinopril dose', 'quote' => 'taking 10mg', 'confidence' => 0.7],
+                ['kind' => 'chart_update', 'text' => 'verify lisinopril dose', 'quote' => 'taking 10mg', 'confidence' => 0.7, 'chart_target' => $chartTarget],
             ],
         ]);
         $payload = "```json\n" . $inner . "\n```";
@@ -125,15 +133,16 @@ final class InsightGeneratorTest extends TestCase
         $result = $gen->generate('takes lisinopril', '{}');
 
         self::assertCount(1, $result);
-        self::assertSame('medication_check', $result[0]['kind']);
+        self::assertSame('chart_update', $result[0]['kind']);
     }
 
     public function testConfidenceClampedToZeroToOne(): void
     {
+        $chartTarget = ['category' => 'problem', 'operation' => 'add', 'fields' => ['title' => 'Condition', 'begdate' => '2026-05-03']];
         $payload = json_encode([
             'insights' => [
-                ['kind' => 'red_flag', 'text' => 'over', 'quote' => 'q', 'confidence' => 5.0],
-                ['kind' => 'red_flag', 'text' => 'under', 'quote' => 'q', 'confidence' => -0.5],
+                ['kind' => 'chart_update', 'text' => 'over',  'quote' => 'q', 'confidence' => 5.0,  'chart_target' => $chartTarget],
+                ['kind' => 'chart_update', 'text' => 'under', 'quote' => 'q', 'confidence' => -0.5, 'chart_target' => $chartTarget],
             ],
         ]);
         $gen = new InsightGenerator(new FakeLlmClient($payload), new NullLogger());

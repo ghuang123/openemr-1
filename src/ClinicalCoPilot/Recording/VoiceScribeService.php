@@ -76,17 +76,22 @@ final class VoiceScribeService
      * 'insight_generated', content=JSON of the insight) plus a paired
      * copilot_insight_review row in 'pending' status.
      *
-     * @param array{kind: string, text: string, quote: string, confidence: float} $insight
+     * @param array{kind: string, text: string, quote: string, confidence: float, chart_target?: array<string, mixed>} $insight
      */
     public function recordInsight(string $sessionId, array $insight, string $sourceTimestampUtc): ?int
     {
         try {
-            $payload = json_encode([
+            $payloadData = [
                 'kind'       => $insight['kind'],
                 'text'       => $insight['text'],
                 'quote'      => $insight['quote'],
                 'confidence' => $insight['confidence'],
-            ], JSON_UNESCAPED_SLASHES);
+            ];
+            // Include chart_target when present so getInsightPayload can extract it later.
+            if (isset($insight['chart_target']) && is_array($insight['chart_target'])) {
+                $payloadData['chart_target'] = $insight['chart_target'];
+            }
+            $payload = json_encode($payloadData, JSON_UNESCAPED_SLASHES);
             if (!is_string($payload)) {
                 $this->logger->warning('VoiceScribeService: insight encode failed');
                 return null;
@@ -235,7 +240,8 @@ final class VoiceScribeService
      *     review_status: string,
      *     edited_text: ?string,
      *     reviewed_at_utc: ?string,
-     *     created_at_utc: string
+     *     created_at_utc: string,
+     *     chart_target_category: ?string
      * }>
      */
     public function getSessionInsights(string $sessionId): array
@@ -266,16 +272,24 @@ final class VoiceScribeService
                     : null;
                 $editedText = $editedRaw === null ? null : $this->decryptFromStorage($editedRaw);
 
+                // Extract chart_target_category (PHI-safe: just the category label).
+                $rawTarget = $payload['chart_target'] ?? null;
+                $chartTargetCategory = null;
+                if (is_array($rawTarget) && is_string($rawTarget['category'] ?? null)) {
+                    $chartTargetCategory = $rawTarget['category'];
+                }
+
                 $out[] = [
-                    'insight_event_id' => (int) ($row['insight_event_id'] ?? 0),
-                    'kind'             => is_string($payload['kind'] ?? null) ? $payload['kind'] : 'follow_up_question',
-                    'text'             => is_string($payload['text'] ?? null) ? $payload['text'] : '',
-                    'quote'            => is_string($payload['quote'] ?? null) ? $payload['quote'] : '',
-                    'confidence'       => is_numeric($payload['confidence'] ?? null) ? (float) $payload['confidence'] : 0.5,
-                    'review_status'    => is_string($row['review_status'] ?? null) ? $row['review_status'] : 'pending',
-                    'edited_text'      => $editedText,
-                    'reviewed_at_utc'  => is_string($row['reviewed_at_utc'] ?? null) ? $row['reviewed_at_utc'] : null,
-                    'created_at_utc'   => is_string($row['created_at_utc'] ?? null) ? $row['created_at_utc'] : '',
+                    'insight_event_id'      => (int) ($row['insight_event_id'] ?? 0),
+                    'kind'                  => is_string($payload['kind'] ?? null) ? $payload['kind'] : 'chart_update',
+                    'text'                  => is_string($payload['text'] ?? null) ? $payload['text'] : '',
+                    'quote'                 => is_string($payload['quote'] ?? null) ? $payload['quote'] : '',
+                    'confidence'            => is_numeric($payload['confidence'] ?? null) ? (float) $payload['confidence'] : 0.5,
+                    'review_status'         => is_string($row['review_status'] ?? null) ? $row['review_status'] : 'pending',
+                    'edited_text'           => $editedText,
+                    'reviewed_at_utc'       => is_string($row['reviewed_at_utc'] ?? null) ? $row['reviewed_at_utc'] : null,
+                    'created_at_utc'        => is_string($row['created_at_utc'] ?? null) ? $row['created_at_utc'] : '',
+                    'chart_target_category' => $chartTargetCategory,
                 ];
             }
             return $out;
@@ -384,18 +398,19 @@ final class VoiceScribeService
     }
 
     /**
-     * Returns the decoded insight payload plus the owning session id, or
-     * null if the row is missing or unparseable. Used by the evidence-quote
-     * substring guard at review time.
+     * Returns the decoded insight payload plus the owning session id and pid,
+     * or null if the row is missing or unparseable. Used both by the
+     * evidence-quote substring guard at review time and by the AJAX handler
+     * to obtain the chart_target for live chart writes.
      *
-     * @return array{kind: string, text: string, quote: string, confidence: float, session_id: string}|null
+     * @return array{kind: string, text: string, quote: string, confidence: float, session_id: string, chart_target: array<string, mixed>|null, pid: int}|null
      */
-    private function getInsightPayload(int $insightEventId): ?array
+    public function getInsightPayload(int $insightEventId): ?array
     {
         try {
             $rows = QueryUtils::fetchRecords(
-                'SELECT content, session_id FROM copilot_transcript_event'
-                . ' WHERE id = ? AND event_type = ?',
+                'SELECT e.content, e.session_id FROM copilot_transcript_event e'
+                . ' WHERE e.id = ? AND e.event_type = ?',
                 [$insightEventId, 'insight_generated'],
             );
             if (!is_array($rows) || $rows === []) {
@@ -406,17 +421,55 @@ final class VoiceScribeService
             if (!is_array($payload)) {
                 return null;
             }
+            $sessionId = is_string($rows[0]['session_id'] ?? null) ? $rows[0]['session_id'] : '';
+
+            // Resolve the pid via a two-step lookup to avoid a complex join on
+            // the UUID session_id. The lookup is cheap (PK-indexed).
+            $pid = $this->getSessionPidByInsightId($sessionId);
+
+            // Extract chart_target if present and well-formed.
+            $rawTarget = $payload['chart_target'] ?? null;
+            $chartTarget = null;
+            if (is_array($rawTarget) && is_string($rawTarget['category'] ?? null)) {
+                $chartTarget = $rawTarget;
+            }
+
             return [
-                'kind'       => is_string($payload['kind'] ?? null) ? $payload['kind'] : '',
-                'text'       => is_string($payload['text'] ?? null) ? $payload['text'] : '',
-                'quote'      => is_string($payload['quote'] ?? null) ? $payload['quote'] : '',
-                'confidence' => is_numeric($payload['confidence'] ?? null) ? (float) $payload['confidence'] : 0.0,
-                'session_id' => is_string($rows[0]['session_id'] ?? null) ? $rows[0]['session_id'] : '',
+                'kind'         => is_string($payload['kind'] ?? null) ? $payload['kind'] : '',
+                'text'         => is_string($payload['text'] ?? null) ? $payload['text'] : '',
+                'quote'        => is_string($payload['quote'] ?? null) ? $payload['quote'] : '',
+                'confidence'   => is_numeric($payload['confidence'] ?? null) ? (float) $payload['confidence'] : 0.0,
+                'session_id'   => $sessionId,
+                'chart_target' => $chartTarget,
+                'pid'          => $pid,
             ];
         } catch (\Throwable $e) {
             $this->logger->warning('VoiceScribeService: getInsightPayload failed', ['exception' => $e]);
             return null;
         }
+    }
+
+    /**
+     * Resolves the patient pid for a session. Returns 0 when the session
+     * does not exist or the pid cannot be determined.
+     */
+    private function getSessionPidByInsightId(string $sessionId): int
+    {
+        if ($sessionId === '') {
+            return 0;
+        }
+        try {
+            $sessionRow = QueryUtils::querySingleRow(
+                'SELECT pid FROM copilot_session WHERE id = ? LIMIT 1',
+                [$sessionId],
+            );
+            if (is_array($sessionRow) && isset($sessionRow['pid']) && is_numeric($sessionRow['pid'])) {
+                return (int) $sessionRow['pid'];
+            }
+        } catch (\Throwable $e) {
+            $this->logger->warning('VoiceScribeService: getSessionPidByInsightId failed', ['exception' => $e]);
+        }
+        return 0;
     }
 
     private function truncate(string $value, int $maxChars): string
