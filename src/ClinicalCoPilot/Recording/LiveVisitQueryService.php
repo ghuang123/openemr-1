@@ -53,6 +53,7 @@ final class LiveVisitQueryService
         $spanInit = [
             'openemr.copilot.request_type' => 'live_query',
             'gen_ai.system'                => 'anthropic',
+            'gen_ai.operation.name'        => 'chat',
         ];
         if ($sessionId !== '') {
             $spanInit['openemr.copilot.session_id'] = $sessionId;
@@ -63,11 +64,29 @@ final class LiveVisitQueryService
         $response = $this->observability->trace(
             'clinical_copilot.live_query',
             function () use ($messages, $tools, $executor): LiveQueryResponse {
-                return $this->llmClient->completeMultiTurn(
+                $resp = $this->llmClient->completeMultiTurn(
                     $messages,
                     $tools,
                     fn(string $name, array $input): string => $executor->execute($name, $input),
                 );
+                // Strip any date suffix (e.g. "-20250514") so the model ID matches the
+                // Langfuse model config entry registered without the suffix.
+                $langfuseModel = preg_replace('/-\d{8}$/', '', $resp->modelId) ?? $resp->modelId;
+                $attrs = [
+                    'gen_ai.request.model'           => $langfuseModel,
+                    'gen_ai.response.model'          => $langfuseModel,
+                    'gen_ai.usage.input_tokens'      => $resp->inputTokens,
+                    'gen_ai.usage.output_tokens'     => $resp->outputTokens,
+                    'gen_ai.usage.prompt_tokens'     => $resp->inputTokens,
+                    'gen_ai.usage.completion_tokens' => $resp->outputTokens,
+                    'gen_ai.usage.total_tokens'      => $resp->inputTokens + $resp->outputTokens,
+                ];
+                if ($resp->costUsd !== null) {
+                    $attrs['gen_ai.usage.cost']                   = $resp->costUsd;
+                    $attrs['openemr.copilot.estimated_cost_usd']  = $resp->costUsd;
+                }
+                $this->observability->setCurrentSpanAttributes($attrs);
+                return $resp;
             },
             $spanInit,
             0,
