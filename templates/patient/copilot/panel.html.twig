@@ -1446,6 +1446,101 @@
     color: var(--cp-muted);
     cursor: not-allowed;
 }
+/* ── Live Q&A ─────────────────────────────────────────────────────────── */
+#cp-live-qa-section {
+    margin-top: 4px;
+}
+#cp-qa-input {
+    width: 100%;
+    min-height: 60px;
+    padding: 8px 10px;
+    border: 1px solid var(--cp-border);
+    border-radius: var(--cp-radius-sm);
+    font-size: 13px;
+    font-family: inherit;
+    color: var(--cp-text);
+    background: var(--cp-surface);
+    resize: vertical;
+    line-height: 1.5;
+    box-sizing: border-box;
+}
+#cp-qa-input:focus {
+    outline: 2px solid var(--cp-teal);
+    outline-offset: -1px;
+    border-color: var(--cp-teal);
+}
+.cp-qa-input-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 6px;
+}
+.cp-qa-submit-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+.cp-qa-char-counter {
+    font-size: 11px;
+    color: var(--cp-muted);
+}
+.cp-qa-char-counter--warn {
+    color: #dc2626;
+    font-weight: 600;
+}
+.cp-qa-inline-error {
+    font-size: 12px;
+    color: #dc2626;
+    flex: 1;
+    min-height: 16px;
+}
+.cp-qa-answers-wrap {
+    margin-top: 4px;
+}
+.cp-qa-card {
+    background: #eef3f8;
+    border-radius: var(--cp-radius-sm);
+    padding: 12px 16px;
+    margin-bottom: 8px;
+}
+.cp-qa-question {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--cp-navy);
+    margin: 0 0 6px;
+}
+.cp-qa-answer {
+    font-size: 13px;
+    color: var(--cp-text);
+    line-height: 1.6;
+    margin: 0 0 4px;
+}
+.cp-qa-sources {
+    font-size: 11px;
+    color: var(--cp-muted);
+    margin: 4px 0 0;
+}
+.cp-qa-low-confidence {
+    font-size: 12px;
+    color: var(--cp-muted);
+    font-style: italic;
+    margin: 4px 0 0;
+}
+.cp-qa-error {
+    font-size: 12px;
+    color: #dc2626;
+    margin: 4px 0 0;
+}
+.cp-qa-loading {
+    font-size: 12px;
+    color: var(--cp-muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 4px 0 0;
+}
 /* ── Mobile ───────────────────────────────────────────────────────────── */
 @media (max-width: 575px) {
     #cp-panel {
@@ -1655,7 +1750,7 @@
 
                 <hr class="cp-divider">
 
-                {# S18 (UI cleanup): "Ask a Follow-Up" affordance removed
+                {# S18 (UI cleanup): clarify / "Ask a Chart Question" affordance removed
                  # from the panel. The clarify backend + endpoint remain
                  # intact; only the UI input + preset chips + log are gone.
                  # Re-add by restoring the cp-clarify-section markup if a
@@ -1710,6 +1805,25 @@
                             Chart session updates will surface here as conversation unfolds.
                         </p>
                     </div>
+                </div>
+
+                {# Live Q&A section — shown only when a recording session is active #}
+                <div id="cp-live-qa-section" hidden>
+                    <hr class="cp-divider">
+                    <p class="cp-section-eyebrow">Ask a Chart Question</p>
+                    <textarea id="cp-qa-input"
+                              aria-label="Type a question about this patient's chart"
+                              placeholder="Type a question about this patient's chart…"
+                              maxlength="500"
+                              rows="2"></textarea>
+                    <div class="cp-qa-input-footer">
+                        <span class="cp-qa-inline-error" id="cp-qa-inline-error" aria-live="polite"></span>
+                        <div class="cp-qa-submit-row">
+                            <span class="cp-qa-char-counter" id="cp-qa-char-counter">0 / 500</span>
+                            <button type="button" id="cp-qa-submit" class="cp-btn-primary">Ask</button>
+                        </div>
+                    </div>
+                    <div id="cp-qa-answers" class="cp-qa-answers-wrap" aria-live="polite"></div>
                 </div>
 
                 {# Post-visit review section — hidden until summarize_visit returns; always below transcript #}
@@ -1917,9 +2031,17 @@
         CP.$clinicianActionsList = $('#cp-clinician-actions-list');
         CP.$clinicianActionsMore = $('#cp-clinician-actions-more');
 
+        CP.$liveQaSection   = $('#cp-live-qa-section');
+        CP.$qaInput         = $('#cp-qa-input');
+        CP.$qaSubmit        = $('#cp-qa-submit');
+        CP.$qaCharCounter   = $('#cp-qa-char-counter');
+        CP.$qaInlineError   = $('#cp-qa-inline-error');
+        CP.$qaAnswers       = $('#cp-qa-answers');
+
         CP._bindEvents();
         CP._placeButton();
         CP._initSpeech();
+        CP._initLiveQaSection();
     };
 
     /* ── Button Placement ───────────────────────────────────────────────── */
@@ -2177,6 +2299,11 @@
 
         CP.$transcriptSection.prop('hidden', false);
         CP.$transcript.empty();
+        CP.$liveQaSection.prop('hidden', false);   /* gate: shown while CP._sessionId is active */
+        CP.$qaAnswers.empty();
+        CP.$qaInput.val('');
+        CP.$qaCharCounter.text('0 / 500').removeClass('cp-qa-char-counter--warn');
+        CP.$qaInlineError.text('');
         CP.$sessionBtn.addClass('cp-rec-active').attr('aria-label', 'Stop session recording');
         CP.$sessionBtnLabel.text('Stop Session');
         CP.$sessionTimer.prop('hidden', false).text('0:00');
@@ -2229,6 +2356,7 @@
         CP.$sessionBtnLabel.text('Start Session');
         CP.$sessionTimer.prop('hidden', true);
         if (!CP._sessionText.trim()) { CP.$transcriptSection.prop('hidden', true); }
+        CP.$liveQaSection.prop('hidden', true);    /* gate: hidden when CP._sessionId is cleared */
         /* Persist session close — fire-and-forget; failure is silent */
         if (CP._activeRecordingSessionId) {
             var closingId = CP._activeRecordingSessionId;
@@ -2245,6 +2373,81 @@
             });
         }
         CP._summarizeVisitAfterStop(capturedSessionId, capturedEventCount);
+    };
+
+    /* ── Live Q&A ──────────────────────────────────────────────────────── */
+    CP._initLiveQaSection = function () {
+        CP.$qaInput.on('input', function () {
+            var charCount = CP.$qaInput.val().length;
+            CP.$qaCharCounter.text(charCount + ' / 500');
+            if (charCount > 500) {
+                CP.$qaCharCounter.addClass('cp-qa-char-counter--warn');
+            } else {
+                CP.$qaCharCounter.removeClass('cp-qa-char-counter--warn');
+            }
+        });
+
+        CP.$qaInput.on('keydown', function (e) {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                CP._submitLiveQuery();
+            }
+        });
+
+        CP.$qaSubmit.on('click', function () {
+            CP._submitLiveQuery();
+        });
+    };
+
+    CP._submitLiveQuery = function () {
+        var question = $.trim(CP.$qaInput.val());
+        if (!question) { return; }
+        if (question.length > 500) {
+            CP.$qaInlineError.text('Question must be 500 characters or fewer.');
+            return;
+        }
+        CP.$qaInlineError.text('');
+
+        var $card = $('<div class="cp-qa-card"></div>');
+        $card.append($('<p class="cp-qa-question"></p>').text('Q: ' + question));
+        var $loading = $('<p class="cp-qa-loading"></p>');
+        $loading.append('<span class="cp-spinner" role="status" aria-label="Loading"></span>');
+        $loading.append(' Searching chart…');
+        $card.append($loading);
+        CP.$qaAnswers.prepend($card);
+
+        CP.$qaSubmit.prop('disabled', true);
+
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action:          'session_live_query',
+            pid:             CP.pid,
+            session_id:      CP._activeRecordingSessionId,
+            question:        question
+        }).done(function (data) {
+            $loading.remove();
+            if (data && data.ok) {
+                $card.append($('<p class="cp-qa-answer"></p>').text('A: ' + (data.answer || '')));
+                if (Array.isArray(data.source_domains) && data.source_domains.length > 0) {
+                    var domains = data.source_domains.map(function (d) {
+                        return d.replace(/_/g, ' ');
+                    }).join(', ');
+                    $card.append($('<p class="cp-qa-sources"></p>').text('Sources: ' + domains));
+                }
+                if (data.confidence < 0.5 || data.used_fallback === true) {
+                    $card.append('<p class="cp-qa-low-confidence">Answer could not be grounded in chart data.</p>');
+                }
+            } else {
+                $card.append($('<p class="cp-qa-error"></p>').text((data && data.error) || 'An error occurred.'));
+            }
+        }).fail(function (xhr) {
+            $loading.remove();
+            $card.append($('<p class="cp-qa-error"></p>').text(CP._extractError(xhr, 'Request failed. Please try again.')));
+        }).always(function () {
+            CP.$qaSubmit.prop('disabled', false);
+            CP.$qaInput.val('');
+            CP.$qaCharCounter.text('0 / 500').removeClass('cp-qa-char-counter--warn');
+        });
     };
 
     /* ── Voice-Scribe (MediaRecorder + cloud STT + insight rail) ────────── */
