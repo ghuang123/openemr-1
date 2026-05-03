@@ -335,4 +335,54 @@ final class EvidenceAssemblerPhase1Test extends TestCase
             }
         }
     }
+
+    // ------------------------------------------------------------------
+    // assembleForPatient: age + sex populated from fetchPatientAgeAndSex
+    // ------------------------------------------------------------------
+
+    public function testAssembleForPatientPopulatesPatientAgeAndSex(): void
+    {
+        $clock = new class implements ClockInterface {
+            public function now(): \DateTimeImmutable
+            {
+                return new \DateTimeImmutable('2026-05-01 00:00:00');
+            }
+        };
+
+        $assembler = new class ($clock, new NullLogger()) extends \OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler {
+            protected function fetchPatientAgeAndSex(int $pid): array
+            {
+                return [19, 'Female'];
+            }
+
+            protected function fetchMedications(int $pid): array { return []; }
+
+            protected function fetchAllergies(int $pid): array { return []; }
+
+            protected function fetchRecentEncounters(int $pid): array { return []; }
+
+            protected function fetchRecentNotes(int $pid): array { return []; }
+
+            protected function fetchProblems(int $pid): array { return []; }
+
+            protected function fetchRecentVitals(int $pid): ?array { return null; }
+
+            protected function fetchClinicalReminders(int $pid): array { return []; }
+
+            protected function fetchRecentLabs(int $pid): array { return []; }
+
+            protected function fetchImmunizations(int $pid): array { return []; }
+
+            protected function fetchFamilyHistory(int $pid): array { return []; }
+
+            protected function fetchSocialHistory(int $pid): ?array { return null; }
+
+            protected function fetchProcedures(int $pid): array { return []; }
+        };
+
+        $bundle = $assembler->assembleForPatient(3);
+
+        self::assertSame(19, $bundle->patientAgeYears);
+        self::assertSame('Female', $bundle->patientSex);
+    }
 }

@@ -202,6 +202,7 @@ class EvidenceAssembler implements EvidenceSourceInterface
         $this->logger->info('ClinicalCoPilot: assembling evidence bundle', ['pid' => $pid]);
 
         $phase1 = $this->isPhase1Enabled();
+        [$ageYears, $sex] = $this->fetchPatientAgeAndSex($pid);
 
         return new EvidenceBundle(
             pid: $pid,
@@ -218,6 +219,8 @@ class EvidenceAssembler implements EvidenceSourceInterface
             familyHistory: $phase1 ? $this->fetchFamilyHistory($pid) : [],
             socialHistory: $phase1 ? $this->fetchSocialHistory($pid) : null,
             procedures:    $phase1 ? $this->fetchProcedures($pid) : [],
+            patientAgeYears: $ageYears,
+            patientSex: $sex,
         );
     }
 
@@ -757,6 +760,45 @@ class EvidenceAssembler implements EvidenceSourceInterface
             ];
         }
         return $reminders;
+    }
+
+    /**
+     * Returns [ageInYears, sex] for the given patient.
+     *
+     * Age is computed from DOB at assembly time so the chart data block can
+     * include the patient's current age without exposing the actual DOB (PII).
+     * Returns [null, sex] when DOB is absent or unparseable; [null, null] when both are missing.
+     *
+     * @return array{?int, ?string}
+     */
+    protected function fetchPatientAgeAndSex(int $pid): array
+    {
+        $rows = QueryUtils::fetchRecords(
+            'SELECT DOB, sex FROM patient_data WHERE pid = ? LIMIT 1',
+            [$pid],
+        );
+
+        if (empty($rows) || !is_array($rows[0])) {
+            return [null, null];
+        }
+
+        $row = $rows[0];
+        $sex = is_string($row['sex'] ?? null) && $row['sex'] !== '' ? $row['sex'] : null;
+
+        $dobRaw = $row['DOB'] ?? null;
+        if (!is_string($dobRaw) || $dobRaw === '' || $dobRaw === '0000-00-00') {
+            return [null, $sex];
+        }
+
+        try {
+            $dob = new \DateTimeImmutable($dobRaw);
+            $now = $this->clock->now();
+            $age = (int) $dob->diff($now)->y;
+        } catch (\Throwable) {
+            return [null, $sex];
+        }
+
+        return [$age, $sex];
     }
 
     /**

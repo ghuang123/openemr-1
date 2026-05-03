@@ -157,6 +157,8 @@ final readonly class EvidenceBundle
      * @param list<FamilyHistoryRecord>    $familyHistory   Phase 1: structured family-history rows (empty when sparse).
      * @param SocialHistoryRecord|null     $socialHistory   Phase 1: latest social-history snapshot, or null if none.
      * @param list<ProcedureRecord>        $procedures      Phase 1: last 10 procedure orders + result status.
+     * @param ?int                         $patientAgeYears Age in whole years at time of assembly, or null if not resolved.
+     * @param ?string                      $patientSex      Sex as stored in patient_data.sex (e.g. "Male", "Female"), or null if not resolved.
      */
     public function __construct(
         public int $pid,
@@ -173,6 +175,8 @@ final readonly class EvidenceBundle
         public array $familyHistory = [],
         public ?array $socialHistory = null,
         public array $procedures = [],
+        public ?int $patientAgeYears = null,
+        public ?string $patientSex = null,
     ) {}
 
     /**
@@ -208,6 +212,8 @@ final readonly class EvidenceBundle
             'family_history' => $this->familyHistory,
             'social_history' => $this->socialHistory,
             'procedures'     => $this->procedures,
+            'patient_age'    => $this->patientAgeYears,
+            'patient_sex'    => $this->patientSex,
         ]));
     }
 }

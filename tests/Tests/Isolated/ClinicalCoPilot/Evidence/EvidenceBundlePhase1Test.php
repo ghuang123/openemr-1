@@ -167,6 +167,58 @@ final class EvidenceBundlePhase1Test extends TestCase
         );
     }
 
+    public function testPatientAgeAndSexDefaultToUnknown(): void
+    {
+        $bundle = $this->minimalBundle();
+        self::assertNull($bundle->patientAgeYears, 'Default age must be null (not yet resolved)');
+        self::assertNull($bundle->patientSex, 'Default sex must be null (not yet resolved)');
+    }
+
+    public function testPatientAgeAndSexRoundTrip(): void
+    {
+        $bundle = new EvidenceBundle(
+            pid: 99,
+            medications: [],
+            allergies: [],
+            encounters: [],
+            notes: [],
+            problems: [],
+            vitals: null,
+            reminders: [],
+            labs: [],
+            assembledAt: new \DateTimeImmutable('2026-05-03T00:00:00+00:00'),
+            patientAgeYears: 19,
+            patientSex: 'Female',
+        );
+        self::assertSame(19, $bundle->patientAgeYears);
+        self::assertSame('Female', $bundle->patientSex);
+    }
+
+    public function testPatientAgeAndSexAffectEvidenceHash(): void
+    {
+        $base = $this->minimalBundle();
+
+        $withAge = new EvidenceBundle(
+            pid: 1,
+            medications: [],
+            allergies: [],
+            encounters: [],
+            notes: [],
+            problems: [],
+            vitals: null,
+            reminders: [],
+            labs: [],
+            assembledAt: $base->assembledAt,
+            patientAgeYears: 19,
+        );
+
+        self::assertNotSame(
+            $base->evidenceHash(),
+            $withAge->evidenceHash(),
+            'Setting patientAgeYears must change the evidence hash',
+        );
+    }
+
     private function minimalBundle(): EvidenceBundle
     {
         return new EvidenceBundle(

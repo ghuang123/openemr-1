@@ -114,6 +114,57 @@ final class PromptRegistryPhase1Test extends TestCase
         self::assertStringNotContainsString('## Procedure Orders', $block);
     }
 
+    public function testChartDataBlockContainsAgeAndSexWhenKnown(): void
+    {
+        $evidence = new \OpenEMR\ClinicalCoPilot\Evidence\EvidenceBundle(
+            pid: 3,
+            medications: [],
+            allergies: [],
+            encounters: [],
+            notes: [],
+            problems: [],
+            vitals: null,
+            reminders: [],
+            labs: [],
+            assembledAt: new \DateTimeImmutable('2026-05-03T00:00:00+00:00'),
+            patientAgeYears: 19,
+            patientSex: 'Female',
+        );
+        $bundle = (new \OpenEMR\ClinicalCoPilot\Verification\VerificationLayer(new \Psr\Log\NullLogger()))->verify($evidence);
+        $block  = \OpenEMR\ClinicalCoPilot\Llm\PromptRegistry::buildChartDataBlock($bundle);
+
+        self::assertStringContainsString('Patient age: 19 years', $block);
+        self::assertStringContainsString('sex: Female', $block);
+    }
+
+    public function testChartDataBlockOmitsAgeLineWhenNull(): void
+    {
+        $evidence = new \OpenEMR\ClinicalCoPilot\Evidence\EvidenceBundle(
+            pid: 3,
+            medications: [],
+            allergies: [],
+            encounters: [],
+            notes: [],
+            problems: [],
+            vitals: null,
+            reminders: [],
+            labs: [],
+            assembledAt: new \DateTimeImmutable('2026-05-03T00:00:00+00:00'),
+            patientAgeYears: null,
+            patientSex: null,
+        );
+        $bundle = (new \OpenEMR\ClinicalCoPilot\Verification\VerificationLayer(new \Psr\Log\NullLogger()))->verify($evidence);
+        $block  = \OpenEMR\ClinicalCoPilot\Llm\PromptRegistry::buildChartDataBlock($bundle);
+
+        self::assertStringNotContainsString('Patient age:', $block);
+    }
+
+    public function testSystemPromptContainsAgeAppropriatenessConstraint(): void
+    {
+        $prompt = \OpenEMR\ClinicalCoPilot\Llm\PromptRegistry::buildBriefingSystemPrompt();
+        self::assertStringContainsString('age- and sex-appropriate', $prompt);
+    }
+
     /**
      * @param list<array<string, mixed>>      $immunizations
      * @param list<array<string, mixed>>      $familyHistory
