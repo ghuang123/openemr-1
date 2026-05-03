@@ -33,6 +33,10 @@ final class EvidenceToolExecutor
         'get_notes',
         'get_encounters',
         'get_immunizations',
+        'get_reminders',
+        'get_procedures',
+        'get_social_history',
+        'get_family_history',
     ];
 
     public function __construct(
@@ -57,6 +61,10 @@ final class EvidenceToolExecutor
             'get_notes'        => $this->assembler->fetchRecentNotes($this->pid),
             'get_encounters'   => $this->assembler->fetchRecentEncounters($this->pid),
             'get_immunizations' => $this->assembler->fetchImmunizations($this->pid),
+            'get_reminders'    => $this->assembler->fetchClinicalReminders($this->pid),
+            'get_procedures'   => $this->assembler->fetchProcedures($this->pid),
+            'get_social_history' => $this->assembler->fetchSocialHistory($this->pid),
+            'get_family_history' => $this->assembler->fetchFamilyHistory($this->pid),
             default            => throw new \InvalidArgumentException("Unknown tool: {$toolName}"),
         };
 

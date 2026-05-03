@@ -1449,39 +1449,157 @@
 }
 /* ── Live Q&A ─────────────────────────────────────────────────────────── */
 #cp-live-qa-section {
-    margin-top: 4px;
+    margin-top: 8px;
+    padding: 14px 14px 12px;
+    border: 1px solid rgba(18, 51, 78, 0.08);
+    border-radius: 18px;
+    background:
+        linear-gradient(180deg, rgba(247, 250, 252, 0.98), rgba(236, 243, 248, 0.96)),
+        radial-gradient(circle at top right, rgba(30, 136, 168, 0.08), transparent 42%);
+    box-shadow: 0 14px 28px rgba(16, 42, 67, 0.08);
+}
+.cp-live-qa-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+}
+.cp-live-qa-title-wrap {
+    min-width: 0;
+}
+.cp-live-qa-title {
+    margin: 0;
+    color: var(--cp-navy);
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+.cp-live-qa-kicker {
+    margin: 2px 0 0;
+    color: var(--cp-muted);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+}
+.cp-live-qa-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+.cp-live-qa-chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: rgba(18, 51, 78, 0.08);
+    color: var(--cp-navy);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+.cp-live-qa-chip--review {
+    background: rgba(191, 117, 38, 0.14);
+    color: #7b4f15;
 }
 .cp-qa-answers-wrap {
-    margin-top: 4px;
+    margin-top: 10px;
 }
 .cp-qa-card {
-    background: #eef3f8;
-    border-radius: var(--cp-radius-sm);
-    padding: 12px 16px;
-    margin-bottom: 8px;
+    position: relative;
+    overflow: hidden;
+    background: rgba(255, 255, 255, 0.88);
+    border: 1px solid rgba(18, 51, 78, 0.08);
+    border-radius: 16px;
+    padding: 14px 15px 13px;
+    margin-bottom: 10px;
+    box-shadow: 0 10px 22px rgba(18, 51, 78, 0.07);
+}
+.cp-qa-card::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 4px;
+    background: linear-gradient(180deg, #1e88a8 0%, #12334e 100%);
+}
+.cp-qa-card--fallback::before {
+    background: linear-gradient(180deg, #c27b2d 0%, #8f4a15 100%);
+}
+.cp-qa-card--reviewed-up::before {
+    background: linear-gradient(180deg, #1b8f5a 0%, #146c43 100%);
+}
+.cp-qa-card--reviewed-down::before {
+    background: linear-gradient(180deg, #bb4b3d 0%, #8a2d25 100%);
+}
+.cp-qa-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 7px;
+}
+.cp-qa-status {
+    display: inline-flex;
+    align-items: center;
+    min-height: 22px;
+    padding: 0 9px;
+    border-radius: 999px;
+    background: rgba(18, 51, 78, 0.08);
+    color: var(--cp-navy);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+.cp-qa-status--fallback {
+    background: rgba(194, 123, 45, 0.14);
+    color: #7b4f15;
+}
+.cp-qa-status--review {
+    background: rgba(187, 75, 61, 0.12);
+    color: #8a2d25;
 }
 .cp-qa-question {
     font-size: 13px;
     font-weight: 600;
     color: var(--cp-navy);
-    margin: 0 0 6px;
+    margin: 0;
+    line-height: 1.45;
 }
 .cp-qa-answer {
     font-size: 13px;
     color: var(--cp-text);
-    line-height: 1.6;
-    margin: 0 0 4px;
+    line-height: 1.65;
+    margin: 0 0 8px;
+}
+.cp-qa-source-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 8px 0 0;
+}
+.cp-qa-source-pill {
+    display: inline-flex;
+    align-items: center;
+    min-height: 22px;
+    padding: 0 9px;
+    border-radius: 999px;
+    background: rgba(30, 136, 168, 0.11);
+    color: #16566b;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
 }
 .cp-qa-sources {
-    font-size: 11px;
-    color: var(--cp-muted);
-    margin: 4px 0 0;
+    display: none;
 }
 .cp-qa-low-confidence {
     font-size: 12px;
-    color: var(--cp-muted);
-    font-style: italic;
-    margin: 4px 0 0;
+    color: #7b4f15;
+    margin: 9px 0 0;
 }
 .cp-qa-error {
     font-size: 12px;
@@ -1495,6 +1613,147 @@
     align-items: center;
     gap: 8px;
     margin: 4px 0 0;
+}
+.cp-qa-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(18, 51, 78, 0.08);
+}
+.cp-qa-feedback {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.cp-qa-feedback-label {
+    color: var(--cp-muted);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+.cp-qa-thumb {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 28px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid rgba(18, 51, 78, 0.12);
+    background: rgba(255, 255, 255, 0.9);
+    color: var(--cp-text-secondary);
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform 120ms, border-color 120ms, background 120ms, color 120ms;
+}
+.cp-qa-thumb:hover {
+    transform: translateY(-1px);
+    border-color: rgba(18, 51, 78, 0.22);
+}
+.cp-qa-thumb:focus-visible {
+    outline: 2px solid var(--cp-navy);
+    outline-offset: 2px;
+}
+.cp-qa-thumb.is-active[data-review-status="up"] {
+    background: rgba(27, 143, 90, 0.12);
+    border-color: rgba(27, 143, 90, 0.34);
+    color: #146c43;
+}
+.cp-qa-thumb.is-active[data-review-status="down"] {
+    background: rgba(187, 75, 61, 0.12);
+    border-color: rgba(187, 75, 61, 0.32);
+    color: #8a2d25;
+}
+.cp-qa-meta {
+    color: var(--cp-muted);
+    font-size: 11px;
+    text-align: right;
+    line-height: 1.4;
+}
+.cp-qa-reason-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+}
+.cp-qa-reason-btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    padding: 0 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(18, 51, 78, 0.12);
+    background: rgba(255, 255, 255, 0.92);
+    color: var(--cp-text-secondary);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    cursor: pointer;
+}
+.cp-qa-reason-btn.is-active {
+    background: rgba(187, 75, 61, 0.1);
+    border-color: rgba(187, 75, 61, 0.24);
+    color: #8a2d25;
+}
+.cp-qa-review-note {
+    margin-top: 8px;
+    color: var(--cp-muted);
+    font-size: 11px;
+}
+.cp-qa-session-feedback {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px dashed rgba(18, 51, 78, 0.12);
+}
+.cp-qa-session-feedback-label {
+    display: block;
+    margin: 0 0 6px;
+    color: var(--cp-navy);
+    font-size: 12px;
+    font-weight: 700;
+}
+.cp-qa-session-feedback textarea {
+    width: 100%;
+    min-height: 78px;
+    resize: vertical;
+    border-radius: 12px;
+    border: 1px solid rgba(18, 51, 78, 0.12);
+    background: rgba(255, 255, 255, 0.92);
+    padding: 10px 11px;
+    font: inherit;
+    color: var(--cp-text);
+}
+.cp-qa-session-feedback textarea:focus-visible {
+    outline: 2px solid var(--cp-navy);
+    outline-offset: 2px;
+}
+.cp-qa-session-feedback-actions {
+    margin-top: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+.cp-qa-session-feedback-status {
+    color: var(--cp-muted);
+    font-size: 11px;
+}
+@media (max-width: 640px) {
+    .cp-live-qa-head,
+    .cp-qa-footer,
+    .cp-qa-session-feedback-actions {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+    .cp-live-qa-meta,
+    .cp-qa-meta {
+        text-align: left;
+    }
 }
 /* ── Mobile ───────────────────────────────────────────────────────────── */
 @media (max-width: 575px) {
@@ -1764,9 +2023,24 @@
 
                 {# Live Q&A — auto-surfaces when a question is detected in the live transcript #}
                 <div id="cp-live-qa-section" hidden>
-                    <hr class="cp-divider">
-                    <p class="cp-section-eyebrow">Chart Questions</p>
+                    <div class="cp-live-qa-head">
+                        <div class="cp-live-qa-title-wrap">
+                            <p class="cp-live-qa-kicker">Chart Questions</p>
+                            <p class="cp-live-qa-title">Live answers during the visit</p>
+                        </div>
+                        <div id="cp-live-qa-meta" class="cp-live-qa-meta"></div>
+                    </div>
                     <div id="cp-qa-answers" class="cp-qa-answers-wrap" aria-live="polite"></div>
+                    <div id="cp-qa-session-feedback" class="cp-qa-session-feedback" hidden>
+                        <label for="cp-qa-session-feedback-note" class="cp-qa-session-feedback-label">
+                            Anything the assistant missed or should do better next time?
+                        </label>
+                        <textarea id="cp-qa-session-feedback-note" maxlength="600" placeholder="Optional short note after reviewing the visit's chart answers."></textarea>
+                        <div class="cp-qa-session-feedback-actions">
+                            <span id="cp-qa-session-feedback-status" class="cp-qa-session-feedback-status" aria-live="polite"></span>
+                            <button type="button" id="cp-qa-session-feedback-save" class="cp-btn-secondary">Save Review Note</button>
+                        </div>
+                    </div>
                 </div>
 
                 {# Post-visit review section — hidden until summarize_visit returns; always below transcript #}
@@ -1828,6 +2102,9 @@
         _summarizingVisit: false,
         _commitInFlight: false,
         _reviewCommitted: false,
+        _liveQaReviewMode: false,
+        _liveQaReviewSessionId: null,
+        _liveQaSessionFeedbackSaved: '',
         _prevFocus: null,
         _expireTimer: null,
         _briefingAbortCtrl: null,
@@ -1909,6 +2186,13 @@
         $clinicianActionsCard: null,
         $clinicianActionsList: null,
         $clinicianActionsMore: null,
+        $liveQaSection: null,
+        $qaAnswers: null,
+        $liveQaMeta: null,
+        $qaSessionFeedback: null,
+        $qaSessionFeedbackNote: null,
+        $qaSessionFeedbackSave: null,
+        $qaSessionFeedbackStatus: null,
     };
 
     /* ── Initialise ─────────────────────────────────────────────────────── */
@@ -1976,6 +2260,11 @@
 
         CP.$liveQaSection   = $('#cp-live-qa-section');
         CP.$qaAnswers       = $('#cp-qa-answers');
+        CP.$liveQaMeta      = $('#cp-live-qa-meta');
+        CP.$qaSessionFeedback = $('#cp-qa-session-feedback');
+        CP.$qaSessionFeedbackNote = $('#cp-qa-session-feedback-note');
+        CP.$qaSessionFeedbackSave = $('#cp-qa-session-feedback-save');
+        CP.$qaSessionFeedbackStatus = $('#cp-qa-session-feedback-status');
 
         CP._bindEvents();
         CP._placeButton();
@@ -2104,6 +2393,24 @@
             CP._cancelTranscriptEdit();
         });
 
+        CP.$qaAnswers.on('click', '.cp-qa-thumb', function () {
+            var $btn = $(this);
+            CP._submitLiveQueryReview($btn.closest('.cp-qa-card'), String($btn.attr('data-review-status') || ''));
+        });
+
+        CP.$qaAnswers.on('click', '.cp-qa-reason-btn', function () {
+            var $btn = $(this);
+            var reason = String($btn.attr('data-review-reason') || '');
+            if ($btn.hasClass('is-active')) {
+                reason = '';
+            }
+            CP._submitLiveQueryReview($btn.closest('.cp-qa-card'), 'down', reason);
+        });
+
+        CP.$qaSessionFeedbackSave.on('click', function () {
+            CP._saveLiveQuerySessionFeedback();
+        });
+
         /* Focus trap */
         CP.$panel.on('keydown', function (e) {
             if (e.key !== 'Tab') { return; }
@@ -2224,6 +2531,7 @@
         CP._sessionSecs              = 0;
         CP._sessionFinalEventCount   = 0;
         CP._activeRecordingSessionId = null;
+        CP._voiceScribeEnabled       = false;
         CP._lastClosedSessionId      = null;
         CP._chunkSeq                 = 0;
         /* Exit any open transcript edit mode from a previous session */
@@ -2238,8 +2546,15 @@
 
         CP.$transcriptSection.prop('hidden', false);
         CP.$transcript.empty();
-        CP.$liveQaSection.prop('hidden', false);   /* gate: shown while CP._sessionId is active */
+        CP.$liveQaSection.prop('hidden', true);
         CP.$qaAnswers.empty();
+        CP.$liveQaMeta.empty();
+        CP._liveQaReviewMode = false;
+        CP._liveQaReviewSessionId = null;
+        CP._liveQaSessionFeedbackSaved = '';
+        CP.$qaSessionFeedback.prop('hidden', true);
+        CP.$qaSessionFeedbackNote.val('');
+        CP.$qaSessionFeedbackStatus.text('');
         CP._qaLastQuestion  = '';
         CP._qaLastQuestionTime = 0;
         CP.$sessionBtn.addClass('cp-rec-active').attr('aria-label', 'Stop session recording');
@@ -2294,7 +2609,6 @@
         CP.$sessionBtnLabel.text('Start Session');
         CP.$sessionTimer.prop('hidden', true);
         if (!CP._sessionText.trim()) { CP.$transcriptSection.prop('hidden', true); }
-        CP.$liveQaSection.prop('hidden', true);    /* gate: hidden when CP._sessionId is cleared */
         /* Persist session close — fire-and-forget; failure is silent */
         if (CP._activeRecordingSessionId) {
             var closingId = CP._activeRecordingSessionId;
@@ -2310,6 +2624,7 @@
                 console.warn('[copilot] session_record_close failed for session ' + closingId);
             });
         }
+        CP._enterLiveQaReviewMode(capturedSessionId);
         CP._summarizeVisitAfterStop(capturedSessionId, capturedEventCount);
     };
 
@@ -2321,7 +2636,7 @@
     CP._qaLastQuestionTime = 0;
 
     CP._detectAndAnswerQuestion = function (text) {
-        if (!text || !CP._activeRecordingSessionId) { return; }
+        if (!text || !CP._activeRecordingSessionId || !CP._voiceScribeEnabled) { return; }
         /* Extract sentences ending with '?' */
         var sentences = text.match(/[^.!?]*\?/g);
         if (!sentences || sentences.length === 0) { return; }
@@ -2338,13 +2653,26 @@
     CP._submitLiveQuery = function (question) {
         if (!question) { return; }
 
-        var $card = $('<div class="cp-qa-card"></div>');
-        $card.append($('<p class="cp-qa-question"></p>').text('Q: ' + question));
+        var $card = CP._upsertLiveQueryCard({
+            live_query_event_id: '',
+            question: question,
+            session_id: CP._activeRecordingSessionId,
+            answer: '',
+            source_domains: [],
+            confidence: 0,
+            used_fallback: false,
+            model_id: '',
+            cost_usd: null,
+            review_status: null,
+            review_reason: null,
+            review_note: null,
+            trace_metadata: null
+        });
         var $loading = $('<p class="cp-qa-loading"></p>');
         $loading.append('<span class="cp-spinner" role="status" aria-label="Loading"></span>');
         $loading.append(' Searching chart…');
-        $card.append($loading);
-        CP.$qaAnswers.prepend($card);
+        $card.find('.cp-qa-body').append($loading);
+        CP._renderLiveQaMeta();
 
         $.post(CP.ajaxUrl, {
             csrf_token_form: CP.csrf,
@@ -2356,22 +2684,28 @@
         }).done(function (data) {
             $loading.remove();
             if (data && data.ok) {
-                $card.append($('<p class="cp-qa-answer"></p>').text('A: ' + (data.answer || '')));
-                if (Array.isArray(data.source_domains) && data.source_domains.length > 0) {
-                    var domains = data.source_domains.map(function (d) {
-                        return d.replace(/_/g, ' ');
-                    }).join(', ');
-                    $card.append($('<p class="cp-qa-sources"></p>').text('Sources: ' + domains));
-                }
-                if (data.confidence < 0.5 || data.used_fallback === true) {
-                    $card.append('<p class="cp-qa-low-confidence">Answer could not be grounded in chart data.</p>');
-                }
+                $card.attr('data-live-query-event-id', String(data.live_query_event_id || ''));
+                CP._upsertLiveQueryCard({
+                    live_query_event_id: data.live_query_event_id || '',
+                    question: question,
+                    session_id: CP._activeRecordingSessionId,
+                    answer: data.answer || '',
+                    source_domains: Array.isArray(data.source_domains) ? data.source_domains : [],
+                    confidence: typeof data.confidence === 'number' ? data.confidence : 0,
+                    used_fallback: data.used_fallback === true,
+                    model_id: data.model_id || '',
+                    cost_usd: (typeof data.cost_usd === 'number') ? data.cost_usd : null,
+                    review_status: null,
+                    review_reason: null,
+                    review_note: null,
+                    trace_metadata: data.trace_metadata || null
+                });
             } else {
-                $card.append($('<p class="cp-qa-error"></p>').text((data && data.error) || 'An error occurred.'));
+                $card.find('.cp-qa-body').append($('<p class="cp-qa-error"></p>').text((data && data.error) || 'An error occurred.'));
             }
         }).fail(function (xhr) {
             $loading.remove();
-            $card.append($('<p class="cp-qa-error"></p>').text(CP._extractError(xhr, 'Request failed. Please try again.')));
+            $card.find('.cp-qa-body').append($('<p class="cp-qa-error"></p>').text(CP._extractError(xhr, 'Request failed. Please try again.')));
         });
     };
 
@@ -2647,6 +2981,221 @@
         }).done(function (resp) {
             if (!resp || !resp.ok || !Array.isArray(resp.insights)) { return; }
             CP._renderInsights(resp.insights);
+            if (Array.isArray(resp.live_queries)) {
+                CP._renderLiveQueryHistory(resp.live_queries);
+            }
+            if (typeof resp.session_feedback_note === 'string') {
+                CP._liveQaSessionFeedbackSaved = resp.session_feedback_note;
+                if (CP.$qaSessionFeedbackNote && CP.$qaSessionFeedbackNote.length && !CP.$qaSessionFeedbackNote.val()) {
+                    CP.$qaSessionFeedbackNote.val(resp.session_feedback_note);
+                }
+            }
+        });
+    };
+
+    CP._formatLiveQueryDomain = function (value) {
+        return String(value || '').replace(/^get_/, '').replace(/_/g, ' ');
+    };
+
+    CP._buildLiveQueryStatus = function (record) {
+        if (record.review_status === 'down') {
+            return { label: 'Needs Review', cls: 'cp-qa-status cp-qa-status--review' };
+        }
+        if (record.used_fallback === true || Number(record.confidence || 0) < 0.5) {
+            return { label: 'Fallback', cls: 'cp-qa-status cp-qa-status--fallback' };
+        }
+        return { label: 'Grounded', cls: 'cp-qa-status' };
+    };
+
+    CP._upsertLiveQueryCard = function (record) {
+        var eventId = String(record.live_query_event_id || '');
+        var selector = eventId ? '.cp-qa-card[data-live-query-event-id="' + eventId + '"]' : '';
+        var $card = selector ? CP.$qaAnswers.find(selector).first() : $();
+
+        if (!$card.length) {
+            $card = $('<article class="cp-qa-card"><div class="cp-qa-card-head"><p class="cp-qa-question"></p><span class="cp-qa-status"></span></div><div class="cp-qa-body"></div><div class="cp-qa-footer"><div class="cp-qa-feedback"><span class="cp-qa-feedback-label">Doctor review</span><button type="button" class="cp-qa-thumb" data-review-status="up">Helpful</button><button type="button" class="cp-qa-thumb" data-review-status="down">Needs work</button></div><div class="cp-qa-meta"></div></div><div class="cp-qa-reason-row" hidden><button type="button" class="cp-qa-reason-btn" data-review-reason="missed_chart_data">Missed chart data</button><button type="button" class="cp-qa-reason-btn" data-review-reason="not_accurate">Not accurate</button><button type="button" class="cp-qa-reason-btn" data-review-reason="too_vague">Too vague</button><button type="button" class="cp-qa-reason-btn" data-review-reason="not_useful">Not useful</button></div><p class="cp-qa-review-note" hidden></p></article>');
+            CP.$qaAnswers.prepend($card);
+        }
+
+        $card.attr('data-live-query-event-id', eventId);
+        $card.attr('data-session-id', String(record.session_id || CP._activeRecordingSessionId || CP._liveQaReviewSessionId || ''));
+        $card.attr('data-model-id', String((record.trace_metadata && record.trace_metadata.model_id) || record.model_id || ''));
+        $card.attr('data-cost-usd', (typeof record.cost_usd === 'number' && isFinite(record.cost_usd)) ? String(record.cost_usd) : '');
+        $card.attr('data-used-fallback', record.used_fallback === true ? '1' : '0');
+        $card.attr('data-confidence', String(record.confidence || 0));
+        $card.find('.cp-qa-question').text('Q: ' + String(record.question || ''));
+
+        var status = CP._buildLiveQueryStatus(record);
+        $card.find('.cp-qa-status').attr('class', status.cls).text(status.label);
+
+        var $body = $card.find('.cp-qa-body').empty();
+        if (record.answer) {
+            $body.append($('<p class="cp-qa-answer"></p>').text('A: ' + String(record.answer || '')));
+        }
+        if (Array.isArray(record.source_domains) && record.source_domains.length) {
+            var $sourceRow = $('<div class="cp-qa-source-row"></div>');
+            record.source_domains.forEach(function (domain) {
+                $('<span class="cp-qa-source-pill"></span>')
+                    .text(CP._formatLiveQueryDomain(domain))
+                    .appendTo($sourceRow);
+            });
+            $body.append($sourceRow);
+        }
+        if (record.used_fallback === true || Number(record.confidence || 0) < 0.5) {
+            $body.append($('<p class="cp-qa-low-confidence"></p>').text('This answer may need a quick doctor review before relying on it.'));
+        }
+
+        var metaBits = [];
+        if (record.trace_metadata && record.trace_metadata.model_id) {
+            metaBits.push('Model ' + record.trace_metadata.model_id);
+        } else if (record.model_id) {
+            metaBits.push('Model ' + record.model_id);
+        }
+        if (typeof record.cost_usd === 'number' && isFinite(record.cost_usd)) {
+            metaBits.push(CP._formatUsd(record.cost_usd));
+        }
+        $card.find('.cp-qa-meta').text(metaBits.join('  |  '));
+
+        $card.removeClass('cp-qa-card--fallback cp-qa-card--reviewed-up cp-qa-card--reviewed-down');
+        if (record.used_fallback === true || Number(record.confidence || 0) < 0.5) {
+            $card.addClass('cp-qa-card--fallback');
+        }
+        if (record.review_status === 'up') {
+            $card.addClass('cp-qa-card--reviewed-up');
+        } else if (record.review_status === 'down') {
+            $card.addClass('cp-qa-card--reviewed-down');
+        }
+
+        $card.find('.cp-qa-thumb').removeClass('is-active').attr('aria-pressed', 'false');
+        if (record.review_status === 'up' || record.review_status === 'down') {
+            $card.find('.cp-qa-thumb[data-review-status="' + record.review_status + '"]').addClass('is-active').attr('aria-pressed', 'true');
+        }
+
+        var $reasonRow = $card.find('.cp-qa-reason-row');
+        $reasonRow.prop('hidden', record.review_status !== 'down');
+        $reasonRow.find('.cp-qa-reason-btn').removeClass('is-active').attr('aria-pressed', 'false');
+        if (record.review_reason) {
+            $reasonRow.find('.cp-qa-reason-btn[data-review-reason="' + record.review_reason + '"]').addClass('is-active').attr('aria-pressed', 'true');
+        }
+
+        var $reviewNote = $card.find('.cp-qa-review-note');
+        if (record.review_note) {
+            $reviewNote.text('Doctor note: ' + record.review_note).prop('hidden', false);
+        } else {
+            $reviewNote.text('').prop('hidden', true);
+        }
+
+        CP.$liveQaSection.prop('hidden', false);
+        CP._renderLiveQaMeta();
+        return $card;
+    };
+
+    CP._renderLiveQueryHistory = function (liveQueries) {
+        if (!Array.isArray(liveQueries)) { return; }
+        for (var i = 0; i < liveQueries.length; i++) {
+            CP._upsertLiveQueryCard(liveQueries[i]);
+        }
+        CP._renderLiveQaMeta();
+    };
+
+    CP._renderLiveQaMeta = function () {
+        if (!CP.$liveQaMeta || !CP.$liveQaMeta.length) { return; }
+        var total = CP.$qaAnswers.find('.cp-qa-card').length;
+        if (!total) {
+            CP.$liveQaMeta.empty();
+            if (!CP._sessionActive && !CP._liveQaReviewMode) {
+                CP.$liveQaSection.prop('hidden', true);
+            }
+            return;
+        }
+
+        var reviewed = CP.$qaAnswers.find('.cp-qa-thumb.is-active').closest('.cp-qa-card').length;
+        var pending = Math.max(total - reviewed, 0);
+        CP.$liveQaMeta.empty();
+        $('<span class="cp-live-qa-chip"></span>').text(total + ' answers').appendTo(CP.$liveQaMeta);
+        if (CP._liveQaReviewMode) {
+            $('<span class="cp-live-qa-chip cp-live-qa-chip--review"></span>').text(pending + ' awaiting review').appendTo(CP.$liveQaMeta);
+            CP.$qaSessionFeedback.prop('hidden', false);
+        } else {
+            CP.$qaSessionFeedback.prop('hidden', true);
+        }
+    };
+
+    CP._submitLiveQueryReview = function ($card, reviewStatus, reviewReason) {
+        if (!$card || !$card.length) { return; }
+        var eventId = String($card.attr('data-live-query-event-id') || '');
+        var sessionId = String($card.attr('data-session-id') || CP._liveQaReviewSessionId || CP._activeRecordingSessionId || '');
+        if (!eventId || !sessionId || !reviewStatus) { return; }
+
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action: 'live_query_review',
+            pid: CP.pid,
+            session_id: sessionId,
+            live_query_event_id: eventId,
+            review_status: reviewStatus,
+            review_reason: reviewReason || ''
+        }).done(function (resp) {
+            if (!resp || !resp.ok) { return; }
+            var existingSourceDomains = $card.find('.cp-qa-source-pill').map(function () {
+                return String($(this).text() || '').toLowerCase().replace(/\s+/g, '_');
+            }).get();
+            CP._upsertLiveQueryCard({
+                live_query_event_id: eventId,
+                session_id: sessionId,
+                question: $card.find('.cp-qa-question').text().replace(/^Q:\s*/, ''),
+                answer: $card.find('.cp-qa-answer').text().replace(/^A:\s*/, ''),
+                source_domains: existingSourceDomains,
+                confidence: parseFloat(String($card.attr('data-confidence') || '0')) || 0,
+                used_fallback: String($card.attr('data-used-fallback') || '') === '1',
+                model_id: String($card.attr('data-model-id') || ''),
+                cost_usd: (function () {
+                    var raw = String($card.attr('data-cost-usd') || '');
+                    var value = parseFloat(raw);
+                    return isFinite(value) ? value : null;
+                })(),
+                review_status: reviewStatus,
+                review_reason: resp.review_reason || reviewReason || null,
+                review_note: null,
+                trace_metadata: null
+            });
+        });
+    };
+
+    CP._enterLiveQaReviewMode = function (sessionId) {
+        if (!sessionId) {
+            CP.$liveQaSection.prop('hidden', CP.$qaAnswers.children().length === 0);
+            return;
+        }
+        CP._liveQaReviewMode = true;
+        CP._liveQaReviewSessionId = sessionId;
+        CP.$liveQaSection.prop('hidden', false);
+        CP.$qaSessionFeedback.prop('hidden', false);
+        CP._voiceLoadInsights(sessionId);
+        CP._renderLiveQaMeta();
+    };
+
+    CP._saveLiveQuerySessionFeedback = function () {
+        var sessionId = CP._liveQaReviewSessionId || CP._lastClosedSessionId || '';
+        if (!sessionId) { return; }
+        var note = String(CP.$qaSessionFeedbackNote.val() || '').trim();
+        CP.$qaSessionFeedbackStatus.text('Saving review note...');
+
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action: 'session_live_query_feedback',
+            pid: CP.pid,
+            session_id: sessionId,
+            feedback_note: note
+        }).done(function (resp) {
+            if (resp && resp.ok) {
+                CP._liveQaSessionFeedbackSaved = note;
+                CP.$qaSessionFeedbackStatus.text('Review note saved.');
+            } else {
+                CP.$qaSessionFeedbackStatus.text('Unable to save note right now.');
+            }
+        }).fail(function () {
+            CP.$qaSessionFeedbackStatus.text('Unable to save note right now.');
         });
     };
 
@@ -2909,6 +3458,15 @@
         if (CP.$insightList)  { CP.$insightList.empty(); }
         if (CP.$insightRail)  { CP.$insightRail.prop('hidden', true); }
         if (CP.$insightEmpty) { CP.$insightEmpty.prop('hidden', true); }
+        if (CP.$liveQaSection) { CP.$liveQaSection.prop('hidden', true); }
+        if (CP.$qaAnswers) { CP.$qaAnswers.empty(); }
+        if (CP.$liveQaMeta) { CP.$liveQaMeta.empty(); }
+        CP._liveQaReviewMode = false;
+        CP._liveQaReviewSessionId = null;
+        CP._liveQaSessionFeedbackSaved = '';
+        if (CP.$qaSessionFeedback) { CP.$qaSessionFeedback.prop('hidden', true); }
+        if (CP.$qaSessionFeedbackNote) { CP.$qaSessionFeedbackNote.val(''); }
+        if (CP.$qaSessionFeedbackStatus) { CP.$qaSessionFeedbackStatus.text(''); }
         CP._voiceRenderedInsightIds = {};
         CP._updateSessionBadge('loading', 'Initializing');
     };

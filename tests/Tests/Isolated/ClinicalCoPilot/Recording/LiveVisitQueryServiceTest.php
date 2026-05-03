@@ -7,11 +7,12 @@
  * external network calls are made. Each case validates a distinct contract:
  *
  *  GE-001  happy path — answer returned, source domains populated
- *  GE-002  all tools executed by FakeLlmClient (sourceDomains = all 8)
+ *  GE-002  all tools executed by FakeLlmClient (sourceDomains = all supported tools)
  *  GE-003  answer text forwarded verbatim from the fake client
  *  GE-004  session_id flows through to the observability span attributes
  *  GE-005  LLM exception propagates out of query()
  *  GE-006  confidence value from the fake client is preserved
+ *  GE-007  transcript context is accepted without changing the answer contract
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
@@ -48,6 +49,10 @@ final class LiveVisitQueryServiceTest extends TestCase
         $mock->method('fetchRecentNotes')->willReturn([]);
         $mock->method('fetchRecentEncounters')->willReturn([]);
         $mock->method('fetchImmunizations')->willReturn([]);
+        $mock->method('fetchClinicalReminders')->willReturn([['category' => 'Reminder', 'item' => 'Influenza Vaccine', 'due_status' => 'due']]);
+        $mock->method('fetchProcedures')->willReturn([]);
+        $mock->method('fetchSocialHistory')->willReturn(['tobacco_status' => 'never', 'alcohol_status' => null, 'drugs_status' => null, 'occupation' => null, 'exercise' => null, 'last_updated' => '2026-05-01']);
+        $mock->method('fetchFamilyHistory')->willReturn([]);
         return $mock;
     }
 
@@ -66,9 +71,9 @@ final class LiveVisitQueryServiceTest extends TestCase
     }
 
     /**
-     * GE-002: FakeLlmClient calls all 8 tools — source_domains should list all 8.
+     * GE-002: FakeLlmClient calls all supported tools — source_domains should list each one.
      */
-    public function testGE002AllEightToolsExecuted(): void
+    public function testGE002AllSupportedToolsExecuted(): void
     {
         $llm     = new FakeLlmClient('Chart review complete.');
         $service = new LiveVisitQueryService($llm, $this->makeMockAssembler(), new NullLogger());
@@ -144,5 +149,25 @@ final class LiveVisitQueryServiceTest extends TestCase
 
         self::assertSame('First answer: no beta-blockers found.', $r1->answer);
         self::assertSame('Second answer: HbA1c not on file.', $r2->answer);
+    }
+
+    /**
+     * GE-007: transcript context can be supplied without changing the basic answer contract.
+     */
+    public function testGE007TranscriptContextAccepted(): void
+    {
+        $llm = new FakeLlmClient('Answered with chart grounding.');
+        $service = new LiveVisitQueryService($llm, $this->makeMockAssembler(), new NullLogger());
+
+        $response = $service->query(
+            1,
+            'Is she still taking lisinopril?',
+            'session-123',
+            'workflow-456',
+            'Doctor: Is she still taking it? Patient: Yes, the blood pressure pill in the morning.',
+        );
+
+        self::assertSame('Answered with chart grounding.', $response->answer);
+        self::assertContains('get_medications', $response->sourceDomains);
     }
 }

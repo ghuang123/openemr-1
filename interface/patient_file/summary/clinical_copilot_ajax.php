@@ -48,6 +48,7 @@ use OpenEMR\ClinicalCoPilot\Observability\LangfuseObservabilityFactory;
 use OpenEMR\ClinicalCoPilot\PostVisit\PostVisitChartWriter;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
 use OpenEMR\ClinicalCoPilot\Recording\InsightGenerator;
+use OpenEMR\ClinicalCoPilot\Recording\LiveQueryReviewService;
 use OpenEMR\ClinicalCoPilot\Recording\LiveVisitQueryService;
 use OpenEMR\ClinicalCoPilot\Recording\SttException;
 use OpenEMR\ClinicalCoPilot\Recording\SttServiceFactory;
@@ -69,6 +70,7 @@ const COPILOT_ALLOWED_REVIEW_STATUSES = ['accepted', 'edited', 'rejected'];
 const COPILOT_VOICE_INSIGHT_REVIEW_STATUSES = ['accepted', 'edited', 'dismissed'];
 const COPILOT_VOICE_MAX_AUDIO_BYTES = 12 * 1024 * 1024; // 12 MiB cap on a single audio chunk
 const COPILOT_VOICE_MAX_EDITED_TEXT_CHARS = 2000;
+const COPILOT_LIVE_QUERY_MAX_REVIEW_NOTE_CHARS = 600;
 
 function copilot_voice_scribe_enabled(): bool
 {
@@ -632,15 +634,18 @@ try {
                 }
 
                 $persistence = new TranscriptPersistenceService($logger);
+                $liveQueryReview = new LiveQueryReviewService($logger, new CryptoGen());
                 $events      = $persistence->getSessionTranscript($sessionIdIn);
                 $insights    = $voiceScribe->getSessionInsights($sessionIdIn);
+                $liveQueries = $liveQueryReview->getSessionLiveQueries($sessionIdIn);
+                $sessionFeedbackNote = $liveQueryReview->getSessionFeedbackNote($sessionIdIn);
 
                 // Project transcript-only events back to the client (skip
                 // insight rows — those go in their own bucket).
                 $transcriptOut = [];
                 foreach ($events as $row) {
                     $type = is_string($row['event_type'] ?? null) ? $row['event_type'] : '';
-                    if ($type === 'insight_generated') {
+                    if (in_array($type, ['insight_generated', 'live_query'], true)) {
                         continue;
                     }
                     $transcriptOut[] = [
@@ -664,10 +669,119 @@ try {
                     ],
                     'transcript' => $transcriptOut,
                     'insights'   => $insights,
+                    'live_queries' => $liveQueries,
+                    'session_feedback_note' => $sessionFeedbackNote,
                 ]);
             } catch (\Throwable $e) {
                 $logger->error('copilot session_record_load error', ['exception' => $e]);
                 echo json_encode(['ok' => false, 'error' => 'Internal error loading session']);
+            }
+            break;
+
+        case 'live_query_review':
+            try {
+                $sessionIdIn = trim(is_string($_POST['session_id'] ?? null) ? $_POST['session_id'] : '');
+                $eventIdIn = is_numeric($_POST['live_query_event_id'] ?? null) ? (int) $_POST['live_query_event_id'] : 0;
+                $reviewStatus = trim(is_string($_POST['review_status'] ?? null) ? $_POST['review_status'] : '');
+                $reviewReason = trim(is_string($_POST['review_reason'] ?? null) ? $_POST['review_reason'] : '');
+                $reviewNote = trim(is_string($_POST['review_note'] ?? null) ? $_POST['review_note'] : '');
+
+                if ($sessionIdIn === '' || $eventIdIn <= 0 || $reviewStatus === '') {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_MISSING_INPUT', 'error' => 'session_id, live_query_event_id, and review_status are required']);
+                    break;
+                }
+                if ($reviewNote !== '' && mb_strlen($reviewNote) > COPILOT_LIVE_QUERY_MAX_REVIEW_NOTE_CHARS) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_NOTE_TOO_LONG', 'error' => 'Review note must be 600 characters or fewer']);
+                    break;
+                }
+
+                $voiceScribe = new VoiceScribeService($logger, new CryptoGen());
+                $sessionRow  = $voiceScribe->getSession($sessionIdIn);
+                if ($sessionRow === null || (int) ($sessionRow['pid'] ?? 0) !== $pid) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_SESSION_NOT_FOUND', 'error' => 'Session not found']);
+                    break;
+                }
+
+                $reviewService = new LiveQueryReviewService($logger, new CryptoGen());
+                $result = $reviewService->saveReview(
+                    $eventIdIn,
+                    $sessionIdIn,
+                    $pid,
+                    $reviewStatus,
+                    $reviewReason === '' ? null : $reviewReason,
+                    $reviewNote === '' ? null : $reviewNote,
+                    $userId,
+                );
+                if (!$result['success']) {
+                    echo json_encode(['ok' => false, 'error' => 'Unable to save live query review']);
+                    break;
+                }
+
+                $reviewObs = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                $reviewObs->emitTraceScore(
+                    'live_query_thumb',
+                    $reviewStatus === 'up' ? 1 : 0,
+                    'NUMERIC',
+                    'Doctor live-query review',
+                    $result['trace_id'],
+                    (string) $eventIdIn,
+                );
+                if ($reviewReason !== '') {
+                    $reviewObs->emitTraceScore(
+                        'live_query_reason',
+                        $reviewReason,
+                        'CATEGORICAL',
+                        'Doctor-selected live-query reason',
+                        $result['trace_id'],
+                        (string) $eventIdIn,
+                    );
+                }
+
+                echo json_encode([
+                    'ok' => true,
+                    'live_query_event_id' => $eventIdIn,
+                    'review_status' => $reviewStatus,
+                    'review_reason' => $reviewReason === '' ? null : $reviewReason,
+                    'trace_id' => $result['trace_id'],
+                ]);
+            } catch (\Throwable $e) {
+                $logger->error('copilot live_query_review error', ['exception' => $e]);
+                echo json_encode(['ok' => false, 'error' => 'Internal error saving live query review']);
+            }
+            break;
+
+        case 'session_live_query_feedback':
+            try {
+                $sessionIdIn = trim(is_string($_POST['session_id'] ?? null) ? $_POST['session_id'] : '');
+                $feedbackNote = trim(is_string($_POST['feedback_note'] ?? null) ? $_POST['feedback_note'] : '');
+
+                if ($sessionIdIn === '') {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_MISSING_INPUT', 'error' => 'session_id is required']);
+                    break;
+                }
+                if ($feedbackNote !== '' && mb_strlen($feedbackNote) > COPILOT_LIVE_QUERY_MAX_REVIEW_NOTE_CHARS) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_NOTE_TOO_LONG', 'error' => 'Feedback note must be 600 characters or fewer']);
+                    break;
+                }
+
+                $voiceScribe = new VoiceScribeService($logger, new CryptoGen());
+                $sessionRow  = $voiceScribe->getSession($sessionIdIn);
+                if ($sessionRow === null || (int) ($sessionRow['pid'] ?? 0) !== $pid) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_SESSION_NOT_FOUND', 'error' => 'Session not found']);
+                    break;
+                }
+
+                $reviewService = new LiveQueryReviewService($logger, new CryptoGen());
+                $ok = $reviewService->saveSessionFeedback(
+                    $sessionIdIn,
+                    $pid,
+                    $feedbackNote === '' ? null : $feedbackNote,
+                    $userId,
+                );
+                echo json_encode(['ok' => $ok]);
+            } catch (\Throwable $e) {
+                $logger->error('copilot session_live_query_feedback error', ['exception' => $e]);
+                echo json_encode(['ok' => false, 'error' => 'Internal error saving live query feedback']);
             }
             break;
 
@@ -1292,20 +1406,26 @@ try {
                 $workflowSessionId = copilot_normalize_workflow_session_id(
                     $_POST['workflow_session_id'] ?? ($sessionRow['workflow_session_id'] ?? null)
                 );
+                $transcriptContext = $voiceScribe->getRecentTranscriptWindow($sessionIdIn);
 
-                $response = $liveService->query($pid, $question, $sessionIdIn, $workflowSessionId);
+                $response = $liveService->query($pid, $question, $sessionIdIn, $workflowSessionId, $transcriptContext);
 
-                $voiceScribe->recordLiveQuery(
+                $liveQueryEventId = $voiceScribe->recordLiveQuery(
                     $sessionIdIn,
                     $question,
                     $response->answer,
                     $response->confidence,
                     $response->modelId,
                     $response->latencyMs,
+                    $response->sourceDomains,
+                    $response->usedFallback,
+                    $response->costUsd,
+                    $response->traceId,
                 );
 
                 echo json_encode([
                     'ok'                       => true,
+                    'live_query_event_id'      => $liveQueryEventId,
                     'answer'                   => $response->answer,
                     'source_domains'           => $response->sourceDomains,
                     'confidence'               => $response->confidence,
@@ -1314,6 +1434,16 @@ try {
                     'model_id'                 => $response->modelId,
                     'latency_ms'               => round($response->latencyMs, 1),
                     'cost_usd'                 => $response->costUsd,
+                    'trace_metadata'           => [
+                        'trace_id' => $response->traceId,
+                        'model_id' => $response->modelId,
+                        'input_tokens' => $response->inputTokens,
+                        'output_tokens' => $response->outputTokens,
+                        'total_tokens' => $response->inputTokens + $response->outputTokens,
+                        'estimated_cost_usd' => $response->costUsd,
+                        'request_type' => 'live_query',
+                        'workflow_session_id' => $workflowSessionId,
+                    ],
                 ]);
             } catch (\Throwable $e) {
                 $logger->error('copilot session_live_query error', ['exception' => $e]);
