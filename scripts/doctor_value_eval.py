@@ -1266,6 +1266,13 @@ def build_judge_config(args: argparse.Namespace) -> dict[str, Any] | None:
         # Soft-degrade: keep judge running but skip emit
         emit_to_langfuse = False
 
+    # Opus is blocked — too expensive and not approved for this deployment.
+    if "opus" in args.judge_model.lower():
+        raise RuntimeError(
+            f"Judge model '{args.judge_model}' is not permitted. "
+            "Only claude-sonnet-* and claude-haiku-* models are allowed."
+        )
+
     return {
         "enabled": True,
         "api_key": api_key,

@@ -59,6 +59,15 @@ final class AnthropicClient
         $raw = preg_replace('#^anthropic/#', '', $raw) ?? $raw;
         $raw = str_replace('.', '-', $raw);
         $this->resolvedModel = $raw;
+
+        // Opus is blocked — it is cost-prohibitive and not approved for this deployment.
+        // Only claude-sonnet-* and claude-haiku-* are permitted.
+        if (stripos($this->resolvedModel, 'opus') !== false) {
+            throw new \InvalidArgumentException(
+                "Model '{$this->resolvedModel}' is not permitted. "
+                . 'Only claude-sonnet and claude-haiku models are allowed.'
+            );
+        }
     }
 
     /**
