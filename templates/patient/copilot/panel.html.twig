@@ -1614,6 +1614,20 @@
     gap: 8px;
     margin: 4px 0 0;
 }
+.cp-qa-detected {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #0e7490;
+    background: rgba(14, 116, 144, 0.10);
+    border: 1px solid rgba(14, 116, 144, 0.25);
+    border-radius: 999px;
+    padding: 2px 8px;
+}
 .cp-qa-footer {
     display: flex;
     align-items: center;
@@ -2164,10 +2178,8 @@
         _voiceMediaRecorder:    null,
         _voiceMediaStream:      null,
         _voiceAudioChunkSeq:    0,
-        _voiceInsightTimer:     null,
         _voiceInsightPollTimer: null,
         _voiceSessionMaxTimer:  null,
-        _voiceInsightInFlight:  false,
         _voiceRenderedInsightIds: {},
         $followupPresets:   null,
         $postVisitReviewSection: null,
@@ -2637,10 +2649,31 @@
 
     CP._detectAndAnswerQuestion = function (text) {
         if (!text || !CP._activeRecordingSessionId || !CP._voiceScribeEnabled) { return; }
-        /* Extract sentences ending with '?' */
-        var sentences = text.match(/[^.!?]*\?/g);
-        if (!sentences || sentences.length === 0) { return; }
-        var question = $.trim(sentences[sentences.length - 1]);
+        var question = '';
+        var rawText = String(text || '');
+        /* Wake-word path: a standalone "question" token (case-insensitive),  */
+        /* with word boundaries so "questions"/"questionable"/"questionnaire" */
+        /* do NOT trigger. We keep only the LAST occurrence so a transcript   */
+        /* with multiple wake words asks the most recent question.            */
+        var wakeRegex = /\bquestion\b/gi;
+        var afterIdx = -1;
+        var match;
+        while ((match = wakeRegex.exec(rawText)) !== null) {
+            afterIdx = match.index + match[0].length;
+        }
+        if (afterIdx >= 0) {
+            var afterWake = $.trim(rawText.slice(afterIdx).replace(/^[:\s,\-–—]+/, ''));
+            afterWake = afterWake.replace(/[.?!\s]+$/, '');
+            if (afterWake.length >= 8) {
+                question = afterWake;
+            }
+        }
+        if (!question) {
+            /* Fallback: extract sentences ending with '?' */
+            var sentences = rawText.match(/[^.!?]*\?/g);
+            if (!sentences || sentences.length === 0) { return; }
+            question = $.trim(sentences[sentences.length - 1]);
+        }
         if (!question) { return; }
         /* Dedupe: skip if same question within 30 s */
         var now = Date.now();
@@ -2669,6 +2702,7 @@
             trace_metadata: null
         });
         var $loading = $('<p class="cp-qa-loading"></p>');
+        $loading.append('<span class="cp-qa-detected" role="status">Question detected</span> ');
         $loading.append('<span class="cp-spinner" role="status" aria-label="Loading"></span>');
         $loading.append(' Searching chart…');
         $card.find('.cp-qa-body').append($loading);
@@ -2745,10 +2779,13 @@
         CP._voiceRenderedInsightIds = {};
         CP._whisperVocabPrompt = CP._buildWhisperVocab(); /* built once; resent with every chunk */
         CP._whisperLastChunkText = '';                    /* rolling tail for context continuity */
-        CP.$insightRail.prop('hidden', false);
+        /* In-visit insight rail intentionally stays hidden — insights now */
+        /* derive exclusively from summarize_visit at session stop. The rail */
+        /* element is left in the DOM only so legacy element refs don't NPE. */
+        CP.$insightRail.prop('hidden', true);
         CP.$insightList.empty();
-        CP.$insightEmpty.prop('hidden', false);
-        CP.$insightRailPoll.text('listening…');
+        CP.$insightEmpty.prop('hidden', true);
+        CP.$insightRailPoll.text('');
 
         navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
             CP._voiceMediaStream = stream;
@@ -2813,10 +2850,10 @@
                 return;
             }
 
-            /* Insight loop: generate every 60s, refresh display every 5s. */
-            CP._voiceInsightTimer = setInterval(function () {
-                CP._voiceGenerateInsights(sessionId);
-            }, CP._VOICE_INSIGHT_EVERY_MS);
+            /* In-visit insight generation removed — insights are produced */
+            /* exclusively by summarize_visit on session stop. We still poll */
+            /* session_record_load every 5s so live_query Q&A history and */
+            /* session feedback notes round-trip correctly. */
             CP._voiceInsightPollTimer = setInterval(function () {
                 CP._voiceLoadInsights(sessionId);
             }, CP._VOICE_POLL_LOAD_MS);
@@ -2845,7 +2882,6 @@
             } catch (e) {}
             CP._voiceMediaStream = null;
         }
-        if (CP._voiceInsightTimer) { clearInterval(CP._voiceInsightTimer); CP._voiceInsightTimer = null; }
         if (CP._voiceInsightPollTimer) { clearInterval(CP._voiceInsightPollTimer); CP._voiceInsightPollTimer = null; }
         if (CP._voiceSessionMaxTimer) { clearTimeout(CP._voiceSessionMaxTimer); CP._voiceSessionMaxTimer = null; }
         if (CP.$insightRailPoll) { CP.$insightRailPoll.text(''); }
@@ -2954,22 +2990,6 @@
         CP.$transcriptEditStatus.text('').removeClass(
             'cp-transcript-edit-status--ok cp-transcript-edit-status--err'
         );
-    };
-
-    CP._voiceGenerateInsights = function (sessionId) {
-        if (CP._voiceInsightInFlight) { return; }
-        CP._voiceInsightInFlight = true;
-        $.post(CP.ajaxUrl, {
-            csrf_token_form: CP.csrf,
-            action:          'session_record_generate_insights',
-            pid:             CP.pid,
-            session_id:      sessionId,
-            workflow_session_id: CP._getWorkflowSessionId()
-        }).always(function () {
-            CP._voiceInsightInFlight = false;
-        }).fail(function () {
-            console.warn('[copilot voice-scribe] generate_insights failed');
-        });
     };
 
     CP._voiceLoadInsights = function (sessionId) {
