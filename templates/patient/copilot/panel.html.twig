@@ -863,7 +863,43 @@
 
 /* ── Transcript ───────────────────────────────────────────────────────── */
 .cp-transcript-section {
-    margin-top: 4px;
+    margin: 0 0 14px;
+    border: 1px solid var(--cp-border);
+    border-left: 4px solid var(--cp-navy);
+    border-radius: var(--cp-radius-md);
+    background: var(--cp-surface);
+    overflow: hidden;
+    box-shadow: var(--cp-shadow-soft);
+}
+.cp-transcript-section .cp-divider { display: none; }
+.cp-transcript-section .cp-transcript-header {
+    margin: 0;
+    padding: 10px 13px;
+    background: #f7f9fc;
+    border-bottom: 1px solid var(--cp-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.cp-transcript-section .cp-section-eyebrow {
+    margin: 0;
+    color: var(--cp-text);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .02em;
+    text-transform: uppercase;
+}
+.cp-transcript-section .cp-transcript {
+    border: none;
+    border-radius: 0;
+    margin: 0;
+    background: var(--cp-surface);
+}
+.cp-transcript-section #cp-transcript-edit {
+    margin: 0;
+    border: none;
+    border-top: 1px solid var(--cp-border);
 }
 .cp-transcript {
     font-size: 13px;
@@ -1031,10 +1067,13 @@
 }
 .cp-insight-actions {
     display: flex;
+    align-items: center;
     gap: 6px;
     margin-top: 8px;
 }
-.cp-insight-actions button {
+.cp-insight-actions button.cp-insight-accept,
+.cp-insight-actions button.cp-insight-edit,
+.cp-insight-actions button.cp-insight-dismiss {
     flex: 1;
     padding: 4px 8px;
     border-radius: 3px;
@@ -1046,7 +1085,39 @@
     cursor: pointer;
     transition: background 150ms, border-color 150ms;
 }
-.cp-insight-actions button:hover { border-color: var(--cp-teal); color: var(--cp-teal); }
+.cp-insight-actions button.cp-insight-accept:hover,
+.cp-insight-actions button.cp-insight-edit:hover,
+.cp-insight-actions button.cp-insight-dismiss:hover {
+    border-color: var(--cp-teal);
+    color: var(--cp-teal);
+}
+.cp-insight-help {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    margin-left: 6px;
+    padding: 0;
+    border: 1px solid var(--cp-border);
+    border-radius: 50%;
+    background: transparent;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+    color: var(--cp-muted);
+    cursor: help;
+}
+.cp-insight-help:hover { color: var(--cp-teal); border-color: var(--cp-teal); }
+.cp-insight-status {
+    flex: 0 0 auto;
+    margin-left: 6px;
+    font-size: 11px;
+    color: var(--cp-muted);
+    min-width: 60px;
+}
+.cp-insight-status--ok  { color: #1a6b5c; }
+.cp-insight-status--err { color: #b00020; }
 .cp-insight-edit-area {
     display: none;
     margin-top: 6px;
@@ -2058,7 +2129,11 @@
                 </div>
 
                 {# Post-visit review section — hidden until summarize_visit returns; always below transcript #}
-                <section id="cp-postvisit-review-section" class="cp-review-section" hidden>
+                {# Post-visit review section is hidden in the current UX —
+                   in-visit insight cards (Accept/Edit/Dismiss) cover the
+                   chart-write closed loop. Section retained in markup so the
+                   server endpoint and JS handlers stay intact for later. #}
+                <section id="cp-postvisit-review-section" class="cp-review-section" hidden style="display: none !important;">
                     <div class="cp-review-header">
                         <p class="cp-review-title">Post-Visit Review</p>
                         <p id="cp-review-subtext" class="cp-review-subtext">
@@ -2178,8 +2253,10 @@
         _voiceMediaRecorder:    null,
         _voiceMediaStream:      null,
         _voiceAudioChunkSeq:    0,
+        _voiceInsightTimer:     null,
         _voiceInsightPollTimer: null,
         _voiceSessionMaxTimer:  null,
+        _voiceInsightInFlight:  false,
         _voiceRenderedInsightIds: {},
         $followupPresets:   null,
         $postVisitReviewSection: null,
@@ -2779,13 +2856,10 @@
         CP._voiceRenderedInsightIds = {};
         CP._whisperVocabPrompt = CP._buildWhisperVocab(); /* built once; resent with every chunk */
         CP._whisperLastChunkText = '';                    /* rolling tail for context continuity */
-        /* In-visit insight rail intentionally stays hidden — insights now */
-        /* derive exclusively from summarize_visit at session stop. The rail */
-        /* element is left in the DOM only so legacy element refs don't NPE. */
-        CP.$insightRail.prop('hidden', true);
+        CP.$insightRail.prop('hidden', false);
         CP.$insightList.empty();
-        CP.$insightEmpty.prop('hidden', true);
-        CP.$insightRailPoll.text('');
+        CP.$insightEmpty.prop('hidden', false);
+        CP.$insightRailPoll.text('listening…');
 
         navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
             CP._voiceMediaStream = stream;
@@ -2850,10 +2924,10 @@
                 return;
             }
 
-            /* In-visit insight generation removed — insights are produced */
-            /* exclusively by summarize_visit on session stop. We still poll */
-            /* session_record_load every 5s so live_query Q&A history and */
-            /* session feedback notes round-trip correctly. */
+            /* Insight loop: generate every 60s, refresh display every 5s. */
+            CP._voiceInsightTimer = setInterval(function () {
+                CP._voiceGenerateInsights(sessionId);
+            }, CP._VOICE_INSIGHT_EVERY_MS);
             CP._voiceInsightPollTimer = setInterval(function () {
                 CP._voiceLoadInsights(sessionId);
             }, CP._VOICE_POLL_LOAD_MS);
@@ -2882,6 +2956,7 @@
             } catch (e) {}
             CP._voiceMediaStream = null;
         }
+        if (CP._voiceInsightTimer) { clearInterval(CP._voiceInsightTimer); CP._voiceInsightTimer = null; }
         if (CP._voiceInsightPollTimer) { clearInterval(CP._voiceInsightPollTimer); CP._voiceInsightPollTimer = null; }
         if (CP._voiceSessionMaxTimer) { clearTimeout(CP._voiceSessionMaxTimer); CP._voiceSessionMaxTimer = null; }
         if (CP.$insightRailPoll) { CP.$insightRailPoll.text(''); }
@@ -2990,6 +3065,22 @@
         CP.$transcriptEditStatus.text('').removeClass(
             'cp-transcript-edit-status--ok cp-transcript-edit-status--err'
         );
+    };
+
+    CP._voiceGenerateInsights = function (sessionId) {
+        if (CP._voiceInsightInFlight) { return; }
+        CP._voiceInsightInFlight = true;
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action:          'session_record_generate_insights',
+            pid:             CP.pid,
+            session_id:      sessionId,
+            workflow_session_id: CP._getWorkflowSessionId()
+        }).always(function () {
+            CP._voiceInsightInFlight = false;
+        }).fail(function () {
+            console.warn('[copilot voice-scribe] generate_insights failed');
+        });
     };
 
     CP._voiceLoadInsights = function (sessionId) {
@@ -3245,42 +3336,64 @@
         }
     };
 
+    /* Tooltip text shown by the (?) helper next to each insight card.        */
+    /* chart_update is the only kind that writes to the chart on Accept; the  */
+    /* other kinds are observations/reminders that just record review status. */
+    CP._INSIGHT_HELP_TEXT = {
+        'chart_update':       'Accept = write this to the chart now. Edit = tweak the wording first, then write. Dismiss = ignore.',
+        'medication_check':   'Accept = mark reviewed (chart unchanged). Edit = adjust the wording, mark reviewed. Dismiss = ignore.',
+        'follow_up_question': 'Accept = mark reviewed (chart unchanged). Edit = adjust the wording, mark reviewed. Dismiss = ignore.',
+        'red_flag':           'Accept = mark reviewed (chart unchanged). Edit = adjust the wording, mark reviewed. Dismiss = ignore.',
+        'patient_education':  'Accept = mark reviewed (chart unchanged). Edit = adjust the wording, mark reviewed. Dismiss = ignore.'
+    };
+
     CP._buildInsightCard = function (ins) {
         var statusClass = '';
         if (ins.review_status === 'accepted')  { statusClass = ' cp-insight-item--accepted'; }
         if (ins.review_status === 'edited')    { statusClass = ' cp-insight-item--edited'; }
         if (ins.review_status === 'dismissed') { statusClass = ' cp-insight-item--dismissed'; }
 
+        var kind = ins.kind || 'chart_update';
+        var helpText = CP._INSIGHT_HELP_TEXT[kind] || CP._INSIGHT_HELP_TEXT['chart_update'];
+
         var $li = $('<li class="cp-insight-item' + statusClass + '" data-insight-id="' + ins.insight_event_id + '"></li>');
-        var $kind = $('<span class=”cp-insight-kind cp-insight-kind--' + (ins.kind || 'chart_update') + '”></span>')
-            .text(ins.kind || 'chart_update');
+        var $kind = $('<span class="cp-insight-kind cp-insight-kind--' + kind + '"></span>').text(kind);
+        var $help = $('<button type="button" class="cp-insight-help" aria-label="What do these buttons do?">?</button>').attr('title', helpText);
         var categoryLabel = {'problem': '→ Problems', 'medication': '→ Medications', 'allergy': '→ Allergies', 'note': '→ Notes'}[ins.chart_target_category] || '';
-        var $dest = $('<span class=”cp-insight-dest”></span>').text(categoryLabel);
-        var $text  = $('<p class=”cp-insight-text”></p>').text(ins.text || '');
-        var $quote = $('<p class=”cp-insight-quote”></p>').text('”' + (ins.quote || '') + '”');
-        var $actions = $('<div class=”cp-insight-actions”></div>');
-        var $accept  = $('<button type=”button”>Accept</button>');
-        var $edit    = $('<button type=”button”>Edit</button>');
-        var $dismiss = $('<button type=”button”>Dismiss</button>');
-        var $editArea = $('<div class=”cp-insight-edit-area”><textarea></textarea><button type=”button” class=”cp-insight-save-btn”>Save edit</button></div>');
+        var $dest = $('<span class="cp-insight-dest"></span>').text(categoryLabel);
+        var $text  = $('<p class="cp-insight-text"></p>').text(ins.text || '');
+        var $quote = $('<p class="cp-insight-quote"></p>').text('“' + (ins.quote || '') + '”');
+        var $actions = $('<div class="cp-insight-actions"></div>');
+        var $accept  = $('<button type="button" class="cp-insight-accept">Accept</button>');
+        var $edit    = $('<button type="button" class="cp-insight-edit">Edit</button>');
+        var $dismiss = $('<button type="button" class="cp-insight-dismiss">Dismiss</button>');
+        var $status  = $('<span class="cp-insight-status" aria-live="polite"></span>');
+        var $editArea = $('<div class="cp-insight-edit-area"><textarea></textarea><button type="button" class="cp-insight-save-btn">Save edit</button></div>');
         var $editTextarea = $editArea.find('textarea');
         $editTextarea.val(ins.edited_text || ins.text || '');
 
-        $accept.on('click',  function () { CP._voiceReview(ins.insight_event_id, 'accepted',  null,                       $li); });
-        $dismiss.on('click', function () { CP._voiceReview(ins.insight_event_id, 'dismissed', null,                       $li); });
-        $edit.on('click',    function () { $editArea.toggleClass('cp-insight-edit-area--open'); });
+        $accept.on('click',  function () {
+            console.info('[copilot insight-review] click', { kind: kind, status: 'accepted', insight_id: ins.insight_event_id });
+            CP._voiceReview(ins.insight_event_id, 'accepted', null, $li, $status, kind);
+        });
+        $dismiss.on('click', function () {
+            console.info('[copilot insight-review] click', { kind: kind, status: 'dismissed', insight_id: ins.insight_event_id });
+            CP._voiceReview(ins.insight_event_id, 'dismissed', null, $li, $status, kind);
+        });
+        $edit.on('click', function () { $editArea.toggleClass('cp-insight-edit-area--open'); });
         $editArea.find('.cp-insight-save-btn').on('click', function () {
             var edited = String($editTextarea.val() || '').trim();
             if (!edited) { return; }
-            CP._voiceReview(ins.insight_event_id, 'edited', edited, $li);
+            console.info('[copilot insight-review] click', { kind: kind, status: 'edited', insight_id: ins.insight_event_id, edit_len: edited.length });
+            CP._voiceReview(ins.insight_event_id, 'edited', edited, $li, $status, kind);
         });
 
-        $actions.append($accept, $edit, $dismiss);
-        $li.append($kind, $dest, $text, $quote, $actions, $editArea);
+        $actions.append($accept, $edit, $dismiss, $status);
+        $li.append($kind, $help, $dest, $text, $quote, $actions, $editArea);
         return $li;
     };
 
-    CP._voiceReview = function (insightEventId, reviewStatus, editedText, $li) {
+    CP._voiceReview = function (insightEventId, reviewStatus, editedText, $li, $status, kind) {
         var data = {
             csrf_token_form:  CP.csrf,
             action:           'session_record_review',
@@ -3291,13 +3404,22 @@
         if (editedText !== null && typeof editedText !== 'undefined') {
             data.edited_text = editedText;
         }
+        if ($status && $status.length) {
+            $status.removeClass('cp-insight-status--ok cp-insight-status--err').text('Saving…');
+        }
         $.post(CP.ajaxUrl, data).done(function (resp) {
+            console.info('[copilot insight-review] response', { status: reviewStatus, insight_id: insightEventId, ok: !!(resp && resp.ok), chart_section: resp && resp.chart_section, error_code: resp && resp.error_code });
             if (resp && resp.ok) {
+                if ($status && $status.length) {
+                    $status.addClass('cp-insight-status--ok').text('Saved ✓');
+                }
                 if ($li) {
                     if (reviewStatus === 'accepted' || reviewStatus === 'dismissed') {
-                        // Fade out the card
-                        $li.css({'transition': 'opacity 400ms, transform 400ms', 'opacity': '0', 'transform': 'translateX(20px)'});
-                        setTimeout(function () { $li.remove(); }, 420);
+                        // Fade out the card after the user has had time to see the status flash.
+                        setTimeout(function () {
+                            $li.css({'transition': 'opacity 400ms, transform 400ms', 'opacity': '0', 'transform': 'translateX(20px)'});
+                            setTimeout(function () { $li.remove(); }, 420);
+                        }, 700);
                     } else if (reviewStatus === 'edited') {
                         $li.removeClass('cp-insight-item--accepted cp-insight-item--edited cp-insight-item--dismissed');
                         $li.addClass('cp-insight-item--edited');
@@ -3315,9 +3437,16 @@
                         else if (typeof window.placeHtml === 'function') { window.placeHtml('pnotes_fragment.php', 'pnotes_ps_expand'); }
                     }, 500);
                 }
+            } else if ($status && $status.length) {
+                var msg = (resp && (resp.error || resp.error_code)) || 'unknown';
+                $status.addClass('cp-insight-status--err').text('Failed: ' + msg);
             }
-        }).fail(function () {
-            console.warn('[copilot voice-scribe] review POST failed');
+        }).fail(function (xhr) {
+            console.warn('[copilot insight-review] POST failed', { status: xhr && xhr.status, statusText: xhr && xhr.statusText });
+            if ($status && $status.length) {
+                var httpMsg = (xhr && xhr.status) ? ('HTTP ' + xhr.status) : 'network error';
+                $status.addClass('cp-insight-status--err').text('Failed: ' + httpMsg);
+            }
         });
     };
 
@@ -4532,13 +4661,13 @@
         var costStr = (typeof cost === 'number' && Number.isFinite(cost))
             ? '$' + cost.toFixed(4)
             : 'cost pending';
-        var parts = ['Model: ' + model];
+        var parts = ['Briefing model: ' + model];
         if (totalTokens > 0 || inputTokens > 0 || outputTokens > 0) {
             parts.push('Input: ' + inputTokens);
             parts.push('Output: ' + outputTokens);
             parts.push('Total: ' + totalTokens);
         }
-        parts.push('Cost: ' + costStr);
+        parts.push('Briefing cost: ' + costStr);
         CP.$traceMeta.text(parts.join('  |  ')).prop('hidden', false);
     };
 
@@ -4648,7 +4777,7 @@
             return;
         }
 
-        CP.$freshnessBadge.text('Last updated: ' + text).prop('hidden', false);
+        CP.$freshnessBadge.text('Briefing generated: ' + text).prop('hidden', false);
     };
 
     CP._formatFreshness = function (generatedAtUtc) {

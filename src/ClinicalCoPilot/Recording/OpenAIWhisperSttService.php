@@ -122,10 +122,17 @@ final class OpenAIWhisperSttService implements SttServiceInterface
         $httpCode  = $response->getStatusCode();
 
         if ($httpCode < 200 || $httpCode >= 300) {
+            // Capture OpenAI's error body so we can diagnose 4xx causes
+            // (audio format mismatch, prompt too long, auth, rate limit, etc.).
+            // Body is JSON like {"error":{"message":"...","type":"...","code":"..."}}.
+            // Truncate to avoid logging multi-MB bodies on edge cases.
+            $body = (string) $response->getBody();
+            $bodyExcerpt = mb_substr($body, 0, 1000);
             $this->logger->error('Copilot STT: API returned non-success', [
-                'http_code'  => $httpCode,
-                'latency_ms' => $latencyMs,
-                'bytes_in'   => $bytesIn,
+                'http_code'    => $httpCode,
+                'latency_ms'   => $latencyMs,
+                'bytes_in'     => $bytesIn,
+                'body_excerpt' => $bodyExcerpt,
             ]);
             throw new SttException(sprintf('STT API returned HTTP %d', $httpCode));
         }
