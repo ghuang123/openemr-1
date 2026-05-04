@@ -39107,11 +39107,6 @@ $ignoreErrors[] = [
     'path' => __DIR__ . '/../../src/Billing/X125010837P.php',
 ];
 $ignoreErrors[] = [
-    'message' => '#^Cannot access offset \'content\' on mixed\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Llm/OpenRouterClient.php',
-];
-$ignoreErrors[] = [
     'message' => '#^Cannot access offset \'trace_id\' on mixed\\.$#',
     'count' => 1,
     'path' => __DIR__ . '/../../src/ClinicalCoPilot/Service/CoPilotService.php',

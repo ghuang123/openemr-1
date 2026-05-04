@@ -127,7 +127,7 @@ final class BriefingPrewarmer
             $invoker($userId, $pid);
         } catch (\RuntimeException $e) {
             // CoPilotException, InvalidSessionException, VerificationBlocked
-            // all extend \RuntimeException; OpenRouter and DB failures land
+            // all extend \RuntimeException; Anthropic API and DB failures land
             // here too. Narrowing satisfies ForbiddenCatchTypeRule —
             // \Error / \LogicException correctly propagate.
             $success = false;

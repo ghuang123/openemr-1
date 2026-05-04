@@ -30,7 +30,7 @@ final class PromptRegistry
 {
     public const VERSION = '1.6.0';
 
-    /** S12: identifier emitted to OpenRouter as response_format.json_schema.name. */
+    /** S12: identifier emitted to the Anthropic Messages API as the tool name for structured output. */
     public const BRIEFING_SCHEMA_NAME = 'openemr_clinical_briefing';
 
     /** Maximum length for any free-text item field; mirrors validator's 200-char cap. */
@@ -170,10 +170,11 @@ PROMPT;
 
     /**
      * S12: returns the JSON-Schema definition the LLM must adhere to under
-     * structured-output mode. Emits OpenAI-style strict mode (Sonnet 4.6 and
-     * Gemini 3.x both honour `additionalProperties: false`). Caps array
-     * lengths and string lengths so the validator's bounded-shape rules can
-     * never be violated by a happy-path generation.
+     * structured-output mode. The schema is passed to the Anthropic Messages
+     * API as the forced tool's `input_schema`; Sonnet 4.6 honours
+     * `additionalProperties: false` and the array/string length caps so the
+     * validator's bounded-shape rules can never be violated by a happy-path
+     * generation.
      *
      * @return array{
      *   name: string,

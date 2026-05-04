@@ -579,7 +579,7 @@ and `ARCHITECTURE.md` (tooling, verification, observability, and failure handlin
 | **PHI in observability traces** | Traces record only metadata (`user_id`, `pid`, latency, token count, status). Prompts, completions, and chart excerpts are never captured. |
 | **Missing temporal metadata → active inference** (Audit Finding 4.1) | `VerificationLayer` treats null `begdate`/`enddate` as `status: unknown`, not active. |
 | **Allergy reaction absent** (Audit Finding 4.2) | `VerificationLayer` flags null `reaction` as `reaction_not_documented`; the LLM prompt instructs the model to preserve this language. |
-| **External LLM PHI egress / BAA** (Finding 5) | OpenRouter is used for the demo environment. A BAA-governed path is required before real-patient deployment; this constraint is documented in ARCHITECTURE.md and has not been circumvented. |
+| **External LLM PHI egress / BAA** (Finding 5) | The demo environment calls the Anthropic Messages API directly (no third-party router). A signed BAA with Anthropic is required before real-patient deployment; this constraint is documented in ARCHITECTURE.md and has not been circumvented. |
 
 The underlying OpenEMR platform-level issues (global logging defaults, session cookie design) are not fixed by the co-pilot implementation and remain as described above.
 

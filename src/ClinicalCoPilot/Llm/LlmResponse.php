@@ -25,8 +25,8 @@ final readonly class LlmResponse
      * @param int        $outputTokens Approximate output token count.
      * @param string     $modelId     Model identifier used (e.g. "claude-3-5-haiku-latest").
      * @param float      $latencyMs   End-to-end generation latency in milliseconds.
-     * @param float|null $costUsd     Actual cost in USD if reported by the provider (OpenRouter
-     *                                returns this directly in usage.cost); null if unknown.
+     * @param float|null $costUsd     Cost in USD computed deterministically from token counts ×
+     *                                published per-model pricing (see AnthropicClient); null if unknown.
      */
     public function __construct(
         public string $text,

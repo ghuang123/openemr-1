@@ -107,21 +107,27 @@ Each entry has the same shape:
 
 ---
 
-## 5. OpenRouter, not direct provider APIs
+## 5. Direct Anthropic Messages API, no third-party LLM router
 
-- **Decision.** Single HTTP client against OpenRouter, with primary model
-  set by `COPILOT_MODEL` env var, automatic fallback to a second model
-  on 429/5xx.
-- **Alternative.** Direct integrations with Anthropic / DeepSeek /
-  OpenAI / etc.
-- **Why.** Model swap by env var avoids vendor lock-in and reduces code
-  review surface. Failover across providers without managing multiple
-  API keys.
-- **Risk we accepted.** OpenRouter is a third party, adds a hop, and adds
-  an additional BAA dependency for real-PHI use.
-- **Revisit trigger.** A specific provider offers materially better
-  HIPAA terms or pricing **and** stable enough that we no longer need
-  failover diversity.
+- **Decision.** Single HTTP client (`AnthropicClient`) calls the Anthropic
+  Messages API directly. Default model `claude-sonnet-4-6`, configurable
+  via `COPILOT_MODEL`. No third-party LLM router (e.g. OpenRouter) sits
+  in the path. No automatic provider-level fallback chain — on 429 / 5xx
+  the controller routes through `PostGenerationValidator`'s deterministic
+  three-section fallback so the doctor still sees a valid panel shape.
+- **Alternative.** Route through OpenRouter or a similar broker for
+  multi-provider failover behind one key.
+- **Why.** A single BAA-eligible provider in the path is the simplest
+  legal posture. Cost is computed deterministically from token counts ×
+  the published Anthropic pricing — no provider round-trip needed.
+  Tool-forcing structured output is well-supported on Sonnet 4.6, so we
+  don't need a router's translation layer.
+- **Risk we accepted.** No automatic cross-provider fallback. If
+  Anthropic is unavailable, the panel surfaces the deterministic
+  fallback rather than a model-generated answer.
+- **Revisit trigger.** Sustained Anthropic outage rate that the
+  deterministic fallback cannot cover, **or** a second BAA-covered
+  provider offers materially better latency / pricing on the same surface.
 
 ---
 
