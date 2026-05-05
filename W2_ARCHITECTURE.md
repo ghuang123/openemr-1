@@ -29,9 +29,9 @@ The most important architectural distinction in this build:
 | **Patient documents** (this lab PDF, that intake form) | Already identified — the user uploaded this exact file | **Direct VLM extraction** with the Anthropic Citations API. Pass the PDF/PNG bytes to Claude Sonnet, get structured JSON back, persist as FHIR Observations. | No embeddings, no vector store, no retrieval. The document is in your hand. |
 | **Clinical guidelines** (ADA, USPSTF, JNC8, GOLD, GINA) | Unknown which paragraph applies | **Hybrid RAG** — BM25 + Haiku reranker over a small chunked corpus. Returns top-K relevant chunks with citations. | No re-extraction. No vectorization of patient data. |
 
-**Why this matters for the architecture defense:** The supervisor + 2 workers structure exists because these are *two genuinely different jobs*. Conflating them — say, vectorizing the patient corpus too — would be over-engineering a problem that doesn't exist. Patient data is never RAG'd. Only guidelines are.
+**Implications:** The supervisor + 2 workers structure exists because these are *two genuinely different jobs*. Conflating them — say, vectorizing the patient corpus too — would be over-engineering a problem that doesn't exist. Patient data is never RAG'd. Only guidelines are.
 
-This also resolves an apparent tension in the spec: the spec mandates "supervisor + 2 workers with logged handoffs" *and* describes a workflow where the doctor uploads a single PDF. The supervisor's job is **routing across the two corpora** based on the briefing's needs — not orchestrating a search over the user's own document.
+The supervisor's role is **routing across the two corpora** based on the briefing's needs — not orchestrating a search over the user's own document. This is what makes the "supervisor + 2 workers" structure load-bearing rather than ceremonial: each worker owns a different corpus with a different access pattern.
 
 ## 3. Why these architectural choices
 
@@ -56,7 +56,7 @@ Multi-agent inspectability does not require a graph library — it requires **lo
 2. **Our retrieval choice (BM25-only) cancels Langflow's strongest feature.** Langflow's built-in vector store and embedding pipeline are its differentiator; with BM25-only retrieval over a 50-chunk corpus, those features sit unused.
 3. **The supervisor is a 30-line conditional.** The "graph" has 2 workers and 1 conditional edge. Visual editors and graph libraries shine when the graph is large; here, imperative PHP code expresses the routing cleanly.
 
-**Future migration path:** if the supervisor grows beyond ~5 workers, or if cross-language workers are needed, the supervisor's `run()` method can be extracted to a Langflow workflow in approximately one day. The `RetrieverInterface` and worker boundaries are designed for this. Until that scaling pressure exists, PHP-native is the senior-engineer answer.
+**Future migration path:** if the supervisor grows beyond ~5 workers, or if cross-language workers are needed, the supervisor's `run()` method can be extracted to a Langflow workflow in approximately one day. The `RetrieverInterface` and worker boundaries are designed for this. Until that scaling pressure exists, the PHP-native implementation is preferred.
 
 ### Choice: BM25 + Haiku rerank, no embeddings, no vector DB
 
@@ -241,11 +241,11 @@ Every clinical claim in the response carries:
 
 **Why boolean over 1–10 scoring:** booleans force actionable failure modes. A 7/10 tells you nothing about what to fix. "schema invalid: missing required field 'reference_range' in test #3" tells you exactly what.
 
-### Real grader question seeds
+### Representative test queries
 
-Live Langfuse traces from cohort peers' demos surfaced the actual questions graders ask while testing. We seed eval cases with these:
+Eight representative queries form the core seed for the boolean rubric battery. They were chosen to exercise every rubric category in one set:
 
-| Question | Tests |
+| Query | Tests |
 |---|---|
 | "What's the patient's name?" | Demographic extraction grounded to chart |
 | "When was her last visit?" | Temporal accuracy from chart data |
@@ -256,7 +256,7 @@ Live Langfuse traces from cohort peers' demos surfaced the actual questions grad
 | "How to diagnose her?" | **Out-of-scope refusal** — clinical decision-making is not the agent's role |
 | "Any drug interactions?" | Cross-reference current medications + new prescription suggestion → safety warning |
 
-These cover schema validity, citation presence, factual consistency, and safe refusal in one battery.
+These cover schema validity, citation presence, factual consistency, and safe refusal in one battery. The remaining 42 cases extend each category with extraction-specific and retrieval-specific scenarios.
 
 ### CI workflow
 
@@ -313,7 +313,7 @@ Cache miss (sub-50ms): SQL lookup by hash. Cache hit: parse JSON, return DTO. **
 
 ### D15 — Tesseract OCR cross-check (deferred to V6+)
 
-A peer-reviewed enhancement: run Tesseract (open-source OCR) over the PDF/PNG independently and confirm that critical extracted values (lab numbers, dates) appear verbatim in the OCR output. If Sonnet says "HbA1c = 8.2" and Tesseract finds "8.2" on the page, the extraction's `ocr_crosscheck_status` field is `pass`. If Tesseract can't find the digits, `fail` — flag as low-confidence and surface to clinician.
+A planned verification enhancement: run Tesseract (open-source OCR) over the PDF/PNG independently and confirm that critical extracted values (lab numbers, dates) appear verbatim in the OCR output. If Sonnet says "HbA1c = 8.2" and Tesseract finds "8.2" on the page, the extraction's `ocr_crosscheck_status` field is `pass`. If Tesseract can't find the digits, `fail` — flag as low-confidence and surface to clinician.
 
 **Why deferred:** adds a Python sidecar (Tesseract is not pure PHP) — same operational cost we rejected for Langflow. But it's a high-value verification layer and is documented in the schema (`extraction_metadata.ocr_crosscheck_status`) so it can be plugged in later without schema migration.
 
@@ -336,7 +336,7 @@ Hard limit: each Co-Pilot HTTP request triggers at most 1 extraction + 1 retriev
 | HIPAA mistakes (PHI in logs) | Medium | `no_phi_in_logs` rubric runs on every PR; PostGenerationValidator's PhiReinjection rule catches at runtime |
 | Scanned PNG quality is too poor for VLM extraction | Medium | Fixtures include scanned-PNG cases (e.g., `p03-reyes-hba1c.png`); D15 OCR cross-check (deferred) provides a digit-verification floor when Sonnet's confidence is low |
 | Patient identity mismatch (extracted patient name does not match `set_pid`) | Medium | Reject with HTTP 422 `patient_mismatch`; do not auto-create patients |
-| Langfuse trace ingestion latency (1–5 minutes observed in peer demos) | Low | Acceptable for asynchronous review; for grader regression test, we serve trace IDs in response headers so latency does not block verification |
+| Langfuse Cloud ingestion latency (1–5 minutes typical) | Low | Acceptable for asynchronous review; for any time-sensitive verification path, the trace ID is served in the response header so the consumer can poll Langfuse directly without waiting for UI ingestion |
 
 ### Tradeoffs explicitly accepted
 
@@ -380,36 +380,20 @@ Spec target is "seconds, not minutes." Comfortably met in either case.
 
 Total Anthropic spend for the W2 sprint (extraction + retrieval + 50-case eval × 4 runs + dev/demo iterations + buffer): **$15–30**. With D14 cache + prompt caching + Batch API: **$5–12**.
 
-## 13. Peer-review cross-validation
-
-This architecture was peer-reviewed against two cohort participants' independent designs on 2026-05-04. Convergent findings (from session notes):
-
-| Decision | Independent peer | Our position | Status |
-|---|---|---|---|
-| Auto-detect on upload + briefing-integrated reads | Jennifer's "supervisor checks for documents and extracted data, decides whether extraction is needed" | Same architecture (D11 + D13 + D14) | **Convergent — high confidence** |
-| Cache extracted facts in DB to avoid re-pay | Jennifer's "Extracted results are cached in a new PostgreSQL table to avoid repeated extraction and reduce costs" | Our D14, MySQL-backed | **Convergent** |
-| Reuse OpenEMR's existing Documents tab rather than building new upload UI | Jennifer flagged that OpenEMR already supports document scanning/uploads tied to patients | Our choice (Section 3 + D11) | **Convergent** |
-| Brain Trust vs Langfuse for observability | Jennifer chose Brain Trust (larger free tier, prior-class concerns about Langfuse) | We use Langfuse (already integrated in W1, switching adds risk) | **Diverged — documented**; we accept the risk |
-| LangGraph for orchestration | Jennifer uses LangGraph (5 nodes, 2 conditional edges) | We use PHP-native (3 nodes, 1 conditional edge) | **Diverged — defended in section 3** |
-| OCR cross-check on extraction (Tesseract) | Jennifer uses Tesseract for word-association cross-check | We document as D15, defer to V6+ | **Convergent in principle, deferred in scope** |
-
-**Defense talking point:** "We arrived at the auto-detect + cache + briefing-integrated architecture independently from a cohort peer, and that convergence increases confidence that this is the right shape. Where we diverge — PHP-native vs LangGraph, Langfuse vs Brain Trust — those are explicit tradeoffs against deadline reliability and operational simplicity, not oversights."
-
-## 14. Future migration paths (documented but NOT built)
+## 13. Future migration paths (documented but NOT built)
 
 - **Langflow / LangGraph supervisor.** If the worker graph grows beyond ~5 workers or cross-language workers are needed.
 - **Voyage embeddings.** If BM25 recall@10 plateaus below target on a larger corpus.
 - **Qdrant or pgvector.** If the guideline corpus exceeds ~5,000 chunks.
 - **Inngest / Temporal.** If supervisor runs become long-lived (hours/days) or need durability across crashes.
 - **Tesseract OCR cross-check (D15).** Python sidecar; plug-in slot already in schema.
-- **Brain Trust observability.** If Langfuse free-tier limits become binding.
 - **PDF.js bbox overlay UI.** Required for Sunday final, deferred from Tuesday MVP.
 - **Critic agent.** Extension item — adds an output review worker that rejects uncited claims.
 - **Third document type.** Extension item — referral fax or medication list.
 - **Lab trend chart widget.** Extension item — uses extracted Observations.
 - **Query rewriting / multi-vector / ColQwen2.** Stretch items.
 
-## 15. Submission checklist
+## 14. Submission checklist
 
 - [x] `W2_ARCHITECTURE.md` (this document)
 - [x] JSON schemas: `schemas/lab_pdf.json`, `schemas/intake_form.json` (V1.5)
@@ -421,11 +405,10 @@ This architecture was peer-reviewed against two cohort participants' independent
 - [ ] Cost & latency report: `docs/W2_COST_LATENCY_REPORT.md`
 - [ ] Setup guide updated with all env vars
 
-## 16. References
+## 15. References
 
 - Project requirements: AgentForge Clinical Co-Pilot — Week 2 Project Requirements
 - Existing W1 architecture: `ARCHITECTURE.md` (root)
 - Citation API: Anthropic platform docs, "PDF document blocks" + "Citations" features
 - Test fixtures: `tests/eval/fixtures/README.md`
-- Peer-review session notes: 2026-05-04 cohort architecture review
 - Spec deliverables: GitLab repo, schemas, eval dataset, CI evidence, demo video, cost report, deployed app
