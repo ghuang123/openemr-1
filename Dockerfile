@@ -81,6 +81,15 @@ COPY interface/main/finder/dynamic_finder.php \
 COPY templates/patient/copilot/ \
      /var/www/localhost/htdocs/openemr/templates/patient/copilot/
 
+# ── Co-Pilot front-end JS (sources sub-panel; needs csrf_token_form fix) ──────
+COPY public/copilot/js/ \
+     /var/www/localhost/htdocs/openemr/public/copilot/js/
+
+# ── Demo fixture PDFs (six personas; copied to OpenEMR documents dir at boot) ─
+# SourcesService computes SHA-256 from disk; without these the available:false
+# regression returns even though the DB seed inserts the rows.
+COPY tests/eval/fixtures/demo/p3*.pdf /copilot-fixtures/
+
 # ── Twig template: preference card inline (removes duplicate html/head tags) ──
 COPY templates/patient/card/preference_card_inline.html.twig \
      /var/www/localhost/htdocs/openemr/templates/patient/card/preference_card_inline.html.twig

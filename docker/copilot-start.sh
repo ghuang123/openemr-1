@@ -1357,6 +1357,25 @@ ensure_demo_patient
 ensure_extended_demo_data || echo "[copilot-start] WARNING: golden dataset seeding failed — Apache will still start." >&2
 ensure_synthea_demo_data || echo "[copilot-start] WARNING: Synthea seed failed — Apache will still start." >&2
 
+# --- 6b. Co-Pilot demo fixtures ---
+# SourcesService::describe() computes SHA-256 from disk before the cache lookup;
+# without these the available:false regression returns even though the DB seed
+# inserts documents/copilot_extracted_facts rows. Layout matches the URLs in
+# sql/seed_copilot_demo_data.sql (file:///copilot-demo-fixtures/<name>.pdf).
+ensure_copilot_fixtures() {
+    local target="/var/www/localhost/htdocs/openemr/sites/default/documents/copilot-demo-fixtures"
+    if [ ! -d /copilot-fixtures ] || [ -z "$(ls -A /copilot-fixtures 2>/dev/null)" ]; then
+        echo "[copilot-start] WARNING: /copilot-fixtures missing or empty; Sources sub-panel will report available:false."
+        return 0
+    fi
+    mkdir -p "${target}"
+    cp -n /copilot-fixtures/*.pdf "${target}/" 2>/dev/null || true
+    chown -R apache:apache "${target}" 2>/dev/null || true
+    chmod 644 "${target}"/*.pdf 2>/dev/null || true
+    echo "[copilot-start] Co-Pilot fixtures present: $(ls -1 "${target}" 2>/dev/null | wc -l) PDFs in ${target}"
+}
+ensure_copilot_fixtures
+
 # --- 7. Start Apache in foreground ---
 echo "[copilot-start] Starting Apache..."
 case "$(basename "${APACHE_BIN}")" in
