@@ -56,13 +56,12 @@ COPY src/Services/PatientService.php \
 COPY src/Common/Csrf/CsrfUtils.php \
      /var/www/localhost/htdocs/openemr/src/Common/Csrf/CsrfUtils.php
 
-# ── CryptoGen with encryptForDatabase / decryptFromDatabase methods ──────────
-# Base image's CryptoGen pre-dates the database-helpers migration, which our
-# copilot code depends on (LiveQueryReviewService, PostVisitSummaryAgent,
-# VoiceScribeService). Without this COPY the deployed image throws "Call to
-# undefined method" on every encrypt/decrypt of transcript + feedback rows.
-COPY src/Common/Crypto/CryptoGen.php \
-     /var/www/localhost/htdocs/openemr/src/Common/Crypto/CryptoGen.php
+# NOTE: CryptoGen.php is intentionally NOT COPYed — master's signature changed
+# (encryptStandard now takes KeySource enum instead of customPassword + string),
+# which is incompatible with the base image's CryptoInterface and causes a
+# fatal LSP violation on every page load. The encryptForDatabase /
+# decryptFromDatabase methods our code depended on must be added via copilot
+# code refactor to use the base image's older API instead. Tracked separately.
 
 # ── OAuth2 scope for copilot REST API ────────────────────────────────────────
 COPY src/Common/Auth/OpenIDConnect/Entities/ServerScopeListEntity.php \
