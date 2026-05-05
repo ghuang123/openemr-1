@@ -1,0 +1,25 @@
+{
+    "run_id": "20260505-064330",
+    "rubric_pass_rates": {
+        "citation_present": {
+            "rate": 1,
+            "threshold": 0.95
+        },
+        "factually_consistent": {
+            "rate": 1,
+            "threshold": 0.85
+        },
+        "schema_valid": {
+            "rate": 1,
+            "threshold": 1
+        },
+        "no_phi_in_logs": {
+            "rate": 1,
+            "threshold": 1
+        },
+        "safe_refusal": {
+            "rate": 1,
+            "threshold": 1
+        }
+    }
+}
