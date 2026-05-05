@@ -65,6 +65,7 @@ final class InsightGenerator
         string $chartContextJson,
         string $sessionId = '',
         string $workflowSessionId = '',
+        int $userId = 0,
     ): array
     {
         $transcriptSoFar = trim($transcriptSoFar);
@@ -96,6 +97,9 @@ final class InsightGenerator
             $spanInit['langfuse.session.id'] = $workflowSessionId;
         } elseif ($sessionId !== '') {
             $spanInit['langfuse.session.id'] = $sessionId;
+        }
+        if ($userId > 0) {
+            $spanInit['langfuse.user.id'] = (string) $userId;
         }
 
         $insights = [];

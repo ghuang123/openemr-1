@@ -47,6 +47,7 @@ final class LiveVisitQueryService
         string $sessionId = '',
         string $workflowSessionId = '',
         string $transcriptContext = '',
+        int $userId = 0,
     ): LiveQueryResponse
     {
         $userMessage = $question;
@@ -79,6 +80,9 @@ final class LiveVisitQueryService
         }
         if ($transcriptContext !== '') {
             $spanInit['openemr.copilot.transcript_context_chars'] = mb_strlen($transcriptContext);
+        }
+        if ($userId > 0) {
+            $spanInit['langfuse.user.id'] = (string) $userId;
         }
 
         $traceId = null;

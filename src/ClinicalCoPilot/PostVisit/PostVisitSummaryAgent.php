@@ -206,6 +206,7 @@ class PostVisitSummaryAgent
                         'openemr.copilot.request_type' => 'post_visit_summary',
                         'openemr.copilot.proposal_count' => $proposalCount,
                         'openemr.copilot.proposal_categories' => implode(',', $categories),
+                        'langfuse.user.id'                    => (string) $userId,
                         // PHI-clean closed-set tag from the Track 1 read flag.
                         // Mirrors EvidenceSourceFactory's resolution so the
                         // post-visit span ties back to the same {sql, fhir}

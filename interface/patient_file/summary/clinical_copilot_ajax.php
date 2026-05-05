@@ -319,6 +319,7 @@ try {
                             $attrs = [
                                 'openemr.copilot.session_id' => $sid,
                                 'langfuse.session.id'        => copilot_langfuse_session_id($workflowSessionId, $sid),
+                                'langfuse.user.id'           => (string) $userId,
                             ];
                             if ($workflowSessionId !== '') {
                                 $attrs['openemr.copilot.workflow_session_id'] = $workflowSessionId;
@@ -327,7 +328,10 @@ try {
                         }
                         return $sid;
                     },
-                    ['openemr.copilot.request_type' => 'session_start'],
+                    [
+                        'openemr.copilot.request_type' => 'session_start',
+                        'langfuse.user.id'             => (string) $userId,
+                    ],
                     0,
                 );
                 if ($sessionId === null) {
@@ -398,6 +402,7 @@ try {
                     'openemr.copilot.request_type' => 'session_end',
                     'openemr.copilot.session_id'   => $sessionIdIn,
                     'langfuse.session.id'          => copilot_langfuse_session_id($workflowSessionId, $sessionIdIn),
+                    'langfuse.user.id'             => (string) $userId,
                     'openemr.copilot.close_status' => $status,
                 ];
                 if ($workflowSessionId !== '') {
@@ -516,6 +521,7 @@ try {
                             'openemr.copilot.request_type'       => 'stt_chunk',
                             'openemr.copilot.session_id'         => $sessionIdIn,
                             'langfuse.session.id'                => copilot_langfuse_session_id($workflowSessionId, $sessionIdIn),
+                            'langfuse.user.id'                   => (string) $userId,
                             'openemr.copilot.chunk_seq'          => $chunkSeq,
                             'openemr.copilot.whisper_prompt_len' => mb_strlen($whisperPrompt),
                             'openemr.copilot.workflow_session_id' => $workflowSessionId !== '' ? $workflowSessionId : null,
@@ -596,7 +602,7 @@ try {
                     $logger,
                     LangfuseObservabilityFactory::createFromEnvironment($logger),
                 );
-                $insights   = $generator->generate($transcriptSoFar, $chartContextJson, $sessionIdIn, $workflowSessionId);
+                $insights   = $generator->generate($transcriptSoFar, $chartContextJson, $sessionIdIn, $workflowSessionId, $userId);
 
                 $persistedIds = [];
                 $now = gmdate('Y-m-d H:i:s');
@@ -815,6 +821,7 @@ try {
                         'openemr.copilot.request_type'      => 'insight_review',
                         'openemr.copilot.review_action'     => $reviewStatus,
                         'openemr.copilot.insight_event_id'  => $insightIdIn,
+                        'langfuse.user.id'                  => (string) $userId,
                     ],
                     0,
                 );
@@ -1029,6 +1036,7 @@ try {
                         'openemr.copilot.proposals_count'   => $proposalCount,
                         'openemr.copilot.workflow_session_id' => $workflowSessionId !== '' ? $workflowSessionId : null,
                         'langfuse.session.id'               => copilot_langfuse_session_id($workflowSessionId),
+                        'langfuse.user.id'                  => (string) $userId,
                         'openemr.copilot.source_trace_id'   => preg_match('/^[a-f0-9]{32}$/', $traceId) === 1 ? $traceId : null,
                     ],
                     0,
@@ -1408,7 +1416,7 @@ try {
                 );
                 $transcriptContext = $voiceScribe->getRecentTranscriptWindow($sessionIdIn);
 
-                $response = $liveService->query($pid, $question, $sessionIdIn, $workflowSessionId, $transcriptContext);
+                $response = $liveService->query($pid, $question, $sessionIdIn, $workflowSessionId, $transcriptContext, $userId);
 
                 $liveQueryEventId = $voiceScribe->recordLiveQuery(
                     $sessionIdIn,
