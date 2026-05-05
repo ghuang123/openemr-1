@@ -114,6 +114,13 @@ COPY sql/copilot_session.sql \
      sql/copilot_doctor_edits.sql \
      sql/copilot_transcript_quality.sql \
      sql/copilot_live_query_feedback.sql \
+     sql/copilot_extracted_facts.sql \
+     /copilot-sql/
+
+# ── W2 demo data (V8a seed + V8f guideline corpus; idempotent INSERT IGNORE) ──
+COPY sql/seed_copilot_demo_data.sql \
+     sql/copilot_guideline_chunks.sql \
+     sql/seed_copilot_guidelines.sql \
      /copilot-sql/
 
 # ── Verification script ───────────────────────────────────────────────────────
