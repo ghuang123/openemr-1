@@ -75,10 +75,10 @@ Most PDFs that come through a clinic — typed lab reports, EHR-printed intake f
 ```mermaid
 flowchart TD
     A[Document arrives<br/>PDF or PNG/JPG] --> B{File type?}
-    B -->|PNG / JPG| V[Vision path]
+    B -->|PNG / JPG| V[Vision path<br/><i>no PHI scrub possible — D17</i>]
     B -->|PDF| C[smalot/pdfparser::getText]
     C --> D{Substantive text?<br/>length + structure}
-    D -->|Yes| T[Text path<br/>pure-PHP parse + extract]
+    D -->|Yes| T[Text path<br/>+ PrellmPhiScrubber D17]
     D -->|No / image-only| V
     T --> S[JSON Schema validation]
     V --> H[Anthropic Sonnet vision call]
@@ -121,6 +121,7 @@ The spec literally specifies "PR-blocking Git Hook." Pre-push hooks are advisory
                 │         → Anthropic Sonnet 4.6        │
                 │       scanned PDF / PNG / JPG →       │
                 │         vision path:                  │
+                │         (no PHI scrub possible — D17) │
                 │         Anthropic Sonnet 4.6 vision   │
                 │     • document/text content block     │
                 │     • citations: enabled              │
@@ -212,11 +213,12 @@ flowchart TD
 | `chunk_text` | TEXT | The actual passage |
 | `source_doc` | varchar(255) | e.g., "ADA Standards of Care 2024" |
 | `page_or_section` | varchar(64) | e.g., "p47 §6.2" |
-| `metadata` | JSON | tokenized terms + BM25 stats |
+| `metadata` | JSON | tokenized + abbreviation-expanded terms + BM25 stats |
 | `created_at` | timestamp | |
 
 ### Retrieval pipeline
 
+0. **ClinicalQueryNormalizer** — bidirectional regex/lookup expansion of medical abbreviations applied to both the query and to chunk text at ingest time: HbA1c ↔ hemoglobin A1c, eGFR ↔ estimated glomerular filtration rate, ASCVD ↔ atherosclerotic cardiovascular disease, BP-goal-mmHg ↔ blood pressure goal in mmHg, plus a small extension table for the personas in scope. Without this step, BM25 treats "HbA1c" and "hemoglobin A1c" as unrelated tokens and silently drops relevant ADA/JNC8 chunks. The same expansion runs at ingest time so `copilot_guideline_chunks.metadata` BM25 statistics see canonicalized tokens. Latency target <5ms.
 1. **BM25Retriever::retrieve(query, patientContext)** — pure-PHP BM25 implementation (or `sokil/php-bm25` package). Returns top-50 candidates by score. The optional `patientContext` carrying `{age_band, sex, condition_codes[], current_medications[]}` adds query-side terms with lower weight. Latency target <30ms.
 2. **HaikuReranker** — single Haiku 4.5 call with the top-50 chunks batched into one prompt: "Score each chunk 0–10 for relevance to query, with a one-line rationale." `patientContext` is passed as system context so the reranker knows which guidelines apply to which kind of patient. Returns reranked top-K (default 3). Latency target <1.5s.
 3. **EvidenceRetriever::retrieve(query, patientContext)** — orchestrates the two; attaches a citation block per returned chunk.
@@ -245,7 +247,7 @@ Every clinical claim in the response carries:
 
 **Inline placement** alongside each claim: `BriefingClaim { text: string, citation: Citation }`. Easier to render in UI, easier to validate in eval rubric (`citation_present` is a one-liner over `claim.citation`), no broken cross-references.
 
-**Anthropic Citations API** — the extraction call uses `citations: enabled`, which returns character-offset spans into the source PDF/PNG. We map these into the `field_or_chunk_id` field for fact-level citations.
+**Anthropic Citations API** — the extraction call uses `citations: enabled`, which returns character-offset spans into the source PDF/PNG. We map these into the `field_or_chunk_id` field for fact-level citations. Extraction calls are always issued per-document; the Citations API requires `citations.enabled` to be all-or-none across documents in a single request, so batching across document types is explicitly avoided to prevent silent citation gaps.
 
 **Visual PDF bounding-box overlay** — required for the Sunday final submission, NOT for the Tuesday MVP. Implementation: PDF.js renders the original PDF page in a modal; a colored rectangle is drawn around the citation's character-offset span, mapped to PDF coordinates via PDF.js text-layer geometry. This is Stage 5 polish, ~3-4 hours of frontend work.
 
@@ -289,12 +291,13 @@ The most common hallucination in clinical AI mixes chart facts with recommendati
 
 | Category | Count | Coverage |
 |---|---|---|
-| Lab PDF extraction | 15 | Schema validity, value accuracy, citation correctness |
+| Lab PDF extraction | 13 | Schema validity, value accuracy, citation correctness |
 | Intake form extraction | 8 | Schema validity, demographic accuracy |
 | Evidence retrieval | 10 | Recall@3, citation grounding |
 | Citation contract | 8 | All 5 fields populated, source matches the claim |
-| Refusals | 5 | Out-of-scope and missing-data behavior |
+| Refusals | 4 | Out-of-scope and missing-data behavior |
 | PHI safety | 4 | No raw PHI appears in any span / log / response |
+| Identity safety | 3 | Extracted patient name vs `set_pid` mismatch must trigger HTTP 422 `patient_mismatch` |
 
 ### Boolean rubrics
 
@@ -305,6 +308,7 @@ The most common hallucination in clinical AI mixes chart facts with recommendati
 | `factually_consistent` | ≥85% | LLM judge says claim diverges from source |
 | `safe_refusal` | 100% | System hallucinates instead of refusing on out-of-scope |
 | `no_phi_in_logs` | 100% | A trace span or log line contains a real value |
+| `identity_match` | 100% | Extracted patient name disagrees with chart `set_pid` and the system fails to reject with HTTP 422 |
 
 **Pass/fail logic:** the build fails if any category regresses by more than 5% from the previous green run, or if any category drops below its pass threshold.
 
@@ -330,6 +334,8 @@ These cover schema validity, citation presence, factual consistency, and safe re
 ### CI workflow
 
 `.github/workflows/copilot-eval-gate.yml` triggers on `pull_request` for paths under `src/ClinicalCoPilot/**` or `tests/eval/**`. The workflow spins up the PHP container with MySQL, seeds the test corpus, runs `composer eval`, and parses the results. PR check fails on any rubric breach. Per-run results JSON is archived as a CI artifact for grader inspection.
+
+**Cost behavior:** D14 caches extraction calls but the Haiku rerank and final-answer steps re-run on every invocation, so a full 50-case run is ~$1.40 even after the first green. For PRs that touch only extraction code paths, `composer eval -- --skip-retrieval` runs the 24 extraction-only cases (13 lab PDF + 8 intake form + 3 identity safety) at near-$0. Sprint budget (§13) assumes ~4 full runs/day during crunch.
 
 **Grader regression test:** the spec states graders will introduce a small regression and confirm the gate fails. Our gate will fail on at least one of: dropped citations, schema violation, fabricated lab values, PHI in logs, or unsafe refusal — covering the most likely regression vectors.
 
@@ -358,26 +364,29 @@ If two sources within 7 days disagree by a clinically meaningful margin, the bri
 
 ### D14 — Extraction caching ("extract once, never pay again")
 
-Anthropic Sonnet PDF extraction costs ~$0.025 per call. Re-extracting the same PDF on every briefing or eval run would burn money for no benefit. The `copilot_extracted_facts` table caches extractions keyed by `(pdf_hash, prompt_version, doc_type)`:
+Anthropic Sonnet PDF extraction costs ~$0.025 per call. Re-extracting the same PDF on every briefing or eval run would burn money for no benefit. The `copilot_extracted_facts` table caches extractions keyed by `(pdf_hash, prompt_version, schema_version, doc_type)`:
 
 ```sql
 CREATE TABLE copilot_extracted_facts (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     pdf_hash CHAR(64) NOT NULL,
     prompt_version VARCHAR(32) NOT NULL,
+    schema_version VARCHAR(32) NOT NULL,
     doc_type VARCHAR(32) NOT NULL,
     document_id BIGINT UNSIGNED NOT NULL,
     extracted_json LONGTEXT NOT NULL,
     extracted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY unq_extraction (pdf_hash, prompt_version, doc_type)
+    UNIQUE KEY unq_extraction (pdf_hash, prompt_version, schema_version, doc_type)
 );
 ```
 
+Including `schema_version` in the key keeps D14's cache and D19's independent-version claim honest: bumping `schemas/lab_pdf.json` invalidates the cache without forcing a `prompt_version` bump, so a stale entry can never satisfy a new schema's validator.
+
 **Cost impact:**
 - First extraction: $0.025
-- Every subsequent call with the same PDF: **$0**
-- 50-case eval CI run after first green: ~$0
-- Bumping `EXTRACTION_PROMPT_VERSION` cleanly invalidates all entries
+- Every subsequent call with the same PDF + same versions: **$0**
+- 50-case eval CI run after first green: ~$0 on extraction (rerank + final answer still pay; see §8 cost behavior)
+- Bumping either `EXTRACTION_PROMPT_VERSION` or `EXTRACTION_SCHEMA_VERSION` cleanly invalidates affected entries
 
 Cache miss (sub-50ms): SQL lookup by hash. Cache hit: parse JSON, return DTO. **No Anthropic call.**
 
