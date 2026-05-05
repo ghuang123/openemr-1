@@ -1,0 +1,430 @@
+/**
+ * pdf-citation-modal.js — V8i
+ *
+ * Citation modal — opens when a user clicks a fact chip, fetches the source
+ * PDF, renders the cited page with PDF.js, then asks pdf-bbox-mapper.js to
+ * compute pixel rectangles for the cited region and draws semi-transparent
+ * yellow highlights over them.
+ *
+ * Lifecycle:
+ *   1. Listen for `.cp-fact-chip[data-source-type="lab_pdf"]` (or
+ *      `intake_form`) clicks anywhere in the document.
+ *   2. Lazy-load PDF.js (via CDN if `window.pdfjsLib` is absent) to keep the
+ *      cold panel weight ~0 KB. PDF.js bundle is ~1 MB and only loaded on
+ *      demand.
+ *   3. Fetch the PDF via OpenEMR's existing document-retrieve controller:
+ *        /controller.php?document&retrieve&patient_id=<pid>&document_id=<id>&as_file=false
+ *      (no new endpoint required; ACL is enforced by the existing
+ *      controller).
+ *   4. Render the requested page on a <canvas> sized to fit the modal,
+ *      append the .textLayer (so the bbox-mapper has text-spans to walk),
+ *      then draw the highlight overlay.
+ *
+ * @module pdf-citation-modal
+ */
+
+(function attachCitationModal(global) {
+    'use strict';
+
+    /**
+     * Pinned PDF.js version. We pin a specific build so the bbox geometry
+     * math (pdf-bbox-mapper.js) stays stable across PDF.js minor releases —
+     * text-layer span granularity has changed between 3.x and 4.x.
+     */
+    var PDFJS_VERSION = '4.2.67';
+    var PDFJS_CDN_BASE = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@' + PDFJS_VERSION + '/build/';
+    var PDFJS_SCRIPT = PDFJS_CDN_BASE + 'pdf.min.mjs';
+    var PDFJS_WORKER = PDFJS_CDN_BASE + 'pdf.worker.min.mjs';
+
+    /** Selector that V8c's panel emits for fact chips. */
+    var CHIP_SELECTOR = '.cp-fact-chip';
+
+    /** source_type values that carry a PDF the user can drill into. */
+    var PDF_SOURCE_TYPES = { lab_pdf: true, intake_form: true };
+
+    var pdfjsPromise = null;
+    var initialized = false;
+
+    function init() {
+        if (initialized) {
+            return;
+        }
+        initialized = true;
+        document.addEventListener('click', onChipClick, false);
+        document.addEventListener('keydown', onKeyDown, false);
+        var modal = getModalEl();
+        if (modal) {
+            var closers = modal.querySelectorAll('[data-cp-citation-close]');
+            for (var i = 0; i < closers.length; i += 1) {
+                closers[i].addEventListener('click', closeModal, false);
+            }
+        }
+    }
+
+    function onChipClick(event) {
+        var target = event.target;
+        if (!target || typeof target.closest !== 'function') {
+            return;
+        }
+        var chip = target.closest(CHIP_SELECTOR);
+        if (!chip) {
+            return;
+        }
+        var sourceType = chip.getAttribute('data-source-type') || '';
+        if (!Object.prototype.hasOwnProperty.call(PDF_SOURCE_TYPES, sourceType)) {
+            // Guideline / chart citations have no PDF — let the chip's
+            // default tooltip behavior take over.
+            return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        openModalForChip(chip);
+    }
+
+    function onKeyDown(event) {
+        if (event.key !== 'Escape' && event.keyCode !== 27) {
+            return;
+        }
+        var modal = getModalEl();
+        if (!modal || modal.getAttribute('aria-hidden') === 'true') {
+            return;
+        }
+        closeModal();
+    }
+
+    function openModalForChip(chip) {
+        var modal = getModalEl();
+        if (!modal) {
+            return;
+        }
+        var documentId = chip.getAttribute('data-document-id') || '';
+        var patientId = chip.getAttribute('data-patient-id')
+            || chip.getAttribute('data-pid')
+            || readGlobalPid();
+        var pageRaw = chip.getAttribute('data-page') || '1';
+        var pageNo = Math.max(1, parseInt(pageRaw, 10) || 1);
+        var regionRaw = chip.getAttribute('data-region') || '';
+        var quote = chip.getAttribute('data-quote') || '';
+        var region = (global.OpenEMRCopilotPdfBboxMapper
+            && global.OpenEMRCopilotPdfBboxMapper.parseRegionAttr(regionRaw))
+            || { start: 0, end: 0, quote: quote };
+        if (region && !region.quote && quote) {
+            region.quote = quote;
+        }
+
+        showModal(modal);
+        setField(modal, 'document-id', documentId || '—');
+        setField(modal, 'page-no', String(pageNo));
+        setField(modal, 'quote', quote || (region && region.quote) || '—');
+        setStatus(modal, 'Loading PDF…');
+        clearPdfHost(modal);
+
+        if (!documentId || !patientId) {
+            setStatus(modal, 'Citation missing document_id / patient_id.');
+            return;
+        }
+
+        loadPdfJs()
+            .then(function (pdfjsLib) {
+                return fetchAndRender(pdfjsLib, modal, {
+                    patientId: patientId,
+                    documentId: documentId,
+                    pageNo: pageNo,
+                    region: region,
+                });
+            })
+            .catch(function (err) {
+                setStatus(modal, 'Failed to load citation source. ' + sanitizeError(err));
+            });
+    }
+
+    function fetchAndRender(pdfjsLib, modal, opts) {
+        var url = buildDocumentUrl(opts.patientId, opts.documentId);
+        var loadingTask = pdfjsLib.getDocument({
+            url: url,
+            withCredentials: true,
+            disableAutoFetch: true,
+            disableStream: true,
+        });
+        return loadingTask.promise.then(function (pdf) {
+            var safePageNo = Math.min(opts.pageNo, pdf.numPages);
+            return pdf.getPage(safePageNo).then(function (page) {
+                return renderPage(page, modal, opts.region);
+            });
+        });
+    }
+
+    function renderPage(page, modal, region) {
+        var host = modal.querySelector('[data-cp-field="pdf-host"]');
+        if (!host) {
+            return;
+        }
+        host.innerHTML = '';
+
+        // Compute scale to fit modal width with a sensible cap.
+        var hostWidth = Math.max(320, host.clientWidth || 800);
+        var rawViewport = page.getViewport({ scale: 1 });
+        var scale = Math.min(2.0, hostWidth / rawViewport.width);
+        var viewport = page.getViewport({ scale: scale });
+
+        var canvas = document.createElement('canvas');
+        canvas.className = 'cp-citation-modal__canvas';
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+        canvas.style.width = viewport.width + 'px';
+        canvas.style.height = viewport.height + 'px';
+
+        var textLayer = document.createElement('div');
+        textLayer.className = 'textLayer cp-citation-modal__text-layer';
+        textLayer.style.width = viewport.width + 'px';
+        textLayer.style.height = viewport.height + 'px';
+
+        var bboxLayer = document.createElement('div');
+        bboxLayer.className = 'cp-bbox-layer';
+        bboxLayer.setAttribute('data-cp-field', 'bbox-layer');
+        bboxLayer.style.width = viewport.width + 'px';
+        bboxLayer.style.height = viewport.height + 'px';
+
+        var stage = document.createElement('div');
+        stage.className = 'cp-citation-modal__stage';
+        stage.style.width = viewport.width + 'px';
+        stage.style.height = viewport.height + 'px';
+        stage.appendChild(canvas);
+        stage.appendChild(textLayer);
+        stage.appendChild(bboxLayer);
+        host.appendChild(stage);
+
+        var ctx = canvas.getContext('2d');
+        var renderTask = page.render({ canvasContext: ctx, viewport: viewport });
+
+        return renderTask.promise
+            .then(function () {
+                return page.getTextContent();
+            })
+            .then(function (textContent) {
+                return renderTextLayer(textContent, textLayer, viewport);
+            })
+            .then(function () {
+                return drawBbox(modal, textLayer, bboxLayer, region);
+            });
+    }
+
+    function renderTextLayer(textContent, container, viewport) {
+        var pdfjsLib = global.pdfjsLib;
+        if (!pdfjsLib) {
+            return Promise.resolve();
+        }
+        // PDF.js 4.x exposes a TextLayer class.
+        if (typeof pdfjsLib.TextLayer === 'function') {
+            var tl = new pdfjsLib.TextLayer({
+                textContentSource: textContent,
+                container: container,
+                viewport: viewport,
+            });
+            var rendered = tl.render();
+            return Promise.resolve(rendered);
+        }
+        // Fallback for older builds (e.g. 3.x renderTextLayer helper).
+        if (typeof pdfjsLib.renderTextLayer === 'function') {
+            return pdfjsLib.renderTextLayer({
+                textContentSource: textContent,
+                container: container,
+                viewport: viewport,
+            }).promise;
+        }
+        // Last-resort manual render: emit minimal spans so the bbox-mapper
+        // still has text-spans to walk (geometry will be approximate).
+        var items = textContent.items || [];
+        for (var i = 0; i < items.length; i += 1) {
+            var span = document.createElement('span');
+            span.textContent = items[i].str || '';
+            container.appendChild(span);
+        }
+        return Promise.resolve();
+    }
+
+    function drawBbox(modal, textLayer, bboxLayer, region) {
+        var mapper = global.OpenEMRCopilotPdfBboxMapper;
+        if (!mapper) {
+            setStatus(modal, 'Bbox mapper missing; PDF rendered without highlight.');
+            return;
+        }
+        var result = mapper.mapRegionToRects(region, textLayer, {});
+        bboxLayer.innerHTML = '';
+        if (result.mode === 'page_only' || result.rects.length === 0) {
+            var pageHighlight = document.createElement('div');
+            pageHighlight.className = 'cp-bbox-layer__page-only';
+            pageHighlight.setAttribute('data-cp-bbox-mode', 'page_only');
+            bboxLayer.appendChild(pageHighlight);
+            setStatus(
+                modal,
+                'Highlighted whole page (offset → bbox mapping unavailable for this PDF).'
+            );
+            return;
+        }
+        for (var i = 0; i < result.rects.length; i += 1) {
+            var r = result.rects[i];
+            var rect = document.createElement('div');
+            rect.className = 'cp-bbox-layer__rect';
+            rect.setAttribute('data-cp-bbox-mode', result.mode);
+            rect.style.left = Math.max(0, r.left) + 'px';
+            rect.style.top = Math.max(0, r.top) + 'px';
+            rect.style.width = Math.max(2, r.width) + 'px';
+            rect.style.height = Math.max(2, r.height) + 'px';
+            bboxLayer.appendChild(rect);
+        }
+        var label = result.mode === 'offsets'
+            ? 'Highlight from character offsets.'
+            : 'Highlight from quote-substring fallback.';
+        setStatus(modal, label);
+    }
+
+    function loadPdfJs() {
+        if (global.pdfjsLib) {
+            return Promise.resolve(global.pdfjsLib);
+        }
+        if (pdfjsPromise) {
+            return pdfjsPromise;
+        }
+        pdfjsPromise = new Promise(function (resolve, reject) {
+            // Prefer ESM import when available — PDF.js 4.x ships .mjs only.
+            if (typeof global.import === 'function') {
+                // legacy non-spec import shim — never used in real browsers
+                // but kept for symmetry with module bundlers.
+                global.import(PDFJS_SCRIPT).then(handleEsm).catch(reject);
+                return;
+            }
+            // Use a dynamic <script type="module"> to load the ESM bundle
+            // and re-expose pdfjsLib globally.
+            var script = document.createElement('script');
+            script.type = 'module';
+            script.text = ''
+                + 'import * as pdfjsLib from ' + JSON.stringify(PDFJS_SCRIPT) + ';\n'
+                + 'window.pdfjsLib = pdfjsLib;\n'
+                + 'pdfjsLib.GlobalWorkerOptions.workerSrc = ' + JSON.stringify(PDFJS_WORKER) + ';\n'
+                + 'window.dispatchEvent(new CustomEvent("cp-pdfjs-ready"));\n';
+            window.addEventListener('cp-pdfjs-ready', function ready() {
+                window.removeEventListener('cp-pdfjs-ready', ready, false);
+                if (global.pdfjsLib) {
+                    resolve(global.pdfjsLib);
+                } else {
+                    reject(new Error('PDF.js failed to expose pdfjsLib'));
+                }
+            }, false);
+            // Failure: timer + error handler
+            setTimeout(function () {
+                if (!global.pdfjsLib) {
+                    reject(new Error('PDF.js load timed out'));
+                }
+            }, 15000);
+            document.head.appendChild(script);
+        });
+        return pdfjsPromise;
+    }
+
+    function handleEsm(mod) {
+        if (mod && mod.GlobalWorkerOptions) {
+            mod.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
+            global.pdfjsLib = mod;
+            return mod;
+        }
+        throw new Error('PDF.js ESM import returned unexpected shape');
+    }
+
+    function buildDocumentUrl(patientId, documentId) {
+        var base = (global.top && global.top.webroot_url) || '';
+        if (!base && global.webroot_url) {
+            base = global.webroot_url;
+        }
+        // OpenEMR's existing document-retrieve endpoint enforces ACL +
+        // patient ownership via C_Document::retrieve_action(). No new
+        // endpoint required — and reusing this means this modal works as
+        // soon as a logged-in clinician has chart access.
+        var qs = '?document&retrieve'
+            + '&patient_id=' + encodeURIComponent(String(patientId))
+            + '&document_id=' + encodeURIComponent(String(documentId))
+            + '&as_file=false'
+            + '&original_file=true'
+            + '&disable_exit=false';
+        return (base || '') + '/controller.php' + qs;
+    }
+
+    function readGlobalPid() {
+        // OpenEMR stores the active pid in `top.set_pid_called_with` in
+        // some flows, or as a hidden form value. The modal accepts pid
+        // explicitly via data-attr; this is just a polite fallback.
+        try {
+            if (global.top && typeof global.top.set_pid_called_with === 'string') {
+                return global.top.set_pid_called_with;
+            }
+        } catch (_err) { /* cross-origin frame */ }
+        var hidden = document.querySelector('input[name="pid"]');
+        if (hidden && hidden.value) {
+            return hidden.value;
+        }
+        return '';
+    }
+
+    function showModal(modal) {
+        modal.removeAttribute('hidden');
+        modal.setAttribute('aria-hidden', 'false');
+        document.body.classList.add('cp-citation-modal-open');
+    }
+
+    function closeModal() {
+        var modal = getModalEl();
+        if (!modal) {
+            return;
+        }
+        modal.setAttribute('hidden', '');
+        modal.setAttribute('aria-hidden', 'true');
+        document.body.classList.remove('cp-citation-modal-open');
+        clearPdfHost(modal);
+    }
+
+    function clearPdfHost(modal) {
+        var host = modal.querySelector('[data-cp-field="pdf-host"]');
+        if (host) {
+            host.innerHTML = '';
+        }
+    }
+
+    function setField(modal, name, value) {
+        var el = modal.querySelector('[data-cp-field="' + name + '"]');
+        if (el) {
+            el.textContent = value;
+        }
+    }
+
+    function setStatus(modal, text) {
+        var el = modal.querySelector('[data-cp-field="status"]');
+        if (el) {
+            el.textContent = text;
+        }
+    }
+
+    function getModalEl() {
+        return document.getElementById('cp-citation-modal');
+    }
+
+    function sanitizeError(err) {
+        if (!err) {
+            return '';
+        }
+        // Never expose raw error messages — they may leak internal paths.
+        return '(see browser console for details)';
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init, false);
+    } else {
+        init();
+    }
+
+    global.OpenEMRCopilotCitationModal = {
+        open: openModalForChip,
+        close: closeModal,
+        _loadPdfJs: loadPdfJs,
+        _PDFJS_VERSION: PDFJS_VERSION,
+    };
+}(typeof window !== 'undefined' ? window : globalThis));
