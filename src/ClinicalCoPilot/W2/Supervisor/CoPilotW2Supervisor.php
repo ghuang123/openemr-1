@@ -1,0 +1,370 @@
+<?php
+
+/**
+ * CoPilotW2Supervisor — PHP-native supervisor for the W2 worker graph.
+ *
+ * Implements W2_ARCHITECTURE.md §5 with the explicit handoff structure the
+ * spec requires: extraction → (conditional) retrieval → synthesis. Every
+ * handoff is a Langfuse child span under the parent `w2.supervisor` span.
+ *
+ * **Iteration cap (D16) is structural, not runtime.** The supervisor has no
+ * `while` loop. The route shape is fully determined by `SupervisorContext`
+ * inputs and a single `if`/`match` block for the conditional retrieval.
+ * The maximum number of LLM-invoking handoffs per request is therefore
+ * bounded by the source code itself — extraction (≤1 per doc, but the
+ * supervisor processes a bounded list passed in), retrieval (≤1), synthesis
+ * (always 1). Adding a fourth LLM-invoking step requires adding a new
+ * RoutingDecision case AND a new dispatch site, which is reviewable as one
+ * structural change.
+ *
+ * **PHI discipline.** Span attributes carry only metadata: handoff type,
+ * decision reason (closed enum), latency, document/fact counts. Doctor
+ * questions are present on the supervisor's input but never traverse into
+ * span attributes — only a SHA-256-truncated hash is recorded for trace
+ * correlation. Extracted values, lab results, and chart fragments NEVER
+ * enter span attributes.
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    Grace Huang <gracexiyuan@gmail.com>
+ * @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+declare(strict_types=1);
+
+namespace OpenEMR\ClinicalCoPilot\W2\Supervisor;
+
+use OpenEMR\ClinicalCoPilot\Observability\ObservabilityServiceInterface;
+use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
+use OpenEMR\ClinicalCoPilot\W2\Retriever\RetrievalResult;
+use OpenEMR\ClinicalCoPilot\W2\Retriever\RetrieverInterface;
+use OpenEMR\ClinicalCoPilot\W2\Synthesis\BriefingSynthesizerInterface;
+use OpenEMR\ClinicalCoPilot\W2\Synthesis\SynthesisResult;
+use Psr\Clock\ClockInterface;
+use Psr\Log\LoggerInterface;
+
+final class CoPilotW2Supervisor
+{
+    /**
+     * Hard upper bound on LLM-invoking handoffs per request. Enforced
+     * structurally by the run() method; this constant is asserted in the
+     * isolated test suite as a documentation of the invariant.
+     */
+    public const MAX_LLM_CALLS_PER_REQUEST = 3;
+
+    /**
+     * The Langfuse parent span name that brackets one supervisor run.
+     * Children are produced by RoutingDecision::childSpanName().
+     */
+    public const PARENT_SPAN_NAME = 'w2.supervisor';
+
+    public function __construct(
+        private readonly IntakeExtractorPort $extractor,
+        private readonly RetrieverInterface $retriever,
+        private readonly BriefingSynthesizerInterface $synthesizer,
+        private readonly ObservabilityServiceInterface $observability,
+        private readonly LoggerInterface $logger,
+        private readonly ClockInterface $clock,
+    ) {}
+
+    /**
+     * Executes one supervisor turn. Always wraps the run in a
+     * `w2.supervisor` parent span; emits child spans for every handoff
+     * (extractor, retriever, synthesis).
+     *
+     * @return SupervisorRunResult Outcome of the run including the rendered
+     *                             briefing, the retriever output (when used),
+     *                             and the ordered handoff trail used by the
+     *                             eval harness and tests to assert routing.
+     */
+    public function run(SupervisorContext $context): SupervisorRunResult
+    {
+        // The parent span owns the handoff trail; nested calls under it become
+        // child spans through the observability service. Returning the result
+        // through the trace callback keeps the span boundary tight around
+        // the actual work. The trace() return type is `mixed` (it must accept
+        // any callable result); we narrow back to SupervisorRunResult with an
+        // assert because the callback unconditionally returns one.
+        $traced = $this->observability->trace(
+            self::PARENT_SPAN_NAME,
+            function () use ($context): SupervisorRunResult {
+                return $this->dispatch($context);
+            },
+            [
+                'openemr.copilot.w2.pid'                => $context->pid,
+                'openemr.copilot.w2.has_question'       => $context->hasDoctorQuestion(),
+                'openemr.copilot.w2.has_abnormal_labs'  => $context->hasAbnormalChartLabs,
+                'openemr.copilot.w2.unextracted_count'  => count($context->unextractedDocuments),
+                'openemr.copilot.w2.just_uploaded_doc'  => $context->justUploadedDocId ?? 0,
+                'openemr.copilot.w2.question_hash'      => $this->questionHash($context->doctorQuestion),
+            ],
+        );
+        assert($traced instanceof SupervisorRunResult);
+        return $traced;
+    }
+
+    /**
+     * The structurally bounded routing core. Strictly sequential; no loops
+     * other than a foreach over the caller-supplied document list (whose
+     * length is itself an input bound, not an emergent runtime quantity).
+     *
+     * Order is fixed:
+     *   1. Extraction handoff (always logged; LLM cost iff there are
+     *      unextracted docs).
+     *   2. Retrieval handoff (always logged; LLM cost iff
+     *      requiresGuidelineRetrieval()).
+     *   3. Synthesis handoff (always logged; always LLM-costed).
+     *
+     * @return SupervisorRunResult
+     */
+    private function dispatch(SupervisorContext $context): SupervisorRunResult
+    {
+        /** @var list<HandoffEvent> $handoffs */
+        $handoffs = [];
+
+        // ------------------------------------------------------------------
+        // Step 1: extraction handoff
+        // ------------------------------------------------------------------
+        $extractionDecision = count($context->unextractedDocuments) > 0
+            ? RoutingDecision::EXTRACTION_DOCS_PENDING
+            : RoutingDecision::EXTRACTION_ALL_CACHED;
+
+        $extractionStart = $this->nowMs();
+        /** @var list<ExtractedFacts> $extractedFacts */
+        $extractedFacts = [];
+
+        if ($extractionDecision === RoutingDecision::EXTRACTION_DOCS_PENDING) {
+            $tracedFacts = $this->observability->trace(
+                $extractionDecision->childSpanName(),
+                function () use ($context): array {
+                    /** @var list<ExtractedFacts> $facts */
+                    $facts = [];
+                    foreach ($context->unextractedDocuments as $doc) {
+                        $facts[] = $this->extractor->extract(
+                            filePath: $doc->filePath,
+                            docType: $doc->docType,
+                            documentId: $doc->documentId,
+                            pid: $context->pid,
+                        );
+                    }
+                    return $facts;
+                },
+                [
+                    'openemr.copilot.w2.handoff_type'    => $extractionDecision->targetWorker(),
+                    'openemr.copilot.w2.decision_reason' => $extractionDecision->value,
+                    'openemr.copilot.w2.documents'       => count($context->unextractedDocuments),
+                ],
+            );
+            assert(is_array($tracedFacts));
+            /** @var list<ExtractedFacts> $tracedFacts */
+            $extractedFacts = $tracedFacts;
+        }
+
+        $handoffs[] = new HandoffEvent(
+            parentSpanName: self::PARENT_SPAN_NAME,
+            childSpanName: $extractionDecision->childSpanName(),
+            decision: $extractionDecision,
+            latencyMs: $this->nowMs() - $extractionStart,
+            downstreamSpanId: $this->observability->currentTraceId(),
+            documentsProcessed: count($context->unextractedDocuments),
+            factsProduced: $this->totalFactCount($extractedFacts),
+        );
+
+        $this->logHandoff($handoffs[count($handoffs) - 1]);
+
+        // ------------------------------------------------------------------
+        // Step 2: retrieval handoff (conditional, but always logged)
+        // ------------------------------------------------------------------
+        $retrievalDecision = match (true) {
+            $context->hasAbnormalChartLabs    => RoutingDecision::RETRIEVAL_ABNORMAL_VALUES,
+            $context->hasDoctorQuestion()     => RoutingDecision::RETRIEVAL_DOCTOR_QUESTION,
+            default                            => RoutingDecision::RETRIEVAL_SKIPPED,
+        };
+
+        $retrievalStart = $this->nowMs();
+        $retrievalResult = null;
+
+        if ($retrievalDecision !== RoutingDecision::RETRIEVAL_SKIPPED) {
+            $query = $this->buildRetrievalQuery($context, $extractedFacts);
+            $tracedRetrieval = $this->observability->trace(
+                $retrievalDecision->childSpanName(),
+                fn (): RetrievalResult => $this->retriever->retrieve(
+                    query: $query,
+                    extractedFacts: $extractedFacts,
+                ),
+                [
+                    'openemr.copilot.w2.handoff_type'    => $retrievalDecision->targetWorker(),
+                    'openemr.copilot.w2.decision_reason' => $retrievalDecision->value,
+                ],
+            );
+            assert($tracedRetrieval instanceof RetrievalResult);
+            $retrievalResult = $tracedRetrieval;
+        }
+
+        $handoffs[] = new HandoffEvent(
+            parentSpanName: self::PARENT_SPAN_NAME,
+            childSpanName: $retrievalDecision->childSpanName(),
+            decision: $retrievalDecision,
+            latencyMs: $this->nowMs() - $retrievalStart,
+            downstreamSpanId: $this->observability->currentTraceId(),
+            documentsProcessed: 0,
+            factsProduced: $retrievalResult?->chunkCount() ?? 0,
+        );
+
+        $this->logHandoff($handoffs[count($handoffs) - 1]);
+
+        // ------------------------------------------------------------------
+        // Step 3: synthesis handoff (always)
+        // ------------------------------------------------------------------
+        $synthesisDecision = RoutingDecision::SYNTHESIS_READY_TO_ANSWER;
+        $synthesisStart = $this->nowMs();
+
+        $tracedSynthesis = $this->observability->trace(
+            $synthesisDecision->childSpanName(),
+            fn (): SynthesisResult => $this->synthesizer->synthesize(
+                pid: $context->pid,
+                doctorQuestion: $context->doctorQuestion,
+                extractedFacts: $extractedFacts,
+                retrieval: $retrievalResult,
+            ),
+            [
+                'openemr.copilot.w2.handoff_type'    => $synthesisDecision->targetWorker(),
+                'openemr.copilot.w2.decision_reason' => $synthesisDecision->value,
+            ],
+        );
+        assert($tracedSynthesis instanceof SynthesisResult);
+        $synthesis = $tracedSynthesis;
+
+        $handoffs[] = new HandoffEvent(
+            parentSpanName: self::PARENT_SPAN_NAME,
+            childSpanName: $synthesisDecision->childSpanName(),
+            decision: $synthesisDecision,
+            latencyMs: $this->nowMs() - $synthesisStart,
+            downstreamSpanId: $this->observability->currentTraceId(),
+            documentsProcessed: 0,
+            factsProduced: 1,
+        );
+
+        $this->logHandoff($handoffs[count($handoffs) - 1]);
+
+        // Final assertion of D16 (defensive guard — see class docblock).
+        // Counts handoffs that consume an LLM call. Should never exceed 3.
+        $llmCalls = $this->countLlmCalls($handoffs);
+        $this->observability->setCurrentSpanAttributes([
+            'openemr.copilot.w2.llm_call_count' => $llmCalls,
+            'openemr.copilot.w2.handoff_count'  => count($handoffs),
+        ]);
+        if ($llmCalls > self::MAX_LLM_CALLS_PER_REQUEST) {
+            // Unreachable by construction — but if a future refactor
+            // accidentally adds a fourth LLM-invoking step, this fails fast.
+            throw new \LogicException(
+                'CoPilotW2Supervisor: D16 invariant violated — '
+                . $llmCalls . ' LLM calls > cap of ' . self::MAX_LLM_CALLS_PER_REQUEST
+            );
+        }
+
+        return new SupervisorRunResult(
+            synthesis: $synthesis,
+            extractedFacts: $extractedFacts,
+            retrieval: $retrievalResult,
+            handoffs: $handoffs,
+        );
+    }
+
+    /**
+     * Builds the retrieval query string. When the doctor asked an explicit
+     * question, that is the query; otherwise the query is synthesised from
+     * the patient's freshly-extracted abnormal facts so the BM25 pass has
+     * something tokenisable. Pure function over the inputs.
+     *
+     * @param list<ExtractedFacts> $extractedFacts
+     */
+    private function buildRetrievalQuery(
+        SupervisorContext $context,
+        array $extractedFacts,
+    ): string {
+        if ($context->hasDoctorQuestion()) {
+            // Already non-null and non-empty per hasDoctorQuestion().
+            return (string) $context->doctorQuestion;
+        }
+        // Abnormal-labs path: build a query from lab test names so BM25 can
+        // pull guideline chunks for the abnormal markers without exposing
+        // patient identifiers. Names only, no values.
+        $names = [];
+        foreach ($extractedFacts as $facts) {
+            if ($facts->docType !== ExtractedFacts::DOC_TYPE_LAB_PDF) {
+                continue;
+            }
+            foreach ($facts->labTests() as $test) {
+                $name = $test['test_name'] ?? null;
+                if (is_string($name) && $name !== '') {
+                    $names[] = $name;
+                }
+            }
+        }
+        return $names === []
+            ? 'preventive care guidelines for adult patient'
+            : implode(' ', array_unique($names));
+    }
+
+    /**
+     * Returns the SHA-256 hex digest (truncated to 12 chars) of the doctor
+     * question, or null when there is no question. Hash-only so trace
+     * attributes never carry the raw question text.
+     */
+    private function questionHash(?string $question): ?string
+    {
+        if ($question === null || trim($question) === '') {
+            return null;
+        }
+        return substr(hash('sha256', $question), 0, 12);
+    }
+
+    /**
+     * Counts handoffs that consume an LLM call. Used both for span tagging
+     * and the D16 defensive guard at the end of dispatch().
+     *
+     * @param list<HandoffEvent> $handoffs
+     */
+    private function countLlmCalls(array $handoffs): int
+    {
+        $count = 0;
+        foreach ($handoffs as $h) {
+            if ($h->decision->consumesLlmCall()) {
+                $count++;
+            }
+        }
+        return $count;
+    }
+
+    /**
+     * @param list<ExtractedFacts> $facts
+     */
+    private function totalFactCount(array $facts): int
+    {
+        $total = 0;
+        foreach ($facts as $f) {
+            $total += $f->factCount;
+        }
+        return $total;
+    }
+
+    private function logHandoff(HandoffEvent $event): void
+    {
+        $this->logger->info('W2: supervisor.handoff', [
+            'parent_span'      => $event->parentSpanName,
+            'child_span'       => $event->childSpanName,
+            'decision_reason'  => $event->decision->value,
+            'latency_ms'       => round($event->latencyMs, 3),
+            'documents'        => $event->documentsProcessed,
+            'facts'            => $event->factsProduced,
+            'consumes_llm'     => $event->decision->consumesLlmCall(),
+        ]);
+    }
+
+    private function nowMs(): float
+    {
+        return (float) $this->clock->now()->format('U.u') * 1000.0;
+    }
+}

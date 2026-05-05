@@ -1,0 +1,112 @@
+<?php
+
+/**
+ * RoutingDecision — closed enum of supervisor routing outcomes.
+ *
+ * Every handoff the supervisor logs carries one of these reasons. Keeping the
+ * set closed means Langfuse facets, log filters, and the eval rubric can rely
+ * on a finite vocabulary; new reasons require a code change (and a coupled
+ * update to the rubric) rather than appearing organically in production.
+ *
+ * **Why an enum, not a string constant.** D16 ("iteration cap = 3 LLM calls")
+ * is a structural invariant of the supervisor. Encoding routing reasons as a
+ * unit enum lets PHPStan exhaustively check the `match` expressions in the
+ * supervisor: adding a new case forces every consumer to handle it. A string
+ * would silently flow through.
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    Grace Huang <gracexiyuan@gmail.com>
+ * @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+declare(strict_types=1);
+
+namespace OpenEMR\ClinicalCoPilot\W2\Supervisor;
+
+enum RoutingDecision: string
+{
+    /**
+     * Extraction handoff fires because at least one document attached to the
+     * patient has no matching ExtractedFacts row in the D14 cache.
+     */
+    case EXTRACTION_DOCS_PENDING = 'extraction.docs_pending';
+
+    /**
+     * Extraction handoff is skipped because every attached document has a
+     * cached extraction (D14 hit). The supervisor still emits a span for
+     * symmetry — auditability over micro-optimization.
+     */
+    case EXTRACTION_ALL_CACHED = 'extraction.all_cached';
+
+    /**
+     * Retrieval handoff fires because the chart contains at least one lab
+     * result flagged abnormal by the lab system or the extractor.
+     */
+    case RETRIEVAL_ABNORMAL_VALUES = 'retrieval.abnormal_values';
+
+    /**
+     * Retrieval handoff fires because the doctor asked an explicit clinical
+     * question, which by spec implies a guideline lookup.
+     */
+    case RETRIEVAL_DOCTOR_QUESTION = 'retrieval.doctor_question';
+
+    /**
+     * Retrieval is skipped: no abnormal values AND no doctor question. The
+     * synthesis path proceeds with chart context only. This is the cheapest
+     * path through the graph (2 LLM calls).
+     */
+    case RETRIEVAL_SKIPPED = 'retrieval.skipped';
+
+    /**
+     * Synthesis handoff — always fires last. The W1 CoPilotService receives
+     * extracted facts and (optionally) the retrieval result and produces the
+     * final BriefingResponse.
+     */
+    case SYNTHESIS_READY_TO_ANSWER = 'synthesis.ready_to_answer';
+
+    /**
+     * Returns the worker target this decision routes work to. Used to populate
+     * the `target_worker` span attribute and to drive the parent→child span
+     * naming convention (`w2.extractor` / `w2.retriever` / `w2.synthesis`).
+     */
+    public function targetWorker(): string
+    {
+        return match ($this) {
+            self::EXTRACTION_DOCS_PENDING,
+            self::EXTRACTION_ALL_CACHED       => 'extractor',
+            self::RETRIEVAL_ABNORMAL_VALUES,
+            self::RETRIEVAL_DOCTOR_QUESTION,
+            self::RETRIEVAL_SKIPPED           => 'retriever',
+            self::SYNTHESIS_READY_TO_ANSWER   => 'synthesis',
+        };
+    }
+
+    /**
+     * Returns the canonical Langfuse child-span name for this routing
+     * decision. Aligns with W2_ARCHITECTURE.md §5: parent `w2.supervisor`,
+     * children `w2.extractor`, `w2.retriever`, `w2.synthesis`.
+     */
+    public function childSpanName(): string
+    {
+        return 'w2.' . $this->targetWorker();
+    }
+
+    /**
+     * True if this decision corresponds to an LLM-invoking step. Used by the
+     * iteration-cap accounting: extractor + retriever + synthesis = 3 calls
+     * max. A skipped retrieval is logged but does NOT count against the cap.
+     */
+    public function consumesLlmCall(): bool
+    {
+        return match ($this) {
+            self::EXTRACTION_DOCS_PENDING,
+            self::RETRIEVAL_ABNORMAL_VALUES,
+            self::RETRIEVAL_DOCTOR_QUESTION,
+            self::SYNTHESIS_READY_TO_ANSWER => true,
+            self::EXTRACTION_ALL_CACHED,
+            self::RETRIEVAL_SKIPPED         => false,
+        };
+    }
+}
