@@ -123,6 +123,8 @@
                 if (panel.classList.contains('cp-open') && !SourcesController._opened) {
                     SourcesController._opened = true;
                     SourcesController.load();
+                } else if (!panel.classList.contains('cp-open')) {
+                    SourcesController._opened = false;
                 }
             });
             observer.observe(panel, { attributes: true, attributeFilter: ['class'] });

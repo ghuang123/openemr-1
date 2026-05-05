@@ -178,7 +178,7 @@ final class VerificationLayer
                 kind: ClaimFlagKind::NoEncounterBaseline,
                 domain: ClaimFlagDomain::Encounter,
                 recordId: null,
-                reason: 'No prior visit records found in this chart.',
+                reason: 'No prior visit records found in this chart; avoid comparison claims.',
             );
         }
 

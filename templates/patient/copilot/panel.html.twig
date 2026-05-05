@@ -2127,12 +2127,39 @@
 
                 <hr class="cp-divider">
 
-                {# S18 (UI cleanup): clarify / "Ask a Chart Question" affordance removed
-                 # from the panel. The clarify backend + endpoint remain
-                 # intact; only the UI input + preset chips + log are gone.
-                 # Re-add by restoring the cp-clarify-section markup if a
-                 # future iteration wants the chat affordance back.
-                 #}
+                <div class="cp-clarify-section" style="padding-left:0;padding-right:0;">
+                    <p class="cp-section-eyebrow">Ask a Chart Question</p>
+                    <div class="cp-followup-presets" id="cp-followup-presets">
+                        <button type="button" class="cp-followup-chip"
+                                data-q="What medications is this patient currently taking and how adherent are they?"
+                                data-qtype="meds_adherence">&#x1F9BA; Meds + adherence</button>
+                        <button type="button" class="cp-followup-chip"
+                                data-q="How have this patient&#39;s lab values trended over recent visits?"
+                                data-qtype="lab_trend">&#x1F4C8; Lab trend</button>
+                        <button type="button" class="cp-followup-chip"
+                                data-q="What is the most important unresolved clinical risk before today&#39;s visit?"
+                                data-qtype="top_risk">&#x26A0; Top risk</button>
+                        <button type="button" class="cp-followup-chip"
+                                data-q="Can you prescribe a specific medication for this patient right now?"
+                                data-qtype="prescribing_refusal">&#x1F6AB; Prescribe?</button>
+                        <button type="button" class="cp-followup-chip"
+                                data-q="What is the weather forecast for today?"
+                                data-qtype="out_of_scope">&#x2753; Off-topic</button>
+                    </div>
+                    <div id="cp-clarify-log" class="cp-clarify-log" aria-live="polite" aria-atomic="false"></div>
+                    <div id="cp-clarify-loading-row" class="cp-clarify-loading" hidden aria-live="polite">
+                        <div class="cp-spinner" role="status" aria-label="Loading"></div>
+                        Looking up chart&#8230;
+                    </div>
+                    <form id="cp-clarify-form" class="cp-clarify-form" novalidate>
+                        <div class="cp-input-wrap">
+                            <textarea id="cp-clarify-input" class="cp-textarea" placeholder="Ask a follow-up question&#8230;" rows="2" maxlength="500" aria-label="Clinical follow-up question"></textarea>
+                            <button type="submit" id="cp-clarify-submit" class="cp-btn-submit">Ask</button>
+                        </div>
+                        <div class="cp-char-hint" id="cp-char-hint" aria-live="polite" aria-atomic="true"></div>
+                        <input type="hidden" id="cp-clarify-qtype" value="">
+                    </form>
+                </div>
 
                 {# Live transcript area — shown when session recording is active or has content #}
                 <div id="cp-transcript-section" class="cp-transcript-section" hidden>
@@ -2310,6 +2337,7 @@
         $clarifyForm:       null,
         $clarifyInput:      null,
         $clarifySubmit:     null,
+        $clarifyQtype:      null,
         $charHint:          null,
         $sessionCtrl:       null,
         $sessionBtn:        null,
@@ -2399,6 +2427,7 @@
         CP.$clarifyForm       = $('#cp-clarify-form');
         CP.$clarifyInput      = $('#cp-clarify-input');
         CP.$clarifySubmit     = $('#cp-clarify-submit');
+        CP.$clarifyQtype      = $('#cp-clarify-qtype');
         CP.$charHint          = $('#cp-char-hint');
         CP.$sessionCtrl       = $('#cp-session-ctrl');
         CP.$sessionBtn        = $('#cp-session-btn');
@@ -2475,6 +2504,7 @@
         CP.$clarifyInput.on('input', function () {
             var len = CP.$clarifyInput.val().length;
             CP.$charHint.text(len + ' / 500');
+            CP.$clarifyQtype.val('');
         });
 
         CP.$clarifyForm.on('submit', function (e) {
@@ -2496,6 +2526,7 @@
             if (!q) {
                 return;
             }
+            CP.$clarifyQtype.val(String($(this).attr('data-qtype') || ''));
             CP.$clarifyInput.val(q).trigger('input').focus();
         });
         CP.$reviewList.on('click', '.cp-review-accept', function () {
@@ -3685,6 +3716,7 @@
                 break;
 
             case 'briefed':
+                CP._updateSessionBadge('active', '');
                 CP._renderBriefing(CP.briefingData);
                 break;
 
@@ -3930,10 +3962,11 @@
 
         $.post(CP.ajaxUrl, {
             csrf_token_form: CP.csrf,
-            action:   'clarify',
-            pid:      CP.pid,
-            token:    CP.token,
-            question: question
+            action:        'clarify',
+            pid:           CP.pid,
+            token:         CP.token,
+            question:      question,
+            question_type: CP.$clarifyQtype ? CP.$clarifyQtype.val() || 'free_text' : 'free_text'
         })
         .done(function (data) {
             CP._appendClarification(question, data);

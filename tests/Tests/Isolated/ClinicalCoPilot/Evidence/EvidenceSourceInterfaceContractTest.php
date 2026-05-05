@@ -67,9 +67,14 @@ final class StubbedEvidenceAssembler extends EvidenceAssembler
         return null;
     }
 
-    protected function fetchClinicalReminders(int $pid): array
+    public function fetchClinicalReminders(int $pid): array
     {
         return [];
+    }
+
+    protected function fetchPatientAgeAndSex(int $pid): array
+    {
+        return [null, null];
     }
 
     public function fetchRecentLabs(int $pid): array
@@ -82,17 +87,17 @@ final class StubbedEvidenceAssembler extends EvidenceAssembler
         return [];
     }
 
-    protected function fetchFamilyHistory(int $pid): array
+    public function fetchFamilyHistory(int $pid): array
     {
         return [];
     }
 
-    protected function fetchSocialHistory(int $pid): ?array
+    public function fetchSocialHistory(int $pid): ?array
     {
         return null;
     }
 
-    protected function fetchProcedures(int $pid): array
+    public function fetchProcedures(int $pid): array
     {
         return [];
     }

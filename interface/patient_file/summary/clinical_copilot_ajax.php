@@ -324,7 +324,17 @@ try {
                     ['max_question_chars' => COPILOT_MAX_CLARIFY_QUESTION_CHARS]
                 );
             }
-            echo json_encode($service->clarify($token, $userId, $pid, $question)->toArray());
+            $questionTypeAllowList = [
+                'meds_adherence',
+                'lab_trend',
+                'top_risk',
+                'prescribing_refusal',
+                'out_of_scope',
+                'free_text',
+            ];
+            $rawQuestionType = is_string($_POST['question_type'] ?? null) ? $_POST['question_type'] : '';
+            $questionType    = in_array($rawQuestionType, $questionTypeAllowList, true) ? $rawQuestionType : '';
+            echo json_encode($service->clarify($token, $userId, $pid, $question, $questionType)->toArray());
             break;
 
         // ── Session recording persistence ─────────────────────────────────
