@@ -40,8 +40,11 @@ final class IntakeExtractor
 {
     /**
      * Bumping this constant cleanly invalidates the D14 cache.
+     * v1.1 — added explicit per-object field-list rules to prevent the model
+     *        from borrowing rxnorm_code/snomed_code across object types
+     *        (intake form, observed on scanned PNGs).
      */
-    public const PROMPT_VERSION = 'v1';
+    public const PROMPT_VERSION = 'v1.1';
 
     private const TOOL_NAME_LAB_PDF     = 'submit_lab_extraction';
     private const TOOL_NAME_INTAKE_FORM = 'submit_intake_extraction';
@@ -67,7 +70,15 @@ final class IntakeExtractor
         . "   \"unsure\"), set `ambiguity_flag: true` on that allergy/finding row. NEVER auto-confirm.\n"
         . "4. NKDA: if the patient explicitly states no known drug allergies, return ONE allergy row with\n"
         . "   substance=\"NKDA\" and snomed_code=\"409137002\". An empty allergies array means \"not asked\".\n"
-        . "5. SCHEMA: conform exactly to the tool input_schema.\n\n"
+        . "5. SCHEMA STRICTNESS: each object must contain ONLY the fields listed for THAT object in the\n"
+        . "   tool input_schema. Do NOT borrow fields from sibling objects. Common mistakes to avoid:\n"
+        . "   - Allergies have `substance`, `reaction`, `severity`, `onset`, `snomed_code`, `ambiguity_flag`,\n"
+        . "     `citation` — and ONLY those. Do NOT add `rxnorm_code` to an allergy.\n"
+        . "   - Medications have `name`, `dose`, `route_frequency`, `started`, `rxnorm_code`, `reason`,\n"
+        . "     `citation`. Do NOT add `snomed_code` to a medication.\n"
+        . "   - Family history has `relation`, `condition`, `snomed_code`, `onset_age`, `status`, `citation`.\n"
+        . "   - Active problems have `condition`, `icd10_code`, `snomed_code`, `onset`, `status`, `citation`.\n"
+        . "   When in doubt, OMIT the field rather than add an unlisted one.\n\n"
         . "Submit the result by calling the tool. Do not write a free-text reply.";
 
     public function __construct(
