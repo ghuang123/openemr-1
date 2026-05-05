@@ -227,31 +227,6 @@ $ignoreErrors[] = [
     'path' => __DIR__ . '/../../library/maviq_phone_api.php',
 ];
 $ignoreErrors[] = [
-    'message' => '#^Raw curl_\\* function curl_error\\(\\) is forbidden\\. Use GuzzleHttp\\\\Client or OpenEMR\\\\Common\\\\Http\\\\oeHttp instead\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Llm/OpenRouterClient.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Raw curl_\\* function curl_exec\\(\\) is forbidden\\. Use GuzzleHttp\\\\Client or OpenEMR\\\\Common\\\\Http\\\\oeHttp instead\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Llm/OpenRouterClient.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Raw curl_\\* function curl_getinfo\\(\\) is forbidden\\. Use GuzzleHttp\\\\Client or OpenEMR\\\\Common\\\\Http\\\\oeHttp instead\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Llm/OpenRouterClient.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Raw curl_\\* function curl_init\\(\\) is forbidden\\. Use GuzzleHttp\\\\Client or OpenEMR\\\\Common\\\\Http\\\\oeHttp instead\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Llm/OpenRouterClient.php',
-];
-$ignoreErrors[] = [
-    'message' => '#^Raw curl_\\* function curl_setopt_array\\(\\) is forbidden\\. Use GuzzleHttp\\\\Client or OpenEMR\\\\Common\\\\Http\\\\oeHttp instead\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../src/ClinicalCoPilot/Llm/OpenRouterClient.php',
-];
-$ignoreErrors[] = [
     'message' => '#^Raw curl_\\* function curl_close\\(\\) is forbidden\\. Use GuzzleHttp\\\\Client or OpenEMR\\\\Common\\\\Http\\\\oeHttp instead\\.$#',
     'count' => 1,
     'path' => __DIR__ . '/../../src/ClinicalCoPilot/Observability/LangfuseScoreEmitter.php',

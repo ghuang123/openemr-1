@@ -46,14 +46,14 @@ Speaker notes:
 
 ## Slide 5 — LLM Strategy
 
-- OpenRouter adapter with model configurability
-- Local validation on free model path first
-- Safety does not depend on one provider
+- Anthropic Messages API with model configurability via `COPILOT_MODEL`
+- Verification + post-generation validation gate every model output
+- Safety does not depend on the model — the guards are deterministic
 
 Speaker notes:
-- We validated behavior before moving to paid model tiers.
-- Model can change; verification and validation guards stay constant.
-- This gives us cost flexibility and lower lock-in.
+- We picked Anthropic for the BAA-eligible production path and tool-forcing structured output.
+- Model can be swapped via env var; verification and validation guards stay constant.
+- The deterministic guards keep behaviour reproducible across model versions.
 
 ## Slide 6 — Tooling and Data
 

@@ -49,9 +49,9 @@ These must already be set; the deploy assumes them.
 | Var | Required? | Purpose | Notes |
 |---|---|---|---|
 | `COPILOT_SESSION_KEY` | **Yes — fail-closed** | HMAC signing key for co-pilot tokens | If missing, Co-Pilot returns 503 with `ERR_CONFIG_MISSING` at first request |
-| `OPENROUTER_API_KEY` | **Yes** for cloud LLM path | OpenRouter credential | If missing, briefing returns 503 |
-| `COPILOT_MODEL` | Optional | Override default model | Defaults to `deepseek/deepseek-chat`; current Railway override: `meta-llama/llama-3.3-8b-instruct:free` |
-| `COPILOT_LLM_BASE_URL` | Optional | Custom LLM endpoint | If unset, uses OpenRouter |
+| `ANTHROPIC_API_KEY` | **Yes** for cloud LLM path | Anthropic Messages API credential | If missing, briefing returns 503 |
+| `COPILOT_MODEL` | Optional | Override default model | Defaults to `claude-sonnet-4-6`. Use the bare Anthropic model id (no `anthropic/` prefix); legacy values with the prefix are still normalised by `AnthropicClient` |
+| `COPILOT_LLM_BASE_URL` | Optional | Custom LLM endpoint | If unset, calls `https://api.anthropic.com/v1/messages` directly. Set only for local testing against an Anthropic-compatible mock |
 | `COPILOT_LANGFUSE_ENABLED` | `1` if tracing enabled | Tracing toggle | Demo posture: `1` with Langfuse Cloud (synthetic data only). Production-PHI posture: `1` with Cloud HIPAA tier under BAA |
 | `LANGFUSE_HOST` | When `COPILOT_LANGFUSE_ENABLED=1` | Langfuse endpoint | Three options: `https://cloud.langfuse.com` (EU regular), `https://us.cloud.langfuse.com` (US regular), `https://hipaa.cloud.langfuse.com` (HIPAA tier — requires BAA), or `http://langfuse-web:3000` (self-host on same Docker network) |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_OTEL_ENDPOINT` | When `COPILOT_LANGFUSE_ENABLED=1` | Langfuse credentials + OTel ingestion endpoint | Generate keys per project in the Langfuse UI. `LANGFUSE_OTEL_ENDPOINT` is `${LANGFUSE_HOST}/api/public/otel/v1/traces` |
@@ -128,7 +128,7 @@ traffic back.
 | Caveat | Impact | Mitigation |
 |---|---|---|
 | Cached briefings from before this deploy may not have `clinician_actions` field | UI defaults to empty list; cards stay hidden — no error | The JS guards with `Array.isArray(...)` |
-| OpenRouter rate limits primary model | Auto-fallback to Haiku triggers; trace records actual model used | None needed; this is by design |
+| Anthropic rate limits the configured model (429) | `AnthropicClient` raises `CoPilotException`; controller renders `PostGenerationValidator`'s deterministic three-section fallback so the doctor sees a degraded-mode briefing rather than an error; trace records the failed model | None needed; the deterministic fallback is by design. Watch Langfuse for sustained 429 rate and adjust account limits if it persists. |
 | Langfuse exporter temporarily unavailable | Traces/scores may be delayed or missing for affected requests | Check Railway logs for `ClinicalCoPilot` observability warnings, then re-run a briefing/clarify smoke |
 | First request after cold deploy is slow | Initial briefing latency higher than steady-state | Acceptable; subsequent requests are within latency targets |
 | Database state drift between Railway and local | Persona data may differ | Re-run seed if needed (see `docker/copilot-start.sh`) |

@@ -28,7 +28,7 @@ Any **one** of the following is an incident:
 | LLM output containing identifiers that should not have left OpenEMR | Bundle leak |
 | Unauthorized access to OpenEMR or Langfuse infrastructure | Direct security breach |
 | Loss or theft of a device with deployment credentials | Credential exposure |
-| Third-party (Railway, OpenRouter, Langfuse, model provider) breach disclosure | Supply-chain breach |
+| Third-party (Railway, Langfuse, Anthropic) breach disclosure | Supply-chain breach |
 | Verifier or post-validator regression allowing unsafe output to ship | Safety regression |
 | `LoggingSafetyGate` regression that allows the Co-Pilot to boot in unsafe posture | Safety regression |
 | Synthetic-data exfiltration via misconfigured network | Pre-pilot rehearsal |
@@ -119,7 +119,7 @@ first paying customer.
 ### Unauthorized external access
 1. Revoke all credentials for the affected environment immediately.
 2. Snapshot infra state (deployment hashes, env-var versions) as evidence.
-3. Force-reissue all keys: OpenRouter, Langfuse, Railway, OpenEMR admin.
+3. Force-reissue all keys: Anthropic, Langfuse, Railway, OpenEMR admin.
 4. Identify access vector; patch.
 5. Forensic review of audit logs for lateral movement.
 

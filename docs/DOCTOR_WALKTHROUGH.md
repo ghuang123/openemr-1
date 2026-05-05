@@ -59,7 +59,7 @@ flowchart TD
 flowchart LR
     A[EvidenceAssembler] --> B[VerificationLayer]
     B --> C[VerifiedBundle + ClaimFlags]
-    C --> D[LLM via OpenRouter]
+    C --> D[Anthropic Messages API]
     D --> E[PostGenerationValidator]
     E --> F{Violations?}
     F -- No --> G[LLM output]
@@ -97,7 +97,7 @@ flowchart LR
 | | **[B] VerificationLayer** runs 5 rules. Produces `ClaimFlag`s: `MissingTemporalData` for Lisinopril; `MissingReactionDetail` for Penicillin. Each flag carries a `suggestedPatientQuestion`. `VerifiedBundle.status = supported_with_uncertainty`. |
 | | **[C] BriefingCache** computes `SHA-256(bundle) + prompt_v3`. Cache miss (first open today). |
 | | **[D] PromptRegistry** assembles input: system prompt (instructions only) + user prompt (`CHART DATA` block including evidence + the suggestedPatientQuestion list). |
-| | **[E] LLM call** — OpenRouter → DeepSeek. ~2.6 s. Returns prose: *"Brenda is currently taking Lisinopril 10 mg. Penicillin causes hives. Compared to last visit, A1c has worsened to 8.4% as of 2026-02-14."* |
+| | **[E] LLM call** — Anthropic Messages API → `claude-sonnet-4-6`. ~2.6 s. Returns prose: *"Brenda is currently taking Lisinopril 10 mg. Penicillin causes hives. Compared to last visit, A1c has worsened to 8.4% as of 2026-02-14."* |
 | | **[F] PostGenerationValidator** runs 13 rules over the output: |
 | | • Rule 1 fires (`ActiveMedicationAssertion`): "currently taking" + Lisinopril is `MissingTemporalData`. Action: *"Confirm dosing and start dates with patient for: Lisinopril. Update chart."* |
 | | • Rule 2 fires (`UndocumentedReactionAssertion`): "Penicillin causes hives" + reaction is null. Action: *"Document the actual reaction for allergy 'Penicillin' with patient. Update chart."* |
@@ -248,14 +248,18 @@ the way out. Token is past its 5-minute TTL.
 `InvalidSessionException`. Panel shows "Session expired — re-open Co-Pilot
 to continue." The fix is one click; no chart data leaked, no zombie token.
 
-### 9. OpenRouter returns 429
+### 9. Anthropic Messages API returns 429
 
-**Scenario:** Primary model (DeepSeek) is rate-limited.
+**Scenario:** The configured model (`claude-sonnet-4-6`) is rate-limited
+upstream.
 
-**System response:** `OpenRouterClient` automatically retries with the
-configured fallback (`anthropic/claude-haiku-4-5`). The user sees a
-slightly different latency profile but no error. Trace records
-`model_id` of the actual model used, so cost attribution is accurate.
+**System response:** `AnthropicClient` raises a `CoPilotException` with
+the HTTP code; the controller routes through `PostGenerationValidator`'s
+deterministic fallback so the panel still renders the same three-section
+shape (TODAY / ATTENTION / KEY CONTEXT) using the verified bundle alone.
+The doctor sees a degraded-mode marker on the trust rail; the trace
+records the failed model and the fallback path so cost and reliability
+attribution stay honest.
 
 ### 10. Langfuse instance unreachable
 

@@ -96,7 +96,7 @@ deterministic fallback, no clinician action.
 | Co-Pilot boots in unsafe logging posture | System | `LoggingSafetyGate::check()` blocks boot if `audit_events_query=1` or `api_log_option=2` | Manual + production smoke | Co-Pilot returns 503 until ops fixes |
 | Browser forwards reusable session cookie | System | HMAC co-pilot token (5 min TTL, bound to user+pid); `PHPSESSID` never forwarded | `SessionManagerTest` (full coverage) | Token validated server-side |
 | Trace captures PHI | System | Whitelisted-only OTel attribute contract | `OpenTelemetryObservabilityServiceTest` | Convention enforced by review; structural enforcement on roadmap |
-| LLM provider rate-limits primary model | System | `OpenRouterClient` automatic fallback on 429/5xx | (covered by client tests) | Trace records actual model used |
+| LLM provider rate-limits primary model | System | `AnthropicClient` surfaces a `CoPilotException` on 429/5xx; controller renders the deterministic-fallback briefing so the doctor never sees a degraded layout | (covered by validator fallback tests) | Trace records the failed model and the fallback path |
 | Token expires mid-visit | System | `CoPilotSessionManager::validate()` throws `InvalidSessionException` | `SessionManagerTest::testExpiredTokenRejected` | UI: "Session expired — re-open Co-Pilot" |
 | Co-Pilot config missing | System | `clinical_copilot_ajax.php` fails closed if `COPILOT_SESSION_KEY` unset | Manual | 503 with `ERR_CONFIG_MISSING` |
 
@@ -137,7 +137,7 @@ deterministic fallback, no clinician action.
 |---|---|---|
 | Isolated (PHPUnit) | `composer phpunit-isolated -- --filter ClinicalCoPilot` | All rules, helpers, DTOs (117 tests) |
 | Twig compilation | `composer phpunit-isolated -- --filter Twig` | Every `.twig` template in the repo (281 tests) |
-| Live eval | `composer phpunit -- --group live` | Source grounding, uncertainty preservation, scope, pipeline integrity (gated by `OPENROUTER_API_KEY`) |
+| Live eval | `composer phpunit -- --group live` | Source grounding, uncertainty preservation, scope, pipeline integrity (gated by `ANTHROPIC_API_KEY`) |
 | Phpstan (level 10) | `composer phpstan -- src/ClinicalCoPilot/` | Types in changed files |
 | CI gating | `.github/workflows/copilot-eval.yml` | Per-PR isolated job + daily live-eval job |
 

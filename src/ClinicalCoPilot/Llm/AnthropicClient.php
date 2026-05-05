@@ -54,9 +54,9 @@ final class AnthropicClient
             ? rtrim($baseUrl, '/') . '/messages'
             : self::ANTHROPIC_URL;
 
-        // Normalize env-var model IDs that still carry the OpenRouter
+        // Normalize env-var model IDs that still carry a provider-routed
         // "anthropic/" prefix (e.g. "anthropic/claude-sonnet-4.6" →
-        // "claude-sonnet-4-6") so old Railway variables keep working.
+        // "claude-sonnet-4-6") so legacy Railway variables keep working.
         $raw = $model !== '' ? $model : self::DEFAULT_MODEL;
         $raw = preg_replace('#^anthropic/#', '', $raw) ?? $raw;
         $raw = str_replace('.', '-', $raw);

@@ -3,11 +3,11 @@
 /**
  * JsonSchemaValidatorTest — covers the structured-shape validator (S12).
  *
- * The validator is the second line of defense behind the OpenRouter
- * `response_format: {type: "json_schema"}` envelope. The schema constrains
- * what providers emit; this validator catches malformed payloads when (a)
- * the provider doesn't honour structured output, (b) decoding fails, or
- * (c) downstream code mutates the payload.
+ * The validator is the second line of defense behind the Anthropic Messages
+ * API tool-forcing envelope. The tool input_schema constrains what the model
+ * emits; this validator catches malformed payloads when (a) the model doesn't
+ * honour the schema, (b) decoding fails, or (c) downstream code mutates the
+ * payload.
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org

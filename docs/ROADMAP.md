@@ -23,8 +23,9 @@ The Clinical Co-Pilot is a research prototype:
 - Observability: Langfuse Cloud (regular tier, `cloud.langfuse.com`) for
   the synthetic-data demo; self-host compose ready in repo as a
   documented alternative for environments that cannot use Cloud
-- LLM access via OpenRouter to DeepSeek (primary) and Anthropic Haiku
-  (fallback) — both API-key authenticated, no PHI sent in current build
+- LLM access via the Anthropic Messages API directly (default model
+  `claude-sonnet-4-6`) — API-key authenticated, no PHI sent in current
+  build, no third-party LLM router in the path
 - Architecture is HIPAA-shaped (whitelist trace contract, patient-neutral
   bundle, HMAC tokens, LoggingSafetyGate, deterministic verification +
   validation) but **no BAAs are signed** with any vendor
@@ -41,25 +42,26 @@ right state to deploy against a covered entity, and that is by design.
 Each subsection describes what changes when we move from research
 prototype to a system a buyer would acquire and deploy.
 
-### 2.1 LLM provider — replace OpenRouter with direct BAA-covered providers
+### 2.1 LLM provider — sign the Anthropic BAA
 
-**Today:** `OpenRouterClient` routes to DeepSeek and Anthropic via
-OpenRouter's API. Convenient for development; **OpenRouter does not
-offer a BAA**, so this path cannot carry PHI.
+**Today:** `AnthropicClient` is the only LLM client and it calls the
+Anthropic Messages API directly (default model `claude-sonnet-4-6`,
+configurable via `COPILOT_MODEL`). The previous OpenRouter routing layer
+has been removed from the codebase. No third-party LLM router sits in
+the path; cost is computed deterministically from token counts × the
+published Anthropic pricing.
 
 **For production:**
-- Direct integration with Anthropic Messages API (BAA available for
-  sales-assisted Enterprise; covers the Messages API, not Workbench /
-  Console / Free / Pro / Max / Team plans)
-- Optional second provider behind the same client interface for failover
-  diversity (AWS Bedrock or Azure OpenAI both offer BAAs)
-- Drop OpenRouter from the production code path; keep it for development
-  only
+- Sign Anthropic Enterprise BAA (covers the Messages API; does not cover
+  Workbench / Console / Free / Pro / Max / Team plans)
+- Optional second provider behind a shared interface for failover
+  diversity (AWS Bedrock or Azure OpenAI both offer BAAs); not needed
+  for the demo posture
 
-**Why the architecture supports this cleanly:** the LLM client is
-already a thin interface (`OpenRouterClient` is one implementation).
-Swapping in a direct Anthropic client is a contained change. The
-verifier, validator, and prompt registry do not change.
+**Why the architecture supports this cleanly:** the LLM call site is
+the only place a provider lives. Adding a second BAA-covered provider
+behind the same surface is a contained change; the verifier, validator,
+and prompt registry do not change.
 
 ### 2.2 Observability — switch to Langfuse Cloud HIPAA tier under BAA
 
@@ -282,9 +284,9 @@ The 2.x sections cite real vendor terms, not estimates. Sources:
 - [Anthropic BAA for Commercial Customers](https://privacy.claude.com/en/articles/8114513-business-associate-agreements-baa-for-commercial-customers)
   — sales-assisted Enterprise; Messages API covered; not Workbench /
   Console / Free / Pro / Max / Team plans
-- [OpenRouter data retention](https://char.com/blog/openrouter-data-retention-policy/)
-  — confirmed: OpenRouter does not offer a BAA; production must use
-  direct provider integrations
+- OpenRouter was removed from the codebase in W2 — the previously cited
+  data-retention reference is left out by intent; the production path
+  now talks to Anthropic directly
 - [HHS-ONC HTI-1 final rule](https://www.ropesgray.com/en/insights/alerts/2023/12/hhs-onc-finalizes-rule-with-new-requirements-for-use-of-ai-in-certified-health-it)
   — Decision Support Interface (DSI) criterion replaces CDS, covers
   predictive AI; AI transparency requirements effective Jan 2026
