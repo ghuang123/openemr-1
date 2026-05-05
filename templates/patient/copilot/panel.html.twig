@@ -1092,6 +1092,7 @@
     color: var(--cp-teal);
 }
 .cp-insight-help {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1109,6 +1110,56 @@
     cursor: help;
 }
 .cp-insight-help:hover { color: var(--cp-teal); border-color: var(--cp-teal); }
+/* Custom CSS-driven tooltip — bypasses native browser title attribute,
+   which Chrome misrenders when the button text is "?". Always shows the
+   data-tooltip content on hover, no native delay, dark pill above icon. */
+.cp-insight-help[data-tooltip]::after {
+    content: attr(data-tooltip);
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+    background: #1f2a37;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.45;
+    letter-spacing: normal;
+    text-transform: none;
+    padding: 6px 9px;
+    border-radius: 4px;
+    white-space: normal;
+    width: max-content;
+    max-width: 240px;
+    text-align: left;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 120ms, visibility 120ms;
+    z-index: 50;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+}
+.cp-insight-help[data-tooltip]::before {
+    content: '';
+    position: absolute;
+    bottom: calc(100% + 1px);
+    left: 50%;
+    transform: translateX(-50%);
+    border: 5px solid transparent;
+    border-top-color: #1f2a37;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 120ms, visibility 120ms;
+    z-index: 50;
+}
+.cp-insight-help:hover[data-tooltip]::after,
+.cp-insight-help:focus[data-tooltip]::after,
+.cp-insight-help:hover[data-tooltip]::before,
+.cp-insight-help:focus[data-tooltip]::before {
+    opacity: 1;
+    visibility: visible;
+}
 .cp-insight-status {
     flex: 0 0 auto;
     margin-left: 6px;
@@ -2616,7 +2667,20 @@
         if (!CP._recognition) { return; }
         if (!CP._confirmRecordingConsent()) { return; }
         CP._sessionActive            = true;
-        CP._sessionText              = '';
+        /* Preserve prior session transcript (Option A): if there's already
+         * text from an earlier session in this visit, append a labelled
+         * divider before the new session's text starts streaming in. New
+         * session content from STT/Whisper appends to CP._sessionText after
+         * this point, so the visible transcript shows the whole visit. */
+        if (CP._sessionText && CP._sessionText.trim() !== '') {
+            CP._priorSessionCount = (CP._priorSessionCount || 1) + 1;
+            var ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            CP._sessionText = CP._sessionText.replace(/\s+$/, '')
+                + '\n\n— Session ' + CP._priorSessionCount + ' (' + ts + ') —\n\n';
+        } else {
+            CP._sessionText        = '';
+            CP._priorSessionCount  = 1;
+        }
         CP._sessionSecs              = 0;
         CP._sessionFinalEventCount   = 0;
         CP._activeRecordingSessionId = null;
@@ -2634,7 +2698,12 @@
         CP.$reviewEmpty.prop('hidden', true);
 
         CP.$transcriptSection.prop('hidden', false);
+        /* Re-render the transcript area with the preserved (or empty) text
+         * so the divider is visible immediately, before any new STT lands. */
         CP.$transcript.empty();
+        if (CP._sessionText) {
+            CP.$transcript.append($('<span>').text(CP._sessionText));
+        }
         CP.$liveQaSection.prop('hidden', true);
         CP.$qaAnswers.empty();
         CP.$liveQaMeta.empty();
@@ -3358,7 +3427,8 @@
 
         var $li = $('<li class="cp-insight-item' + statusClass + '" data-insight-id="' + ins.insight_event_id + '"></li>');
         var $kind = $('<span class="cp-insight-kind cp-insight-kind--' + kind + '"></span>').text(kind);
-        var $help = $('<button type="button" class="cp-insight-help" aria-label="What do these buttons do?">?</button>').attr('title', helpText);
+        var $help = $('<button type="button" class="cp-insight-help" aria-label="What do these buttons do?">?</button>')
+            .attr('data-tooltip', helpText);
         var categoryLabel = {'problem': '→ Problems', 'medication': '→ Medications', 'allergy': '→ Allergies', 'note': '→ Notes'}[ins.chart_target_category] || '';
         var $dest = $('<span class="cp-insight-dest"></span>').text(categoryLabel);
         var $text  = $('<p class="cp-insight-text"></p>').text(ins.text || '');
