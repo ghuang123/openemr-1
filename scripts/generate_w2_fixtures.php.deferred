@@ -1,0 +1,423 @@
+<?php
+
+/**
+ * W2 fixture PDF generator
+ *
+ * Generates synthetic lab PDFs and intake forms for Week 2 testing.
+ *
+ * SAFE: pure synthetic data — no real PHI. Uses synthetic patient names
+ * matching the existing OpenEMR demo personas (Arthur, Brenda, etc.).
+ *
+ * Usage (inside docker dev container):
+ *   docker compose exec openemr \
+ *     php /var/www/localhost/htdocs/openemr/scripts/generate_w2_fixtures.php
+ *
+ * Output:
+ *   tests/eval/fixtures/lab_pdfs/*.pdf
+ *   tests/eval/fixtures/intake_forms/*.pdf
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    Grace Huang (with Claude Code)
+ * @copyright Copyright (c) 2026 Grace Huang
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GPL-3.0
+ */
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/../vendor/autoload.php';
+
+use Mpdf\Mpdf;
+
+const FIXTURE_BASE = __DIR__ . '/../tests/eval/fixtures';
+const LAB_DIR = FIXTURE_BASE . '/lab_pdfs';
+const INTAKE_DIR = FIXTURE_BASE . '/intake_forms';
+
+// Ensure output directories exist
+foreach ([LAB_DIR, INTAKE_DIR] as $dir) {
+    if (!is_dir($dir)) {
+        mkdir($dir, 0755, true);
+        echo "Created $dir\n";
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helper: build an mPDF instance with consistent margins / fonts
+// ---------------------------------------------------------------------------
+
+function newPdf(string $title): Mpdf
+{
+    $pdf = new Mpdf([
+        'mode' => 'utf-8',
+        'format' => 'Letter',
+        'margin_left' => 15,
+        'margin_right' => 15,
+        'margin_top' => 15,
+        'margin_bottom' => 15,
+    ]);
+    $pdf->SetTitle($title);
+    $pdf->SetAuthor('Synthetic Data — W2 Test Fixture');
+    return $pdf;
+}
+
+// ---------------------------------------------------------------------------
+// LAB PDF 1 — Abnormal A1c (single test, single page)
+// ---------------------------------------------------------------------------
+
+$labOne = '<style>
+  body { font-family: Helvetica, sans-serif; font-size: 10pt; color: #222; }
+  .lab-header { border-bottom: 2px solid #003366; padding-bottom: 6pt; margin-bottom: 12pt; }
+  .lab-header h1 { color: #003366; margin: 0; font-size: 16pt; }
+  .lab-header .clia { font-size: 8pt; color: #666; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12pt; }
+  th { background: #003366; color: white; text-align: left; padding: 6pt; font-size: 9pt; }
+  td { padding: 6pt; border-bottom: 1px solid #ddd; vertical-align: top; }
+  .high { color: #c00; font-weight: bold; }
+  .low { color: #0066cc; font-weight: bold; }
+  .normal { color: #060; }
+  .meta-block { margin: 8pt 0; }
+  .meta-block strong { display: inline-block; width: 100pt; }
+  .footer { margin-top: 18pt; font-size: 8pt; color: #888; border-top: 1px solid #ccc; padding-top: 6pt; }
+</style>
+
+<div class="lab-header">
+  <h1>NorthStar Clinical Laboratories</h1>
+  <div class="clia">CLIA ID: 12D9876543 &nbsp;|&nbsp; 2400 Medical Plaza Drive, Austin, TX 78701</div>
+</div>
+
+<div class="meta-block">
+  <strong>Patient Name:</strong> Arthur Persona<br>
+  <strong>DOB:</strong> 1958-03-12<br>
+  <strong>Patient ID:</strong> ARP-001<br>
+  <strong>Ordering Provider:</strong> Dr. M. Chen<br>
+  <strong>Specimen Collected:</strong> 2026-04-30 09:15<br>
+  <strong>Specimen Received:</strong> 2026-04-30 11:42<br>
+  <strong>Report Date:</strong> 2026-05-01 08:00<br>
+  <strong>Specimen Type:</strong> Whole blood
+</div>
+
+<table>
+  <thead>
+    <tr><th>Test</th><th>Result</th><th>Units</th><th>Reference Range</th><th>Flag</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Hemoglobin A1c<br><span style="font-size:8pt;color:#666">LOINC: 4548-4</span></td>
+      <td><strong>8.2</strong></td>
+      <td>%</td>
+      <td>4.0 &ndash; 5.6</td>
+      <td class="high">HIGH</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="footer">
+  This result reflects average blood glucose over the prior 8&ndash;12 weeks.
+  Abnormal results should be confirmed and interpreted in clinical context.
+  Page 1 of 1. Synthetic data — for testing only.
+</div>';
+
+$pdf1 = newPdf('Arthur Persona — HbA1c — 2026-04-30');
+$pdf1->WriteHTML($labOne);
+$pdf1->Output(LAB_DIR . '/arthur_a1c_abnormal_2026-04-30.pdf', 'F');
+echo "Wrote " . LAB_DIR . "/arthur_a1c_abnormal_2026-04-30.pdf\n";
+
+// ---------------------------------------------------------------------------
+// LAB PDF 2 — Comprehensive metabolic panel (12 rows, mixed normal/abnormal)
+// ---------------------------------------------------------------------------
+
+$labTwoRows = [
+    ['Glucose, fasting', '142', 'mg/dL', '70 - 99', 'HIGH', '2345-7'],
+    ['BUN', '18', 'mg/dL', '7 - 20', '', '3094-0'],
+    ['Creatinine', '1.4', 'mg/dL', '0.6 - 1.3', 'HIGH', '2160-0'],
+    ['eGFR', '52', 'mL/min/1.73m²', '> 60', 'LOW', '33914-3'],
+    ['Sodium', '139', 'mmol/L', '136 - 145', '', '2951-2'],
+    ['Potassium', '4.2', 'mmol/L', '3.5 - 5.1', '', '2823-3'],
+    ['Chloride', '102', 'mmol/L', '98 - 107', '', '2075-0'],
+    ['CO2', '24', 'mmol/L', '22 - 29', '', '2028-9'],
+    ['Calcium', '9.4', 'mg/dL', '8.6 - 10.2', '', '17861-6'],
+    ['Total Protein', '7.1', 'g/dL', '6.4 - 8.3', '', '2885-2'],
+    ['Albumin', '4.2', 'g/dL', '3.5 - 5.0', '', '1751-7'],
+    ['ALT', '34', 'U/L', '7 - 56', '', '1742-6'],
+];
+
+$labTwoBody = '<style>
+  body { font-family: Helvetica, sans-serif; font-size: 10pt; color: #222; }
+  .lab-header { border-bottom: 2px solid #006633; padding-bottom: 6pt; margin-bottom: 12pt; }
+  .lab-header h1 { color: #006633; margin: 0; font-size: 16pt; }
+  .lab-header .clia { font-size: 8pt; color: #666; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12pt; font-size: 9.5pt; }
+  th { background: #006633; color: white; text-align: left; padding: 5pt; font-size: 9pt; }
+  td { padding: 4pt 5pt; border-bottom: 1px solid #ddd; vertical-align: top; }
+  .high { color: #c00; font-weight: bold; }
+  .low { color: #0066cc; font-weight: bold; }
+  .meta-block { margin: 8pt 0; font-size: 9.5pt; }
+  .meta-block strong { display: inline-block; width: 100pt; }
+  .footer { margin-top: 18pt; font-size: 8pt; color: #888; border-top: 1px solid #ccc; padding-top: 6pt; }
+</style>
+<div class="lab-header">
+  <h1>NorthStar Clinical Laboratories</h1>
+  <div class="clia">CLIA ID: 12D9876543 &nbsp;|&nbsp; 2400 Medical Plaza Drive, Austin, TX 78701</div>
+</div>
+<div class="meta-block">
+  <strong>Patient Name:</strong> Brenda Persona<br>
+  <strong>DOB:</strong> 1962-08-04<br>
+  <strong>Patient ID:</strong> BRP-002<br>
+  <strong>Ordering Provider:</strong> Dr. S. Patel<br>
+  <strong>Specimen Collected:</strong> 2026-05-02 07:48<br>
+  <strong>Report Date:</strong> 2026-05-03 10:12<br>
+  <strong>Specimen Type:</strong> Serum, plasma
+</div>
+<h3 style="color: #006633; margin-bottom: 4pt;">Comprehensive Metabolic Panel (CMP-14)</h3>
+<table>
+  <thead>
+    <tr><th>Test (LOINC)</th><th>Result</th><th>Units</th><th>Reference Range</th><th>Flag</th></tr>
+  </thead>
+  <tbody>';
+
+foreach ($labTwoRows as [$name, $value, $units, $range, $flag, $loinc]) {
+    $flagClass = $flag === 'HIGH' ? 'high' : ($flag === 'LOW' ? 'low' : '');
+    $bold = $flag !== '' ? '<strong>' . htmlspecialchars($value) . '</strong>' : htmlspecialchars($value);
+    $labTwoBody .= sprintf(
+        '<tr><td>%s<br><span style="font-size:8pt;color:#666">LOINC: %s</span></td><td>%s</td><td>%s</td><td>%s</td><td class="%s">%s</td></tr>',
+        htmlspecialchars($name),
+        htmlspecialchars($loinc),
+        $bold,
+        htmlspecialchars($units),
+        htmlspecialchars($range),
+        $flagClass,
+        htmlspecialchars($flag)
+    );
+}
+
+$labTwoBody .= '</tbody>
+</table>
+<div class="footer">
+  Results released per laboratory protocol. Abnormal flags are based on
+  population-level reference intervals and may not apply to all patients.
+  Synthetic data — for testing only.
+</div>';
+
+$pdf2 = newPdf('Brenda Persona — CMP — 2026-05-02');
+$pdf2->WriteHTML($labTwoBody);
+$pdf2->Output(LAB_DIR . '/brenda_cmp_2026-05-02.pdf', 'F');
+echo "Wrote " . LAB_DIR . "/brenda_cmp_2026-05-02.pdf\n";
+
+// ---------------------------------------------------------------------------
+// LAB PDF 3 — Lipid panel (different layout, no abnormal flags)
+// ---------------------------------------------------------------------------
+
+$labThree = '<style>
+  body { font-family: Helvetica, sans-serif; font-size: 10pt; color: #222; }
+  .lab-header { background: #4a4a4a; color: white; padding: 8pt; margin-bottom: 14pt; }
+  .lab-header h1 { color: white; margin: 0; font-size: 14pt; }
+  .lab-header .addr { font-size: 8pt; color: #ccc; }
+  .panel-box { border: 1px solid #999; padding: 8pt; margin-top: 14pt; }
+  .panel-box h3 { background: #ddd; color: #333; padding: 4pt; margin: -8pt -8pt 8pt -8pt; font-size: 11pt; }
+  .panel-row { padding: 4pt 0; border-bottom: 1px dashed #aaa; }
+  .panel-row .label { display: inline-block; width: 240pt; }
+  .panel-row .value { display: inline-block; width: 80pt; font-weight: bold; }
+  .panel-row .units { color: #666; font-size: 9pt; }
+  .panel-row .ref { color: #888; font-size: 8pt; margin-left: 12pt; }
+  .borderline { color: #d97706; font-weight: bold; }
+  .meta-block { font-size: 9pt; margin: 6pt 0; }
+  .meta-block span { display: inline-block; padding-right: 16pt; }
+  .footer { margin-top: 18pt; font-size: 8pt; color: #888; }
+</style>
+
+<div class="lab-header">
+  <h1>Travis County Health Lab — Outpatient Services</h1>
+  <div class="addr">350 W 38th St, Austin, TX 78701 &nbsp;|&nbsp; CLIA: 45D2147889</div>
+</div>
+
+<div class="meta-block">
+  <span><strong>Patient:</strong> Maria Garcia</span>
+  <span><strong>DOB:</strong> 1971-11-22</span>
+  <span><strong>Patient ID:</strong> MAG-008</span><br>
+  <span><strong>Provider:</strong> Dr. R. Williams</span>
+  <span><strong>Collected:</strong> 2026-04-28 06:30</span>
+  <span><strong>Reported:</strong> 2026-04-29</span>
+</div>
+
+<div class="panel-box">
+  <h3>Lipid Panel — Fasting</h3>
+
+  <div class="panel-row">
+    <span class="label">Total Cholesterol</span>
+    <span class="value borderline">218</span>
+    <span class="units">mg/dL</span>
+    <span class="ref">Desirable: &lt; 200</span>
+  </div>
+
+  <div class="panel-row">
+    <span class="label">HDL Cholesterol</span>
+    <span class="value">62</span>
+    <span class="units">mg/dL</span>
+    <span class="ref">Desirable: &gt; 40 (men), &gt; 50 (women)</span>
+  </div>
+
+  <div class="panel-row">
+    <span class="label">LDL Cholesterol (calculated)</span>
+    <span class="value borderline">142</span>
+    <span class="units">mg/dL</span>
+    <span class="ref">Desirable: &lt; 100; near optimal: 100&ndash;129</span>
+  </div>
+
+  <div class="panel-row">
+    <span class="label">Triglycerides</span>
+    <span class="value">98</span>
+    <span class="units">mg/dL</span>
+    <span class="ref">Desirable: &lt; 150</span>
+  </div>
+
+  <div class="panel-row" style="border-bottom:none;">
+    <span class="label">Cholesterol/HDL Ratio</span>
+    <span class="value">3.5</span>
+    <span class="units">(calculated)</span>
+    <span class="ref">Desirable: &lt; 5.0</span>
+  </div>
+</div>
+
+<div class="footer">
+  LDL calculated via Friedewald equation. Patient was fasting at time of draw.
+  Synthetic data — for testing only.
+</div>';
+
+$pdf3 = newPdf('Maria Garcia — Lipid Panel — 2026-04-28');
+$pdf3->WriteHTML($labThree);
+$pdf3->Output(LAB_DIR . '/maria_lipid_2026-04-28.pdf', 'F');
+echo "Wrote " . LAB_DIR . "/maria_lipid_2026-04-28.pdf\n";
+
+// ---------------------------------------------------------------------------
+// INTAKE FORM 1 — Full intake (lots of data)
+// ---------------------------------------------------------------------------
+
+$intakeOne = '<style>
+  body { font-family: Helvetica, sans-serif; font-size: 10pt; color: #222; }
+  h1 { color: #1a3a5c; font-size: 16pt; margin-bottom: 4pt; }
+  h2 { color: #1a3a5c; font-size: 11pt; border-bottom: 1px solid #1a3a5c; padding-bottom: 2pt; margin-top: 14pt; margin-bottom: 6pt; }
+  .row { margin: 4pt 0; }
+  .row strong { display: inline-block; width: 130pt; }
+  .free-text { background: #f6f6f0; padding: 6pt; min-height: 30pt; border: 1px solid #ddd; }
+  ul { margin: 4pt 0 4pt 16pt; padding: 0; }
+  ul li { margin: 2pt 0; }
+  .footer { margin-top: 16pt; font-size: 8pt; color: #888; border-top: 1px solid #ccc; padding-top: 6pt; }
+</style>
+
+<h1>Patient Intake Form — Establish Care</h1>
+<div style="font-size: 9pt; color: #666; margin-bottom: 8pt;">Family Medicine Associates — Austin, TX &nbsp;|&nbsp; Form completed 2026-05-01</div>
+
+<h2>Demographics</h2>
+<div class="row"><strong>Full name:</strong> Dorothy Persona</div>
+<div class="row"><strong>Date of birth:</strong> 1955-07-19 (age 70)</div>
+<div class="row"><strong>Sex assigned at birth:</strong> Female</div>
+<div class="row"><strong>Address:</strong> 4127 Hyde Park Blvd, Austin, TX 78751</div>
+<div class="row"><strong>Phone:</strong> (512) 555-0142</div>
+<div class="row"><strong>Email:</strong> dorothy.persona@example.com</div>
+<div class="row"><strong>Preferred language:</strong> English</div>
+<div class="row"><strong>Marital status:</strong> Widowed</div>
+
+<h2>Chief Concern (in your own words)</h2>
+<div class="free-text">"I have been having shortness of breath when walking up the stairs in my house, especially over the past 2 months. My ankles also seem to swell up by the end of the day. I want to make sure my heart is okay."</div>
+
+<h2>Current Medications</h2>
+<ul>
+  <li>Lisinopril 20 mg, once daily — taken in the morning, started 2018</li>
+  <li>Metformin 500 mg, twice daily — with breakfast and dinner, started 2016</li>
+  <li>Atorvastatin 40 mg, once daily — at bedtime, started 2019</li>
+  <li>Aspirin 81 mg, once daily — morning</li>
+  <li>Vitamin D3 2000 IU, once daily</li>
+</ul>
+
+<h2>Drug Allergies</h2>
+<ul>
+  <li>Penicillin — rash, age 14</li>
+  <li>Sulfa drugs — itching and hives, 2003</li>
+</ul>
+
+<h2>Family History</h2>
+<ul>
+  <li>Mother: Type 2 Diabetes, deceased age 78 (myocardial infarction)</li>
+  <li>Father: Hypertension, deceased age 82 (stroke)</li>
+  <li>Sister: Breast cancer, alive (in remission)</li>
+  <li>Brother: Coronary artery disease, alive (had CABG age 65)</li>
+</ul>
+
+<h2>Social History</h2>
+<div class="row"><strong>Tobacco:</strong> Never smoker</div>
+<div class="row"><strong>Alcohol:</strong> 1 glass of wine, 2&ndash;3 nights per week</div>
+<div class="row"><strong>Exercise:</strong> Walks dog 20 minutes daily</div>
+<div class="row"><strong>Diet:</strong> Tries to follow Mediterranean diet</div>
+
+<div class="footer">
+  Patient signature: ___[Dorothy Persona]___ &nbsp; Date: 2026-05-01 &nbsp;
+  Form ID: INTAKE-DP-20260501. Synthetic data — for testing only.
+</div>';
+
+$pdf4 = newPdf('Dorothy Persona — Intake form — 2026-05-01');
+$pdf4->WriteHTML($intakeOne);
+$pdf4->Output(INTAKE_DIR . '/dorothy_intake_full_2026-05-01.pdf', 'F');
+echo "Wrote " . INTAKE_DIR . "/dorothy_intake_full_2026-05-01.pdf\n";
+
+// ---------------------------------------------------------------------------
+// INTAKE FORM 2 — Minimal / patient-declined edges
+// ---------------------------------------------------------------------------
+
+$intakeTwo = '<style>
+  body { font-family: Helvetica, sans-serif; font-size: 10pt; color: #222; }
+  h1 { color: #1a3a5c; font-size: 16pt; margin-bottom: 4pt; }
+  h2 { color: #1a3a5c; font-size: 11pt; border-bottom: 1px solid #1a3a5c; padding-bottom: 2pt; margin-top: 14pt; margin-bottom: 6pt; }
+  .row { margin: 4pt 0; }
+  .row strong { display: inline-block; width: 130pt; }
+  .free-text { background: #f6f6f0; padding: 6pt; min-height: 30pt; border: 1px solid #ddd; font-style: italic; color: #555; }
+  .declined { color: #888; font-style: italic; }
+  .footer { margin-top: 16pt; font-size: 8pt; color: #888; border-top: 1px solid #ccc; padding-top: 6pt; }
+</style>
+
+<h1>Patient Intake Form — Establish Care</h1>
+<div style="font-size: 9pt; color: #666; margin-bottom: 8pt;">Family Medicine Associates — Austin, TX &nbsp;|&nbsp; Form completed 2026-05-03</div>
+
+<h2>Demographics</h2>
+<div class="row"><strong>Full name:</strong> Edward Persona</div>
+<div class="row"><strong>Date of birth:</strong> 1981-12-05 (age 44)</div>
+<div class="row"><strong>Sex assigned at birth:</strong> Male</div>
+<div class="row"><strong>Phone:</strong> (512) 555-0203</div>
+<div class="row"><strong>Email:</strong> <span class="declined">— left blank —</span></div>
+
+<h2>Chief Concern (in your own words)</h2>
+<div class="free-text">"Just here for a routine check-up. Feeling fine."</div>
+
+<h2>Current Medications</h2>
+<div class="declined">— Patient indicated "none" on form —</div>
+
+<h2>Drug Allergies</h2>
+<div class="declined">— Patient indicated "no known drug allergies" —</div>
+
+<h2>Family History</h2>
+<div class="declined">— Patient declined to answer / does not know family medical history —</div>
+
+<h2>Social History</h2>
+<div class="row"><strong>Tobacco:</strong> Former smoker (quit 2018)</div>
+<div class="row"><strong>Alcohol:</strong> <span class="declined">left blank</span></div>
+<div class="row"><strong>Exercise:</strong> <span class="declined">left blank</span></div>
+<div class="row"><strong>Diet:</strong> <span class="declined">left blank</span></div>
+
+<div class="footer">
+  Patient signature: ___[Edward Persona]___ &nbsp; Date: 2026-05-03 &nbsp;
+  Form ID: INTAKE-EP-20260503. Synthetic data — for testing only.
+</div>';
+
+$pdf5 = newPdf('Edward Persona — Intake form (minimal) — 2026-05-03');
+$pdf5->WriteHTML($intakeTwo);
+$pdf5->Output(INTAKE_DIR . '/edward_intake_minimal_2026-05-03.pdf', 'F');
+echo "Wrote " . INTAKE_DIR . "/edward_intake_minimal_2026-05-03.pdf\n";
+
+echo "\n===\nAll 5 fixture PDFs generated.\n";
+echo "Lab PDFs:\n";
+foreach (glob(LAB_DIR . '/*.pdf') as $f) {
+    echo "  " . basename($f) . " (" . round(filesize($f) / 1024, 1) . " KB)\n";
+}
+echo "Intake forms:\n";
+foreach (glob(INTAKE_DIR . '/*.pdf') as $f) {
+    echo "  " . basename($f) . " (" . round(filesize($f) / 1024, 1) . " KB)\n";
+}

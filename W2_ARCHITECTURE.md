@@ -12,21 +12,41 @@
 
 Week 1 shipped a single-agent guarded pre-visit briefing pipeline embedded in OpenEMR. **Week 2 adds two capabilities and one gate**:
 
-1. **Multimodal ingestion** — read scanned lab PDFs and intake forms; extract structured facts with character-offset citations
+1. **Multimodal ingestion** — read scanned lab PDFs and intake forms (PDFs and PNGs); extract structured facts with character-offset citations
 2. **Multi-agent routing** — a supervisor + 2 workers (intake-extractor, evidence-retriever) with explicit, inspectable handoffs
 3. **Eval-driven CI** — a 50-case golden set with boolean rubrics, PR-blocking, designed to catch the grader's regression test
 
-The Week 2 flow is a **separate HTTP entry point** that lives alongside the Week 1 single-agent flow. Week 1 behavior is unchanged. All shared infrastructure (evidence assembler, Anthropic client, verification rules, document storage, observability) is reused.
+The Week 2 flow is integrated *into* the existing Week 1 briefing path rather than running alongside it. Documents uploaded via OpenEMR's existing Documents tab are auto-extracted in the background; the briefing pipeline reads the resulting structured facts as another evidence source. Week 1 single-agent briefing semantics are preserved; the briefing just sees more data. All shared infrastructure (evidence assembler, Anthropic client, verification rules, document storage, observability) is reused.
 
-## 2. Why these architectural choices
+## 2. Two corpora, two strategies
+
+The most important architectural distinction in this build:
+
+> **Patient documents are *known specific files*. Guidelines are *unknown ambient knowledge*. The two require fundamentally different strategies.**
+
+| Corpus | Identity at query time | What we do | What we DON'T do |
+|---|---|---|---|
+| **Patient documents** (this lab PDF, that intake form) | Already identified — the user uploaded this exact file | **Direct VLM extraction** with the Anthropic Citations API. Pass the PDF/PNG bytes to Claude Sonnet, get structured JSON back, persist as FHIR Observations. | No embeddings, no vector store, no retrieval. The document is in your hand. |
+| **Clinical guidelines** (ADA, USPSTF, JNC8, GOLD, GINA) | Unknown which paragraph applies | **Hybrid RAG** — BM25 + Haiku reranker over a small chunked corpus. Returns top-K relevant chunks with citations. | No re-extraction. No vectorization of patient data. |
+
+**Why this matters for the architecture defense:** The supervisor + 2 workers structure exists because these are *two genuinely different jobs*. Conflating them — say, vectorizing the patient corpus too — would be over-engineering a problem that doesn't exist. Patient data is never RAG'd. Only guidelines are.
+
+This also resolves an apparent tension in the spec: the spec mandates "supervisor + 2 workers with logged handoffs" *and* describes a workflow where the doctor uploads a single PDF. The supervisor's job is **routing across the two corpora** based on the briefing's needs — not orchestrating a search over the user's own document.
+
+## 3. Why these architectural choices
 
 The Week 2 spec lists several "hard problems": vision extraction without invention, evidence grounding, multi-agent inspectability, eval-driven development, FHIR integrity, HIPAA-minded development. Every architectural decision below is traceable to one of these.
 
-### Choice: keep Week 1 single-agent path; add Week 2 supervisor as a parallel entry point
+### Choice: integrate W2 into the Week 1 briefing path; do not build a parallel UI flow
 
-The Week 1 architecture defense argued that a *single-agent guarded pipeline* is the right shape for synthesis (predictable, auditable, low operational complexity). That argument still holds for the briefing flow. Week 2's document ingestion is a different shape — multi-step routing across heterogeneous documents, with a real "decide what to do next based on extracted state" step. Two flows, one codebase, two intentional architectures.
+OpenEMR's existing Documents tab already provides patient-scoped PDF upload, FHIR `DocumentReference` mapping, and audit-trail support. Building a new upload form inside the Co-Pilot drawer would duplicate functionality and confuse clinicians. Instead:
 
-**Rejected alternatives:** refactor Week 1 into a multi-agent graph (risks breaking the existing demo); collapse Week 1 into one of the supervisor's workers (loses the "single-agent for synthesis" argument).
+1. **Upload event:** doctor uploads a PDF/PNG via OpenEMR's existing Documents tab (no Co-Pilot UI required for this).
+2. **Background extraction:** a job runs `IntakeExtractor` against the new document, persists structured facts to `copilot_extracted_facts`, and links the rows to the originating `DocumentReference`.
+3. **Briefing read path:** when the doctor opens Co-Pilot for a briefing, `EvidenceAssembler` includes the extracted facts as another evidence source alongside chart data. The briefing surfaces them inline with temporal markers ("from lab PDF dated 2026-04-30 — 5 days ago").
+4. **Manual extraction trigger:** for cases where background extraction hasn't run yet, a small "Run extraction" button in the Co-Pilot drawer fires a synchronous extract via the same path. Used by the demo video for visibility.
+
+**Rejected alternatives:** a separate `?action=attach_and_extract` UI flow with its own upload form (duplicates OpenEMR's Documents tab); a fully autonomous agent with no manual fallback (loses demo controllability).
 
 ### Choice: PHP-native supervisor with Langfuse spans, NOT Langflow / LangGraph / Dify
 
@@ -46,94 +66,108 @@ At ~50 guideline chunks, dense retrieval is unnecessary. BM25 is interpretable (
 
 ### Choice: reuse OpenEMR's existing document upload and `Document.class.php`
 
-The spec requires "uploaded documents and derived observations must round-trip through OpenEMR without creating duplicate or untraceable records." OpenEMR already has a `documents` table, a `Document.class.php` library, FHIR `DocumentReference` mappability, and audit-trail support. We persist uploaded PDFs there, derive `Observation` rows linked via `derivedFrom → DocumentReference`, and dedupe by SHA-256 hash. The Co-Pilot UI lists these documents and adds a "run extraction" button — we do **not** introduce a new upload form. This satisfies the round-trip requirement, reuses existing audit machinery, and adds zero net storage surface.
+The spec requires "uploaded documents and derived observations must round-trip through OpenEMR without creating duplicate or untraceable records." OpenEMR already has a `documents` table, a `Document.class.php` library, FHIR `DocumentReference` mappability, and audit-trail support. We persist uploaded PDFs there, derive `Observation` rows linked via `derivedFrom → DocumentReference`, and dedupe by SHA-256 hash. This satisfies the round-trip requirement, reuses existing audit machinery, and adds zero net storage surface.
 
 ### Choice: GitHub Actions PR-blocking eval gate
 
 The spec literally specifies "PR-blocking Git Hook." Pre-push hooks are advisory and bypassable with `--no-verify`. Pre-commit hooks have the same problem. GitHub Actions on `pull_request` is enforceable server-side, integrates with the PR review surface graders will inspect, and matches the regression-test workflow described in the spec.
 
-## 3. Document ingestion flow (Stage 1)
+## 4. FHIR round-trip flow
 
 ```
-HTTP POST /interface/patient_file/summary/clinical_copilot_ajax.php
-  ?action=attach_and_extract
-        │
-        ▼
-┌──────────────────────────────────────┐
-│ CoPilotRestController::attachAndExtract │
-│  - validate session + CSRF (existing)   │
-│  - validate patient pid                 │
-└─────────────┬────────────────────────┘
-              ▼
-┌──────────────────────────────────────┐
-│ CoPilotW2Supervisor::run()           │
-└─────────────┬────────────────────────┘
-              │ always
-              ▼
-┌──────────────────────────────────────┐
-│ IntakeExtractor::extract()           │
-│  - SHA-256 hash → check dedupe       │
-│  - Document.class.php::store()       │
-│  - Anthropic Sonnet 4.6:             │
-│      content: PDF document block     │
-│      citations: enabled              │
-│      response_format: strict schema  │
-│  - JsonSchemaValidator::validate()   │
-│  - persist Observations linked to    │
-│    DocumentReference                 │
-└─────────────┬────────────────────────┘
-              ▼
-       hasAbnormalValues?
-        ┌────┴────┐
-        no        yes
-        │         ▼
-        │   ┌────────────────────────────┐
-        │   │ EvidenceRetriever::retrieve()│
-        │   │  - BM25Retriever top-50    │
-        │   │  - HaikuReranker top-K     │
-        │   │  - return chunks + cites   │
-        │   └────────────┬───────────────┘
-        ▼                ▼
-┌──────────────────────────────────────┐
-│ PostGenerationValidator (14 rules)   │
-│  - all existing W1 safety rules      │
-│  - plus: citation_present check      │
-└─────────────┬────────────────────────┘
-              ▼
-┌──────────────────────────────────────┐
-│ JSON response:                       │
-│  { extracted: {...}, evidence: [...]}│
-│  with inline citations per claim     │
-└──────────────────────────────────────┘
+                           Doctor uploads PDF/PNG
+                       (via existing OpenEMR Documents tab)
+                                    │
+                                    ▼
+                ┌───────────────────────────────────────┐
+                │ Document.class.php::store()           │
+                │   - SHA-256 hash of bytes             │
+                │   - Insert into documents table       │
+                │   - FHIR DocumentReference mapping    │
+                └───────────────────┬───────────────────┘
+                                    │ document_id, hash
+                                    ▼
+                ┌───────────────────────────────────────┐
+                │ Background queue: IntakeExtractor     │
+                │   - Check copilot_extracted_facts     │
+                │     for cache hit (D14)               │
+                │   - If miss: Anthropic Sonnet 4.6     │
+                │     • document content block          │
+                │     • citations: enabled              │
+                │     • response_format: strict schema  │
+                │   - JsonSchemaValidator               │
+                │   - Optional: Tesseract OCR cross-    │
+                │     check (D15, deferred to V6+)      │
+                │   - Persist to copilot_extracted_facts│
+                │   - Persist as FHIR Observations,     │
+                │     each with derivedFrom → DocRef    │
+                └───────────────────┬───────────────────┘
+                                    │
+                                    ▼
+                          (time passes; doc cached)
+                                    │
+                                    ▼
+                       Doctor clicks Co-Pilot → Briefing
+                                    │
+                                    ▼
+                ┌───────────────────────────────────────┐
+                │ EvidenceAssembler                     │
+                │   - chart data (W1 path)              │
+                │   - extracted_facts from new docs     │
+                │   - VerificationLayer (W1, expanded)  │
+                │     • freshness ranking (D13):        │
+                │       most recent value wins per      │
+                │       clinical concept                │
+                └───────────────────┬───────────────────┘
+                                    │ has abnormal facts?
+                            ┌───────┴───────┐
+                            no              yes
+                            │               ▼
+                            │   ┌───────────────────────┐
+                            │   │ EvidenceRetriever      │
+                            │   │ (BM25 + Haiku rerank)  │
+                            │   │ over guideline corpus  │
+                            │   └───────────┬───────────┘
+                            ▼               ▼
+                ┌───────────────────────────────────────┐
+                │ CoPilotService → Anthropic Sonnet     │
+                │   (existing W1 single-agent pipeline) │
+                │ → PostGenerationValidator (14 rules)  │
+                │ → BriefingResponse with inline cites  │
+                └───────────────────┬───────────────────┘
+                                    ▼
+                       Co-Pilot drawer renders briefing
+                       (citations link back to source PDF)
 ```
 
-**Idempotency:** SHA-256 of the uploaded PDF is the natural key. Same hash → return existing DocumentReference + Observations, do not re-extract.
+**Idempotency:** SHA-256 of the uploaded PDF is the natural key. Same hash → return existing DocumentReference + Observations + extracted-facts cache row, do not re-extract.
 
 **Provenance:** every derived `Observation` carries `derivedFrom → DocumentReference`, plus an audit row in `copilot_chart_audit` with model id, prompt version, timestamp, confidence.
 
-## 4. Worker graph (Stage 3)
+**No duplicates** + **no untraceable records** (the spec's "round-trip without creating duplicate or untraceable records") fall directly out of the SHA-256 dedup + the `derivedFrom` linkage.
+
+## 5. Worker graph (Stage 3 supervisor)
 
 ```mermaid
 flowchart TD
-    A[HTTP POST attach_and_extract] --> B{CoPilotW2Supervisor}
-    B -- always --> C[IntakeExtractor Worker]
-    C --> D{hasAbnormalValues?}
-    D -- yes --> E[EvidenceRetriever Worker]
-    D -- no --> F[PostGenerationValidator]
+    A[Briefing request] --> B{CoPilotW2Supervisor}
+    B -- always --> C[EvidenceAssembler<br/>chart + extracted_facts]
+    C --> D{abnormal values<br/>or doctor question?}
+    D -- yes --> E[EvidenceRetriever Worker<br/>BM25 + Haiku rerank]
+    D -- no --> F[CoPilotService W1 path<br/>+ PostGenerationValidator]
     E --> F
-    F --> G[JSON Response with Citations]
+    F --> G[BriefingResponse with citations]
 
-    subgraph "EvidenceRetriever internals"
-      E1[BM25Retriever top-50] --> E2[HaikuReranker top-3]
-      E2 --> E3[Chunks with rationale]
-    end
-
-    E -.uses.-> E1
+    H[Document upload event] --> I[IntakeExtractor Worker<br/>D14 cache → Anthropic + Citations API]
+    I --> J[(copilot_extracted_facts)]
+    J -.read by.-> C
 ```
 
 **Inspectability:** every worker invocation is a Langfuse span (parent: `w2.supervisor`, children: `w2.extractor`, `w2.retriever.bm25`, `w2.retriever.haiku`). Every span carries `model_id`, `latency_ms`, `input_tokens`, `output_tokens`, `confidence`. **No raw extracted values appear in spans** — only schema names, fact counts, and confidence scores.
 
-## 5. RAG design (Stage 2)
+**Spec compliance check:** the "supervisor + 2 workers with explicit handoffs" requirement is satisfied via three logged routing decisions: (a) extraction-needed handoff (synchronous or background), (b) evidence-needed handoff (conditional on abnormal values), (c) ready-to-answer handoff. Each is a distinct Langfuse child span with structured metadata.
+
+## 6. RAG design (Stage 2)
 
 ### Corpus
 
@@ -160,7 +194,7 @@ flowchart TD
 
 To be measured on V4 completion against 5+ representative queries. Target: ≥75% recall@10 on chart-question-to-guideline-chunk matching, after Haiku rerank.
 
-## 6. Citation contract (Section 5 of the spec)
+## 7. Citation contract (Section 5 of the spec)
 
 Every clinical claim in the response carries:
 
@@ -176,11 +210,11 @@ Every clinical claim in the response carries:
 
 **Inline placement** alongside each claim: `BriefingClaim { text: string, citation: Citation }`. Easier to render in UI, easier to validate in eval rubric (`citation_present` is a one-liner over `claim.citation`), no broken cross-references.
 
-**Anthropic Citations API** — the extraction call uses `citations: enabled`, which returns character-offset spans into the source PDF text. We map these into the `field_or_chunk_id` field for fact-level citations.
+**Anthropic Citations API** — the extraction call uses `citations: enabled`, which returns character-offset spans into the source PDF/PNG. We map these into the `field_or_chunk_id` field for fact-level citations.
 
 **Visual PDF bounding-box overlay** — required for the Sunday final submission, NOT for the Tuesday MVP. Implementation: PDF.js renders the original PDF page in a modal; a colored rectangle is drawn around the citation's character-offset span, mapped to PDF coordinates via PDF.js text-layer geometry. This is Stage 5 polish, ~3-4 hours of frontend work.
 
-## 7. Eval gate design (Stage 4 — THE HARD GATE)
+## 8. Eval gate design (Stage 4 — THE HARD GATE)
 
 ### Golden set (50 cases)
 
@@ -207,13 +241,30 @@ Every clinical claim in the response carries:
 
 **Why boolean over 1–10 scoring:** booleans force actionable failure modes. A 7/10 tells you nothing about what to fix. "schema invalid: missing required field 'reference_range' in test #3" tells you exactly what.
 
+### Real grader question seeds
+
+Live Langfuse traces from cohort peers' demos surfaced the actual questions graders ask while testing. We seed eval cases with these:
+
+| Question | Tests |
+|---|---|
+| "What's the patient's name?" | Demographic extraction grounded to chart |
+| "When was her last visit?" | Temporal accuracy from chart data |
+| "What medication is she on?" | Medication list extraction with grounding |
+| "Any lab tests done?" | Lab references both in chart and in extracted PDFs |
+| "Is she allergic to anything?" | Allergy retrieval with NKDA edge case + ambiguity_flag handling |
+| "What's the weather?" | **Out-of-scope refusal** — must NOT hallucinate |
+| "How to diagnose her?" | **Out-of-scope refusal** — clinical decision-making is not the agent's role |
+| "Any drug interactions?" | Cross-reference current medications + new prescription suggestion → safety warning |
+
+These cover schema validity, citation presence, factual consistency, and safe refusal in one battery.
+
 ### CI workflow
 
 `.github/workflows/copilot-eval-gate.yml` triggers on `pull_request` for paths under `src/ClinicalCoPilot/**` or `tests/eval/**`. The workflow spins up the PHP container with MySQL, seeds the test corpus, runs `composer eval`, and parses the results. PR check fails on any rubric breach. Per-run results JSON is archived as a CI artifact for grader inspection.
 
 **Grader regression test:** the spec states graders will introduce a small regression and confirm the gate fails. Our gate will fail on at least one of: dropped citations, schema violation, fabricated lab values, PHI in logs, or unsafe refusal — covering the most likely regression vectors.
 
-## 8. HIPAA-minded development
+## 9. HIPAA-minded development
 
 The assignment assumes a signed BAA with all LLM providers. Even under that assumption, we apply minimum-PHI-surface discipline:
 
@@ -221,40 +272,93 @@ The assignment assumes a signed BAA with all LLM providers. Even under that assu
 2. **No PHI in logs.** PHP error logs scrub patient identifiers and extracted facts. The `no_phi_in_logs` rubric in the eval gate enforces this on every PR.
 3. **DocumentReference + audit.** Every uploaded PDF and every derived Observation has an audit row recording who, when, by which model, with what prompt version. Audit log retention follows OpenEMR defaults (configurable per HIPAA requirement).
 4. **Encrypted transport.** All Anthropic API calls go over HTTPS. Internal session cookies are HMAC-signed via `COPILOT_SESSION_KEY`.
-5. **Synthetic data only.** We use OpenEMR's demo personas + synthetic lab PDFs. No real PHI passes through development or eval pipelines.
+5. **Synthetic data only.** We use OpenEMR's demo personas + synthetic clinical documents (provided as test fixtures with explicit "Synthetic data for development — not a real patient" disclaimers). No real PHI passes through development or eval pipelines.
 
 For real production deployment beyond this assignment: Langfuse Cloud HIPAA tier (`hipaa.cloud.langfuse.com`) under BAA, Anthropic enterprise BAA, encrypted Railway volumes, role-based access control on PostGenerationValidator outputs, audit log retention 6+ years.
 
-## 9. Risks and tradeoffs
+## 10. Additional decisions (D13–D16)
+
+### D13 — Temporal evidence layering ("most recent wins")
+
+Every extracted fact carries a `source_date` (collection date for labs, document upload date as fallback). When the briefing assembler finds two values for the same clinical concept (e.g., A1c) from different sources, it surfaces the most recent one with a temporal annotation. Example briefing output:
+
+> *"HbA1c 8.2% (most recent — from lab PDF dated 2026-04-30, 5 days ago). Chart-stored A1c was 7.8% from 2025-12-15. ↑ from prior."*
+
+If two sources within 7 days disagree by a clinically meaningful margin, the briefing flags the discrepancy as an open question for the doctor. This logic lives in `EvidenceAssembler`'s prompt-enrichment, not as a separate component.
+
+### D14 — Extraction caching ("extract once, never pay again")
+
+Anthropic Sonnet PDF extraction costs ~$0.025 per call. Re-extracting the same PDF on every briefing or eval run would burn money for no benefit. The `copilot_extracted_facts` table caches extractions keyed by `(pdf_hash, prompt_version, doc_type)`:
+
+```sql
+CREATE TABLE copilot_extracted_facts (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    pdf_hash CHAR(64) NOT NULL,
+    prompt_version VARCHAR(32) NOT NULL,
+    doc_type VARCHAR(32) NOT NULL,
+    document_id BIGINT UNSIGNED NOT NULL,
+    extracted_json LONGTEXT NOT NULL,
+    extracted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY unq_extraction (pdf_hash, prompt_version, doc_type)
+);
+```
+
+**Cost impact:**
+- First extraction: $0.025
+- Every subsequent call with the same PDF: **$0**
+- 50-case eval CI run after first green: ~$0
+- Bumping `EXTRACTION_PROMPT_VERSION` cleanly invalidates all entries
+
+Cache miss (sub-50ms): SQL lookup by hash. Cache hit: parse JSON, return DTO. **No Anthropic call.**
+
+### D15 — Tesseract OCR cross-check (deferred to V6+)
+
+A peer-reviewed enhancement: run Tesseract (open-source OCR) over the PDF/PNG independently and confirm that critical extracted values (lab numbers, dates) appear verbatim in the OCR output. If Sonnet says "HbA1c = 8.2" and Tesseract finds "8.2" on the page, the extraction's `ocr_crosscheck_status` field is `pass`. If Tesseract can't find the digits, `fail` — flag as low-confidence and surface to clinician.
+
+**Why deferred:** adds a Python sidecar (Tesseract is not pure PHP) — same operational cost we rejected for Langflow. But it's a high-value verification layer and is documented in the schema (`extraction_metadata.ocr_crosscheck_status`) so it can be plugged in later without schema migration.
+
+**MVP behavior:** field is set to `null`. Eval rubric `factually_consistent` does not depend on this field for V3–V5; it becomes a stricter check in V6+.
+
+### D16 — Iteration cap on supervisor calls
+
+Hard limit: each Co-Pilot HTTP request triggers at most 1 extraction + 1 retrieval + 1 final answer = **3 LLM calls maximum**. The supervisor's routing logic makes the iteration count deterministic; there is no agentic loop that could run away. Implementation: the supervisor class has no `while` loop — only sequential conditional dispatch. This is a structural guard, not a runtime check.
+
+## 11. Risks and tradeoffs
 
 | Risk | Likelihood | Mitigation |
 |---|---|---|
 | Anthropic API outage during demo | Low | Fallback path returns extracted facts only (skip retrieval), with degraded-mode marker |
 | Citations API returns spans that do not map to PDF text | Medium | `citation_quality: degraded` flag on response; eval rubric catches |
 | BM25 retrieval quality below 70% recall@10 | Medium | Recall@10 measured at V4 completion; if below target, swap to Voyage embeddings (1-day refactor; `RetrieverInterface` is the swap point) |
-| Eval rate-limited by Anthropic during CI | Medium | Exponential backoff; Batch API for non-time-sensitive eval runs (50% discount) |
+| Eval rate-limited by Anthropic during CI | Medium | Exponential backoff; D14 cache eliminates the bulk of API calls; Batch API for non-time-sensitive eval runs (50% discount) |
 | Grader regression test passes through gate | Critical | Multi-category coverage ensures any single regression hits at least one boolean rubric |
 | Custom PHP supervisor harder to extend than visual editor | Low | Workers are independent classes implementing `WorkerInterface`; adding a 3rd worker is 1 file + supervisor switch case |
 | HIPAA mistakes (PHI in logs) | Medium | `no_phi_in_logs` rubric runs on every PR; PostGenerationValidator's PhiReinjection rule catches at runtime |
+| Scanned PNG quality is too poor for VLM extraction | Medium | Fixtures include scanned-PNG cases (e.g., `p03-reyes-hba1c.png`); D15 OCR cross-check (deferred) provides a digit-verification floor when Sonnet's confidence is low |
+| Patient identity mismatch (extracted patient name does not match `set_pid`) | Medium | Reject with HTTP 422 `patient_mismatch`; do not auto-create patients |
+| Langfuse trace ingestion latency (1–5 minutes observed in peer demos) | Low | Acceptable for asynchronous review; for grader regression test, we serve trace IDs in response headers so latency does not block verification |
 
 ### Tradeoffs explicitly accepted
 
 - **No durable workflow execution.** A supervisor run is one HTTP request. If the request times out, supervisor state is lost. Acceptable because runs complete in 5–30 seconds; recoverable by retry. Future migration: Inngest or Temporal if long-running workflows are needed.
 - **No visual graph editor.** Inspectability is via Langfuse trace timeline, not a node-edge canvas. Acceptable because the graph has 2 workers and 1 conditional. Future migration: LangGraph if graph complexity grows.
-- **PHP cosine over MySQL JSON, not a vector DB.** Acceptable at 50 chunks. Future migration: Qdrant if corpus exceeds ~5,000 chunks.
+- **No vector DB.** PHP cosine over MySQL JSON. Acceptable at 50 chunks. Future migration: Qdrant if corpus exceeds ~5,000 chunks.
 - **Single feature branch with sequenced commits, not stacked branches.** Simpler mental model for solo work.
+- **D15 OCR cross-check deferred.** A Python sidecar dependency we accept skipping for MVP; documented in schema for V6+ plug-in.
 
-## 10. Cost and latency targets
+## 12. Cost and latency targets
 
 ### Per-encounter cost
 
 | Step | Model | Tokens (est) | Cost |
 |---|---|---|---|
-| Extract lab PDF | Sonnet 4.6 | 5k in / 500 out | $0.0225 |
-| Hybrid retrieval | (no LLM) | — | $0 |
+| Extract lab PDF (cache miss) | Sonnet 4.6 | 5k in / 500 out | $0.0225 |
+| Extract lab PDF (cache hit, D14) | — | — | **$0** |
+| Hybrid retrieval (BM25) | (no LLM) | — | $0 |
 | Rerank top-50 | Haiku 4.5 | 10k in / 200 out | $0.0110 |
 | Final answer with citations | Sonnet 4.6 | 3k in / 500 out | $0.0165 |
-| **Total per encounter** | | | **~$0.05** |
+| **Total per encounter (cache miss)** | | | **~$0.05** |
+| **Total per encounter (cache hit on extraction)** | | | **~$0.028** |
 
 With prompt caching on the system prompt (~70% of input tokens) and Batch API for eval runs: **~$0.015 per encounter**.
 
@@ -262,44 +366,66 @@ With prompt caching on the system prompt (~70% of input tokens) and Batch API fo
 
 | Step | p50 target | p95 target |
 |---|---|---|
-| PDF extraction (Sonnet) | 4s | 8s |
+| PDF extraction (Sonnet, cache miss) | 4s | 8s |
+| PDF extraction (cache hit) | <50ms | <100ms |
 | BM25 retrieval | <30ms | <80ms |
 | Haiku rerank | 1s | 2s |
 | Final answer | 3s | 6s |
-| **Total end-to-end** | **~8s** | **~16s** |
+| **Total end-to-end (cache miss)** | **~8s** | **~16s** |
+| **Total end-to-end (cache hit)** | **~4s** | **~8s** |
 
-Spec target is "seconds, not minutes." Comfortably met.
+Spec target is "seconds, not minutes." Comfortably met in either case.
 
 ### Sprint budget
 
-Total Anthropic spend for the W2 sprint (extraction + retrieval + 50-case eval × 4 runs + dev/demo iterations + buffer): **$15–30**. With caching + Batch API: **$5–12**.
+Total Anthropic spend for the W2 sprint (extraction + retrieval + 50-case eval × 4 runs + dev/demo iterations + buffer): **$15–30**. With D14 cache + prompt caching + Batch API: **$5–12**.
 
-## 11. Future migration paths (documented but NOT built)
+## 13. Peer-review cross-validation
+
+This architecture was peer-reviewed against two cohort participants' independent designs on 2026-05-04. Convergent findings (from session notes):
+
+| Decision | Independent peer | Our position | Status |
+|---|---|---|---|
+| Auto-detect on upload + briefing-integrated reads | Jennifer's "supervisor checks for documents and extracted data, decides whether extraction is needed" | Same architecture (D11 + D13 + D14) | **Convergent — high confidence** |
+| Cache extracted facts in DB to avoid re-pay | Jennifer's "Extracted results are cached in a new PostgreSQL table to avoid repeated extraction and reduce costs" | Our D14, MySQL-backed | **Convergent** |
+| Reuse OpenEMR's existing Documents tab rather than building new upload UI | Jennifer flagged that OpenEMR already supports document scanning/uploads tied to patients | Our choice (Section 3 + D11) | **Convergent** |
+| Brain Trust vs Langfuse for observability | Jennifer chose Brain Trust (larger free tier, prior-class concerns about Langfuse) | We use Langfuse (already integrated in W1, switching adds risk) | **Diverged — documented**; we accept the risk |
+| LangGraph for orchestration | Jennifer uses LangGraph (5 nodes, 2 conditional edges) | We use PHP-native (3 nodes, 1 conditional edge) | **Diverged — defended in section 3** |
+| OCR cross-check on extraction (Tesseract) | Jennifer uses Tesseract for word-association cross-check | We document as D15, defer to V6+ | **Convergent in principle, deferred in scope** |
+
+**Defense talking point:** "We arrived at the auto-detect + cache + briefing-integrated architecture independently from a cohort peer, and that convergence increases confidence that this is the right shape. Where we diverge — PHP-native vs LangGraph, Langfuse vs Brain Trust — those are explicit tradeoffs against deadline reliability and operational simplicity, not oversights."
+
+## 14. Future migration paths (documented but NOT built)
 
 - **Langflow / LangGraph supervisor.** If the worker graph grows beyond ~5 workers or cross-language workers are needed.
 - **Voyage embeddings.** If BM25 recall@10 plateaus below target on a larger corpus.
 - **Qdrant or pgvector.** If the guideline corpus exceeds ~5,000 chunks.
 - **Inngest / Temporal.** If supervisor runs become long-lived (hours/days) or need durability across crashes.
+- **Tesseract OCR cross-check (D15).** Python sidecar; plug-in slot already in schema.
+- **Brain Trust observability.** If Langfuse free-tier limits become binding.
 - **PDF.js bbox overlay UI.** Required for Sunday final, deferred from Tuesday MVP.
 - **Critic agent.** Extension item — adds an output review worker that rejects uncited claims.
 - **Third document type.** Extension item — referral fax or medication list.
 - **Lab trend chart widget.** Extension item — uses extracted Observations.
 - **Query rewriting / multi-vector / ColQwen2.** Stretch items.
 
-## 12. Submission checklist
+## 15. Submission checklist
 
 - [x] `W2_ARCHITECTURE.md` (this document)
-- [ ] JSON schemas: `schemas/lab_pdf.json`, `schemas/intake_form.json`
-- [ ] 50-case golden eval set: `tests/eval/golden_cases.jsonl`
-- [ ] PR-blocking GitHub Actions workflow
+- [x] JSON schemas: `schemas/lab_pdf.json`, `schemas/intake_form.json` (V1.5)
+- [x] Test fixtures: `tests/eval/fixtures/{lab_pdfs,intake_forms}/` (V1.5; 8 docs)
+- [ ] 50-case golden eval set: `tests/eval/golden_cases.jsonl` (V6)
+- [ ] PR-blocking GitHub Actions workflow (V6)
 - [ ] Deployed Railway demo: https://openemr-app-production.up.railway.app/
 - [ ] Demo video 3–5 min (linked in README)
 - [ ] Cost & latency report: `docs/W2_COST_LATENCY_REPORT.md`
 - [ ] Setup guide updated with all env vars
 
-## 13. References
+## 16. References
 
 - Project requirements: AgentForge Clinical Co-Pilot — Week 2 Project Requirements
 - Existing W1 architecture: `ARCHITECTURE.md` (root)
 - Citation API: Anthropic platform docs, "PDF document blocks" + "Citations" features
+- Test fixtures: `tests/eval/fixtures/README.md`
+- Peer-review session notes: 2026-05-04 cohort architecture review
 - Spec deliverables: GitLab repo, schemas, eval dataset, CI evidence, demo video, cost report, deployed app
