@@ -56,6 +56,14 @@ COPY src/Services/PatientService.php \
 COPY src/Common/Csrf/CsrfUtils.php \
      /var/www/localhost/htdocs/openemr/src/Common/Csrf/CsrfUtils.php
 
+# ── CryptoGen with encryptForDatabase / decryptFromDatabase methods ──────────
+# Base image's CryptoGen pre-dates the database-helpers migration, which our
+# copilot code depends on (LiveQueryReviewService, PostVisitSummaryAgent,
+# VoiceScribeService). Without this COPY the deployed image throws "Call to
+# undefined method" on every encrypt/decrypt of transcript + feedback rows.
+COPY src/Common/Crypto/CryptoGen.php \
+     /var/www/localhost/htdocs/openemr/src/Common/Crypto/CryptoGen.php
+
 # ── OAuth2 scope for copilot REST API ────────────────────────────────────────
 COPY src/Common/Auth/OpenIDConnect/Entities/ServerScopeListEntity.php \
      /var/www/localhost/htdocs/openemr/src/Common/Auth/OpenIDConnect/Entities/ServerScopeListEntity.php
@@ -106,6 +114,7 @@ COPY sql/copilot_session.sql \
      sql/copilot_proposal_review.sql \
      sql/copilot_doctor_edits.sql \
      sql/copilot_transcript_quality.sql \
+     sql/copilot_live_query_feedback.sql \
      /copilot-sql/
 
 # ── Verification script ───────────────────────────────────────────────────────

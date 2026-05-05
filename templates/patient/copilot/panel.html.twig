@@ -2167,15 +2167,21 @@
                         <div id="cp-live-qa-meta" class="cp-live-qa-meta"></div>
                     </div>
                     <div id="cp-qa-answers" class="cp-qa-answers-wrap" aria-live="polite"></div>
-                    <div id="cp-qa-session-feedback" class="cp-qa-session-feedback" hidden>
-                        <label for="cp-qa-session-feedback-note" class="cp-qa-session-feedback-label">
-                            Anything the assistant missed or should do better next time?
-                        </label>
-                        <textarea id="cp-qa-session-feedback-note" maxlength="600" placeholder="Optional short note after reviewing the visit's chart answers."></textarea>
-                        <div class="cp-qa-session-feedback-actions">
-                            <span id="cp-qa-session-feedback-status" class="cp-qa-session-feedback-status" aria-live="polite"></span>
-                            <button type="button" id="cp-qa-session-feedback-save" class="cp-btn-secondary">Save Review Note</button>
-                        </div>
+                </div>
+
+                {# Session feedback — separate from Chart Questions because it's a #}
+                {# free-form note about the assistant's overall performance, not a #}
+                {# question with a chart answer. Shown only after a session has    #}
+                {# captured at least one Q&A or completed at least once.           #}
+                <div id="cp-qa-session-feedback" class="cp-qa-session-feedback" hidden>
+                    <p class="cp-live-qa-kicker">Session Feedback</p>
+                    <label for="cp-qa-session-feedback-note" class="cp-qa-session-feedback-label">
+                        Anything the assistant missed or should do better next time?
+                    </label>
+                    <textarea id="cp-qa-session-feedback-note" maxlength="600" placeholder="Optional short note about how the chart Q&A worked this visit."></textarea>
+                    <div class="cp-qa-session-feedback-actions">
+                        <span id="cp-qa-session-feedback-status" class="cp-qa-session-feedback-status" aria-live="polite"></span>
+                        <button type="button" id="cp-qa-session-feedback-save" class="cp-btn-secondary">Save Review Note</button>
                     </div>
                 </div>
 
@@ -2304,6 +2310,8 @@
         _voiceMediaRecorder:    null,
         _voiceMediaStream:      null,
         _voiceAudioChunkSeq:    0,
+        _voiceChunkCycleTimer:  null,
+        _voiceScribeStopping:   false,
         _voiceInsightTimer:     null,
         _voiceInsightPollTimer: null,
         _voiceSessionMaxTimer:  null,
@@ -2932,6 +2940,7 @@
 
         navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
             CP._voiceMediaStream = stream;
+            CP._voiceScribeStopping = false;
             var mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
             var chosenMime = '';
             for (var i = 0; i < mimeCandidates.length; i++) {
@@ -2940,6 +2949,12 @@
                     break;
                 }
             }
+            /* Filename extension must match the mime container; OpenAI Whisper */
+            /* rejects mismatched extensions with "Invalid file format".         */
+            var chunkExt =
+                chosenMime.indexOf('webm') >= 0 ? 'webm' :
+                chosenMime.indexOf('ogg')  >= 0 ? 'ogg'  :
+                chosenMime.indexOf('mp4')  >= 0 ? 'mp4'  : 'webm';
             try {
                 CP._voiceMediaRecorder = chosenMime
                     ? new window.MediaRecorder(stream, { mimeType: chosenMime })
@@ -2965,7 +2980,7 @@
                 fd.append('chunk_seq',        seq);
                 fd.append('source_timestamp', new Date().toISOString());
                 fd.append('whisper_prompt',   whisperPrompt);
-                fd.append('audio',            event.data, 'chunk-' + seq + '.webm');
+                fd.append('audio',            event.data, 'chunk-' + seq + '.' + chunkExt);
                 $.ajax({
                     url: CP.ajaxUrl,
                     type: 'POST',
@@ -2986,12 +3001,35 @@
                 });
             };
 
-            try { CP._voiceMediaRecorder.start(CP._VOICE_CHUNK_MS); }
+            /* On every stop() — whether from the cycle timer or _voiceScribeStop */
+            /* — auto-restart the recorder for the next cycle, unless the session */
+            /* is being torn down. This pattern (stop → ondataavailable → onstop  */
+            /* → start) ensures every uploaded chunk is a complete WebM/OGG/MP4   */
+            /* file with a valid container header, which Whisper requires. The    */
+            /* prior approach (start(timeslice)) emitted only-the-first-chunk-has */
+            /* -a-header partials, causing 100% HTTP 400 from OpenAI.              */
+            CP._voiceMediaRecorder.onstop = function () {
+                if (CP._voiceScribeStopping) { return; }
+                if (!CP._sessionActive || !CP._voiceMediaStream) { return; }
+                try { CP._voiceMediaRecorder.start(); }
+                catch (e) { console.warn('[copilot voice-scribe] auto-restart failed', e); }
+            };
+
+            try { CP._voiceMediaRecorder.start(); }
             catch (err) {
                 console.warn('[copilot voice-scribe] start() failed', err);
                 CP._voiceScribeStop();
                 return;
             }
+
+            /* Cycle the recorder every 5s. stop() flushes a complete file via   */
+            /* ondataavailable; onstop above restarts for the next cycle.        */
+            CP._voiceChunkCycleTimer = setInterval(function () {
+                if (CP._voiceMediaRecorder && CP._voiceMediaRecorder.state === 'recording') {
+                    try { CP._voiceMediaRecorder.stop(); }
+                    catch (e) { console.warn('[copilot voice-scribe] cycle stop failed', e); }
+                }
+            }, CP._VOICE_CHUNK_MS);
 
             /* Insight loop: generate every 60s, refresh display every 5s. */
             CP._voiceInsightTimer = setInterval(function () {
@@ -3015,6 +3053,10 @@
     };
 
     CP._voiceScribeStop = function () {
+        /* Set the stopping flag BEFORE calling stop() so the onstop handler */
+        /* doesn't auto-restart the recorder for another chunk cycle.        */
+        CP._voiceScribeStopping = true;
+        if (CP._voiceChunkCycleTimer) { clearInterval(CP._voiceChunkCycleTimer); CP._voiceChunkCycleTimer = null; }
         if (CP._voiceMediaRecorder) {
             try { CP._voiceMediaRecorder.stop(); } catch (e) {}
             CP._voiceMediaRecorder = null;
