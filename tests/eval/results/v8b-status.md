@@ -2,7 +2,7 @@
 
 - **Status:** done
 - **Branch:** `feature/v8b-ajax-endpoints` (in this worktree at `.claude/worktrees/adoring-feistel-0b0002`)
-- **Final commit SHA:** `db40441e3`
+- **Final commit SHA:** see `git log --oneline -1` on `feature/v8b-ajax-endpoints` (current: `72e50aec0`)
 - **Cost spent:** $0.00 (no LLM calls; isolated tests use FakeDocumentExtractorClient + InMemoryExtractionCache)
 - **Time spent:** ~80 min
 
