@@ -42,14 +42,11 @@ require_once('../../globals.php');
 
 use Monolog\Handler\StreamHandler;
 use Monolog\Logger;
-use OpenEMR\Common\Acl\AclMain;
-use OpenEMR\Common\Csrf\CsrfInvalidException;
-use OpenEMR\Common\Csrf\CsrfUtils;
-use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\ClinicalCoPilot\Cache\BriefingCache;
 use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetAllocator;
 use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetConfig;
 use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenCounter;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
 use OpenEMR\ClinicalCoPilot\Evidence\Fhir\FhirSourceFactoryBuilder;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
@@ -58,7 +55,6 @@ use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
 use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use OpenEMR\ClinicalCoPilot\Observability\LangfuseObservabilityFactory;
 use OpenEMR\ClinicalCoPilot\PostVisit\PostVisitChartWriter;
-use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
 use OpenEMR\ClinicalCoPilot\Recording\InsightGenerator;
 use OpenEMR\ClinicalCoPilot\Recording\LiveQueryReviewService;
 use OpenEMR\ClinicalCoPilot\Recording\LiveVisitQueryService;
@@ -66,13 +62,27 @@ use OpenEMR\ClinicalCoPilot\Recording\SttException;
 use OpenEMR\ClinicalCoPilot\Recording\SttServiceFactory;
 use OpenEMR\ClinicalCoPilot\Recording\VoiceScribeService;
 use OpenEMR\ClinicalCoPilot\Service\CoPilotService;
+use OpenEMR\ClinicalCoPilot\Session\CoPilotSessionManager;
 use OpenEMR\ClinicalCoPilot\Support\DiagnosticError;
 use OpenEMR\ClinicalCoPilot\Support\LoggingSafetyGate;
-use OpenEMR\ClinicalCoPilot\Session\CoPilotSessionManager;
 use OpenEMR\ClinicalCoPilot\Validation\PostGenerationValidator;
 use OpenEMR\ClinicalCoPilot\Verification\VerificationLayer;
 use OpenEMR\ClinicalCoPilot\VisitCapture\TranscriptPersistenceService;
+use OpenEMR\ClinicalCoPilot\W2\Cache\ExtractionCache;
+use OpenEMR\ClinicalCoPilot\W2\Http\AttachAndExtractService;
+use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentLocator;
+use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentNotFoundException;
+use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentOwnershipException;
+use OpenEMR\ClinicalCoPilot\W2\Http\SourceListService;
+use OpenEMR\ClinicalCoPilot\W2\Schema\JsonSchemaValidator;
+use OpenEMR\ClinicalCoPilot\W2\Schema\SchemaLoader;
+use OpenEMR\ClinicalCoPilot\W2\Worker\IntakeExtractor;
+use OpenEMR\Common\Acl\AclMain;
 use OpenEMR\Common\Crypto\CryptoGen;
+use OpenEMR\Common\Csrf\CsrfInvalidException;
+use OpenEMR\Common\Csrf\CsrfUtils;
+use OpenEMR\Common\Session\PatientSessionUtil;
+use OpenEMR\Common\Session\SessionWrapperFactory;
 use Psr\Clock\ClockInterface;
 
 // Drop any output that bootstrapping accidentally buffered (PHP notices /
@@ -1502,6 +1512,183 @@ try {
             } catch (\Throwable $e) {
                 $logger->error('copilot session_live_query error', ['exception' => $e]);
                 echo json_encode(['ok' => false, 'error' => 'Internal error processing live query']);
+            }
+            break;
+
+        // ── W2 source detection + extraction ──────────────────────────────
+        // V8b endpoints. CSRF + global ACL gates already ran above.
+        // Doc-specific ACL (`patients/docs`) and pid-vs-session-pid identity
+        // are enforced inline here; document-vs-pid ownership is enforced by
+        // PatientDocumentLocator. Failures collapse to a generic 403 with
+        // status=patient_mismatch so callers cannot enumerate which check
+        // failed.
+
+        case 'list_sources':
+            if (!AclMain::aclCheckCore('patients', 'docs')) {
+                copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
+            }
+
+            $sessionPid = PatientSessionUtil::getPid();
+            if ($sessionPid !== $pid) {
+                $logger->warning('W2: list_sources patient mismatch', [
+                    'pid_hash'         => SourceListService::pidHash($pid),
+                    'session_pid_hash' => SourceListService::pidHash($sessionPid),
+                ]);
+                copilot_error(403, 'ERR_PATIENT_MISMATCH', 'patient_mismatch');
+            }
+
+            try {
+                $listObs   = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                $startedAt = microtime(true);
+                /** @var array<string, mixed> $payload */
+                $payload = $listObs->trace(
+                    'w2.ajax.list_sources',
+                    static function () use ($pid, $logger): array {
+                        $sourceListService = new SourceListService(
+                            new PatientDocumentLocator(),
+                            new ExtractionCache($logger),
+                            $logger,
+                        );
+                        return $sourceListService->build($pid);
+                    },
+                    [
+                        'openemr.copilot.request_type' => 'w2_list_sources',
+                        'openemr.copilot.pid_hash'     => SourceListService::pidHash($pid),
+                        'langfuse.user.id'             => (string) $userId,
+                    ],
+                    0,
+                );
+                $latencyMs = (microtime(true) - $startedAt) * 1000.0;
+
+                $newCount       = is_numeric($payload['new_count'] ?? null) ? (int) $payload['new_count'] : 0;
+                $retrievedCount = is_numeric($payload['retrieved_count'] ?? null) ? (int) $payload['retrieved_count'] : 0;
+
+                // Set after the trace returns so attributes survive on the
+                // closed span. setCurrentSpanAttributes is a no-op outside
+                // an active span; that's fine — we still got the metadata
+                // captured inside the callback via the tags above.
+                $listObs->setCurrentSpanAttributes([
+                    'openemr.copilot.list_sources.new_count'       => $newCount,
+                    'openemr.copilot.list_sources.retrieved_count' => $retrievedCount,
+                    'openemr.copilot.list_sources.latency_ms'      => round($latencyMs, 2),
+                ]);
+
+                $traceId = $listObs->currentTraceId();
+                if ($traceId !== null && $traceId !== '') {
+                    header('X-Langfuse-Trace-Id: ' . $traceId);
+                    $payload['trace_id'] = $traceId;
+                }
+
+                echo json_encode($payload);
+            } catch (\RuntimeException $e) {
+                $logger->error('W2: list_sources error', [
+                    'exception' => $e,
+                    'pid_hash'  => SourceListService::pidHash($pid),
+                ]);
+                copilot_error(500, 'ERR_LIST_SOURCES_FAILED', 'Unable to list sources.');
+            }
+            break;
+
+        case 'attach_and_extract':
+            if (!AclMain::aclCheckCore('patients', 'docs')) {
+                copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
+            }
+
+            $sessionPid = PatientSessionUtil::getPid();
+            if ($sessionPid !== $pid) {
+                $logger->warning('W2: attach_and_extract patient mismatch', [
+                    'pid_hash'         => SourceListService::pidHash($pid),
+                    'session_pid_hash' => SourceListService::pidHash($sessionPid),
+                ]);
+                copilot_error(403, 'ERR_PATIENT_MISMATCH', 'patient_mismatch');
+            }
+
+            $documentIdRaw = filter_input(INPUT_POST, 'document_id', FILTER_DEFAULT, FILTER_REQUIRE_SCALAR);
+            $documentId    = is_numeric($documentIdRaw) ? (int) $documentIdRaw : 0;
+            if ($documentId <= 0) {
+                copilot_error(400, 'ERR_INVALID_DOCUMENT_ID', 'A positive integer document_id is required');
+            }
+
+            $docTypeRaw = filter_input(INPUT_POST, 'doc_type', FILTER_DEFAULT, FILTER_REQUIRE_SCALAR);
+            $docType    = is_string($docTypeRaw) ? $docTypeRaw : '';
+            if (!in_array($docType, ['lab_pdf', 'intake_form'], true)) {
+                copilot_error(400, 'ERR_INVALID_DOC_TYPE', 'doc_type must be lab_pdf or intake_form');
+            }
+
+            try {
+                $extractObs = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                $startedAt  = microtime(true);
+
+                /** @var array<string, mixed> $payload */
+                $payload = $extractObs->trace(
+                    'w2.ajax.attach_and_extract',
+                    static function () use ($logger, $documentId, $pid, $docType, $apiKey, $llmModel, $llmBaseUrl): array {
+                        $locator   = new PatientDocumentLocator();
+                        $extractor = new IntakeExtractor(
+                            anthropic:   new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
+                            schemaLoader: new SchemaLoader(dirname(__DIR__, 3) . '/schemas'),
+                            validator:   new JsonSchemaValidator(),
+                            cache:       new ExtractionCache($logger),
+                            logger:      $logger,
+                        );
+                        $service = new AttachAndExtractService($locator, $extractor, $logger);
+                        return $service->run($documentId, $pid, $docType);
+                    },
+                    [
+                        'openemr.copilot.request_type' => 'w2_attach_and_extract',
+                        'openemr.copilot.pid_hash'     => SourceListService::pidHash($pid),
+                        'openemr.copilot.doc_id'       => $documentId,
+                        'openemr.copilot.doc_type'     => $docType,
+                        'langfuse.user.id'             => (string) $userId,
+                    ],
+                    0,
+                );
+                $latencyMs = (microtime(true) - $startedAt) * 1000.0;
+
+                $extractObs->setCurrentSpanAttributes([
+                    'openemr.copilot.attach_and_extract.cache_hit'   => (bool) ($payload['cache_hit'] ?? false),
+                    'openemr.copilot.attach_and_extract.fact_count'  => is_numeric($payload['fact_count'] ?? null) ? (int) $payload['fact_count'] : 0,
+                    'openemr.copilot.attach_and_extract.latency_ms'  => round($latencyMs, 2),
+                ]);
+
+                $traceId = $extractObs->currentTraceId();
+                if ($traceId !== null && $traceId !== '') {
+                    header('X-Langfuse-Trace-Id: ' . $traceId);
+                    $payload['trace_id'] = $traceId;
+                }
+
+                echo json_encode($payload);
+            } catch (PatientDocumentNotFoundException) {
+                $logger->warning('W2: attach_and_extract document not found', [
+                    'pid_hash' => SourceListService::pidHash($pid),
+                    'doc_id'   => $documentId,
+                ]);
+                copilot_error(403, 'ERR_PATIENT_MISMATCH', 'patient_mismatch');
+            } catch (PatientDocumentOwnershipException) {
+                $logger->warning('W2: attach_and_extract ownership failure', [
+                    'pid_hash' => SourceListService::pidHash($pid),
+                    'doc_id'   => $documentId,
+                ]);
+                copilot_error(403, 'ERR_PATIENT_MISMATCH', 'patient_mismatch');
+            } catch (\DomainException $e) {
+                copilot_error(400, 'ERR_INVALID_DOC_TYPE', $e->getMessage());
+            } catch (CoPilotException $e) {
+                $logger->error('W2: attach_and_extract pipeline failure', [
+                    'exception' => $e,
+                    'pid_hash'  => SourceListService::pidHash($pid),
+                    'doc_id'    => $documentId,
+                ]);
+                copilot_error(503, 'ERR_PROVIDER_UNAVAILABLE', 'Extraction failed. Please retry.', true);
+            } catch (\RuntimeException $e) {
+                // QueryUtils + reflection-driven path resolution surface here.
+                // Errors (TypeError, ParseError) propagate to the outer
+                // \Throwable handler at the end of the try.
+                $logger->error('W2: attach_and_extract unexpected error', [
+                    'exception' => $e,
+                    'pid_hash'  => SourceListService::pidHash($pid),
+                    'doc_id'    => $documentId,
+                ]);
+                copilot_error(500, 'ERR_INTERNAL', 'An unexpected error occurred during extraction.');
             }
             break;
 
