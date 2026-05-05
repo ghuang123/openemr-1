@@ -90,7 +90,7 @@ final class LiveVisitQueryService
         /** @var LiveQueryResponse $response */
         $response = $this->observability->trace(
             'clinical_copilot.live_query',
-            function () use ($messages, $tools, $executor, &$traceId): LiveQueryResponse {
+            function () use ($messages, $tools, $executor, &$traceId, $question, $transcriptContext): LiveQueryResponse {
                 $resp = $this->llmClient->completeMultiTurn(
                     $messages,
                     $tools,
@@ -112,6 +112,16 @@ final class LiveVisitQueryService
                 if ($resp->costUsd !== null) {
                     $attrs['gen_ai.usage.cost']                   = $resp->costUsd;
                     $attrs['openemr.copilot.estimated_cost_usd']  = $resp->costUsd;
+                }
+                if ((string) getenv('COPILOT_LANGFUSE_LOG_PROMPTS') === '1') {
+                    $attrs['langfuse.observation.input']  = json_encode([
+                        'question'           => $question,
+                        'transcript_context' => $transcriptContext,
+                    ]);
+                    $attrs['langfuse.observation.output'] = json_encode([
+                        'answer'      => $resp->answer,
+                        'confidence'  => $resp->confidence,
+                    ]);
                 }
                 $this->observability->setCurrentSpanAttributes($attrs);
                 return $resp;

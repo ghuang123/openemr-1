@@ -531,7 +531,24 @@ try {
                     /** @var \OpenEMR\ClinicalCoPilot\Recording\SttResult $sttResult */
                     $sttResult = $sttObs->trace(
                         'clinical_copilot.voice_scribe.stt_chunk',
-                        fn() => $stt->transcribe($audioBytes, $mimeType, 'en', $whisperPrompt),
+                        function () use ($stt, $sttObs, $audioBytes, $mimeType, $whisperPrompt): \OpenEMR\ClinicalCoPilot\Recording\SttResult {
+                            $result = $stt->transcribe($audioBytes, $mimeType, 'en', $whisperPrompt);
+                            $sttAttrs = [
+                                'gen_ai.request.model'              => $result->modelId,
+                                'gen_ai.response.model'             => $result->modelId,
+                                'openemr.copilot.stt_latency_ms'   => $result->latencyMs,
+                            ];
+                            if ((string) getenv('COPILOT_LANGFUSE_LOG_PROMPTS') === '1') {
+                                $sttAttrs['langfuse.observation.input']  = json_encode([
+                                    'audio_bytes'    => strlen($audioBytes),
+                                    'mime'           => $mimeType,
+                                    'whisper_prompt' => $whisperPrompt,
+                                ]);
+                                $sttAttrs['langfuse.observation.output'] = $result->text;
+                            }
+                            $sttObs->setCurrentSpanAttributes($sttAttrs);
+                            return $result;
+                        },
                         [
                             'openemr.copilot.request_type'       => 'stt_chunk',
                             'openemr.copilot.session_id'         => $sessionIdIn,
@@ -831,7 +848,21 @@ try {
                 /** @var \OpenEMR\ClinicalCoPilot\Recording\VoiceScribeReviewResult $result */
                 $result       = $reviewObs->trace(
                     'clinical_copilot.voice_scribe.insight_review',
-                    static fn() => $voiceScribe->reviewInsight($insightIdIn, $reviewStatus, $editedText, $userId),
+                    function () use ($voiceScribe, $reviewObs, $insightIdIn, $reviewStatus, $editedText, $userId): \OpenEMR\ClinicalCoPilot\Recording\VoiceScribeReviewResult {
+                        $res = $voiceScribe->reviewInsight($insightIdIn, $reviewStatus, $editedText, $userId);
+                        if ((string) getenv('COPILOT_LANGFUSE_LOG_PROMPTS') === '1') {
+                            $chartWriteResult = $reviewStatus === 'dismissed' ? 'no_action' : ($res->success ? 'accepted' : 'failed');
+                            $reviewObs->setCurrentSpanAttributes([
+                                'langfuse.observation.input'  => json_encode([
+                                    'insight_event_id' => $insightIdIn,
+                                    'review_action'    => $reviewStatus,
+                                    'edited_text'      => $editedText,
+                                ]),
+                                'langfuse.observation.output' => $chartWriteResult,
+                            ]);
+                        }
+                        return $res;
+                    },
                     [
                         'openemr.copilot.request_type'      => 'insight_review',
                         'openemr.copilot.review_action'     => $reviewStatus,

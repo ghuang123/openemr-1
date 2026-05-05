@@ -1371,7 +1371,12 @@ final class CoPilotService
         // Langfuse-specific keys are exact-match allowlisted (not prefix). The
         // narrow allowlist prevents accidental egress of arbitrary langfuse.*
         // keys while still enabling the Sessions and Users platform features.
-        if ($key === 'langfuse.session.id' || $key === 'langfuse.user.id') {
+        if (
+            $key === 'langfuse.session.id'
+            || $key === 'langfuse.user.id'
+            || $key === 'langfuse.observation.input'
+            || $key === 'langfuse.observation.output'
+        ) {
             return true;
         }
 
