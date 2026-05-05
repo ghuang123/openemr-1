@@ -66,3 +66,10 @@ docs/GITLAB_MR_SUBMISSION.md
 docs/TaskQueue.md
 .env.railway
 .worktrees/
+
+# W2 overnight orchestrator artifacts (internal only — not for GitLab submission)
+OVERNIGHT_REPORT.md
+OVERNIGHT_BRIEF.md
+docs/W2_INTERVIEW_CHEATSHEET.md
+tests/eval/results/lessons.md
+tests/eval/results/v8*-status.md

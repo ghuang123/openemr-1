@@ -26,7 +26,7 @@ declare(strict_types=1);
 namespace OpenEMR\ClinicalCoPilot\W2\Synthesis;
 
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
-use OpenEMR\ClinicalCoPilot\W2\Retriever\RetrievalResult;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrievalBatch;
 
 interface BriefingSynthesizerInterface
 {
@@ -40,7 +40,7 @@ interface BriefingSynthesizerInterface
      * @param list<ExtractedFacts> $extractedFacts  Extractor output for any docs
      *                                              touched this turn (or pulled
      *                                              from D14 cache). MAY be empty.
-     * @param ?RetrievalResult     $retrieval       Result of the retriever
+     * @param ?EvidenceRetrievalBatch     $retrieval       Result of the retriever
      *                                              handoff when the supervisor
      *                                              chose to invoke it; null when
      *                                              retrieval was skipped.
@@ -49,6 +49,6 @@ interface BriefingSynthesizerInterface
         int $pid,
         ?string $doctorQuestion,
         array $extractedFacts,
-        ?RetrievalResult $retrieval,
+        ?EvidenceRetrievalBatch $retrieval,
     ): SynthesisResult;
 }

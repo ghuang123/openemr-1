@@ -37,8 +37,8 @@ namespace OpenEMR\ClinicalCoPilot\W2\Supervisor;
 
 use OpenEMR\ClinicalCoPilot\Observability\ObservabilityServiceInterface;
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
-use OpenEMR\ClinicalCoPilot\W2\Retriever\RetrievalResult;
-use OpenEMR\ClinicalCoPilot\W2\Retriever\RetrieverInterface;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrievalBatch;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrieverPort;
 use OpenEMR\ClinicalCoPilot\W2\Synthesis\BriefingSynthesizerInterface;
 use OpenEMR\ClinicalCoPilot\W2\Synthesis\SynthesisResult;
 use Psr\Clock\ClockInterface;
@@ -61,7 +61,7 @@ final class CoPilotW2Supervisor
 
     public function __construct(
         private readonly IntakeExtractorPort $extractor,
-        private readonly RetrieverInterface $retriever,
+        private readonly EvidenceRetrieverPort $retriever,
         private readonly BriefingSynthesizerInterface $synthesizer,
         private readonly ObservabilityServiceInterface $observability,
         private readonly LoggerInterface $logger,
@@ -189,7 +189,7 @@ final class CoPilotW2Supervisor
             $query = $this->buildRetrievalQuery($context, $extractedFacts);
             $tracedRetrieval = $this->observability->trace(
                 $retrievalDecision->childSpanName(),
-                fn (): RetrievalResult => $this->retriever->retrieve(
+                fn (): EvidenceRetrievalBatch => $this->retriever->retrieve(
                     query: $query,
                     extractedFacts: $extractedFacts,
                 ),
@@ -198,7 +198,7 @@ final class CoPilotW2Supervisor
                     'openemr.copilot.w2.decision_reason' => $retrievalDecision->value,
                 ],
             );
-            assert($tracedRetrieval instanceof RetrievalResult);
+            assert($tracedRetrieval instanceof EvidenceRetrievalBatch);
             $retrievalResult = $tracedRetrieval;
         }
 

@@ -1,20 +1,23 @@
 <?php
 
 /**
- * RetrieverInterface — port for the BM25 + Haiku-rerank guideline retriever.
+ * EvidenceRetrieverPort — supervisor's port to the guideline-retrieval worker.
  *
- * V8e (supervisor) depends on this contract; V8f owns the production
- * implementation. While V8f is in flight the supervisor is wired with a
- * fake (`FakeEvidenceRetriever` in the isolated test suite) that satisfies
- * the same shape. When V8f ships, swapping in the real BM25/Haiku
- * retriever is a one-line change at the DI boundary.
+ * The supervisor (V8e) talks to the retrieval pipeline (V8f) through this
+ * narrow port: free-text query + extracted-facts patient context → batched
+ * reranked guideline chunks with rerank-cost metadata. V8f's
+ * `EvidenceRetrieverWorker` is the production implementation; isolated
+ * tests inject a fake (`FakeEvidenceRetriever`).
  *
- * **Why a separate stub here.** The architecture (W2_ARCHITECTURE.md §5)
- * lists `RetrieverInterface` as an explicit swap point so dense retrieval
- * can replace BM25 later without rewriting the supervisor. Keeping the
- * interface in `W2/Retriever/` rather than the supervisor namespace makes
- * the boundary obvious and pre-positions the file for V8f to populate the
- * sibling concrete implementations.
+ * Renamed from `W2\Retriever\RetrieverInterface` to
+ * `W2\Supervisor\EvidenceRetrieverPort` during V8 integration to disambiguate
+ * from V8f's lower-level `W2\Retrieval\RetrieverInterface` (which returns
+ * per-chunk results, not a batched supervisor-friendly result).
+ *
+ * **Why a separate port at this layer.** The architecture (W2_ARCHITECTURE.md
+ * §5) lists the supervisor↔retrieval boundary as an explicit swap point so
+ * dense retrieval can replace BM25 later without rewriting the supervisor.
+ * Keeping the port in the Supervisor namespace makes the boundary obvious.
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
@@ -25,11 +28,11 @@
 
 declare(strict_types=1);
 
-namespace OpenEMR\ClinicalCoPilot\W2\Retriever;
+namespace OpenEMR\ClinicalCoPilot\W2\Supervisor;
 
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
 
-interface RetrieverInterface
+interface EvidenceRetrieverPort
 {
     /**
      * Retrieves the top-K most relevant guideline chunks for a clinical
@@ -48,14 +51,11 @@ interface RetrieverInterface
      *                                               (de-identified — codes and
      *                                               age band only, no name/MRN).
      * @param int                   $topK            Maximum number of chunks
-     *                                               to return. Implementations
-     *                                               MAY return fewer if the
-     *                                               corpus has no matches above
-     *                                               the rerank threshold.
+     *                                               to return.
      */
     public function retrieve(
         string $query,
         array $extractedFacts,
         int $topK = 3,
-    ): RetrievalResult;
+    ): EvidenceRetrievalBatch;
 }

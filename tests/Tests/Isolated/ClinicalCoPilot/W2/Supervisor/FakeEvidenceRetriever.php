@@ -1,7 +1,7 @@
 <?php
 
 /**
- * FakeEvidenceRetriever — deterministic stand-in for RetrieverInterface.
+ * FakeEvidenceRetriever — deterministic stand-in for EvidenceRetrieverPort.
  *
  * Created here (rather than copied from V8f) because V8f's BM25/Haiku
  * implementation has not landed yet. The supervisor's contract with the
@@ -20,10 +20,10 @@ declare(strict_types=1);
 
 namespace OpenEMR\Tests\Isolated\ClinicalCoPilot\W2\Supervisor;
 
-use OpenEMR\ClinicalCoPilot\W2\Retriever\RetrievalResult;
-use OpenEMR\ClinicalCoPilot\W2\Retriever\RetrieverInterface;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrievalBatch;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrieverPort;
 
-final class FakeEvidenceRetriever implements RetrieverInterface
+final class FakeEvidenceRetriever implements EvidenceRetrieverPort
 {
     private int $callCount = 0;
 
@@ -60,13 +60,13 @@ final class FakeEvidenceRetriever implements RetrieverInterface
         string $query,
         array $extractedFacts,
         int $topK = 3,
-    ): RetrievalResult {
+    ): EvidenceRetrievalBatch {
         $this->callCount++;
         $this->observedQueries[] = $query;
 
         // Truncate to topK so tests can verify the supervisor's pass-through.
         $sliced = array_slice($this->chunks, 0, $topK);
-        return new RetrievalResult(
+        return new EvidenceRetrievalBatch(
             chunks:       $sliced,
             modelId:      $this->modelId,
             latencyMs:    $this->latencyMs,

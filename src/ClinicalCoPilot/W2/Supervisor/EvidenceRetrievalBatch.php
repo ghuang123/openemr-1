@@ -1,12 +1,19 @@
 <?php
 
 /**
- * RetrievalResult — output of a {@see RetrieverInterface::retrieve} call.
+ * EvidenceRetrievalBatch — output of the supervisor's evidence-retrieval handoff.
  *
- * Wraps the reranked top-K chunks plus the metadata the supervisor needs
- * for span tagging (model id, latency, cost). The chunk shape is a simple
- * array<string,mixed> for now — V8f will tighten it to a typed
- * `GuidelineChunk` DTO once the corpus schema stabilises.
+ * Wraps the reranked top-K guideline chunks plus the metadata the supervisor
+ * needs for span tagging (model id, latency, cost). The chunks themselves
+ * are the per-chunk {@see \OpenEMR\ClinicalCoPilot\W2\Retrieval\RetrievalResult}
+ * value objects produced by V8f's BM25 + Haiku reranker pipeline; this batch
+ * wrapper sits at the supervisor↔retriever boundary so the supervisor can
+ * tag the rerank cost on its handoff span without leaking per-chunk shape
+ * into the supervisor's domain.
+ *
+ * Renamed from `W2\Retriever\RetrievalResult` to `W2\Supervisor\EvidenceRetrievalBatch`
+ * during V8 integration to disambiguate from V8f's per-chunk
+ * `W2\Retrieval\RetrievalResult`.
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
@@ -17,9 +24,9 @@
 
 declare(strict_types=1);
 
-namespace OpenEMR\ClinicalCoPilot\W2\Retriever;
+namespace OpenEMR\ClinicalCoPilot\W2\Supervisor;
 
-final readonly class RetrievalResult
+final readonly class EvidenceRetrievalBatch
 {
     /**
      * @param list<array<string, mixed>> $chunks       Reranked top-K guideline chunks.
@@ -47,13 +54,13 @@ final readonly class RetrievalResult
         public float $costUsd,
     ) {
         if ($latencyMs < 0.0) {
-            throw new \DomainException('RetrievalResult: latencyMs must be non-negative');
+            throw new \DomainException('EvidenceRetrievalBatch: latencyMs must be non-negative');
         }
         if ($inputTokens < 0 || $outputTokens < 0) {
-            throw new \DomainException('RetrievalResult: token counts must be non-negative');
+            throw new \DomainException('EvidenceRetrievalBatch: token counts must be non-negative');
         }
         if ($costUsd < 0.0) {
-            throw new \DomainException('RetrievalResult: costUsd must be non-negative');
+            throw new \DomainException('EvidenceRetrievalBatch: costUsd must be non-negative');
         }
     }
 

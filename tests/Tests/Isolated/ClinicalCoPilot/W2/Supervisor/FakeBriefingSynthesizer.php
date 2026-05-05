@@ -17,7 +17,7 @@ declare(strict_types=1);
 namespace OpenEMR\Tests\Isolated\ClinicalCoPilot\W2\Supervisor;
 
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
-use OpenEMR\ClinicalCoPilot\W2\Retriever\RetrievalResult;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrievalBatch;
 use OpenEMR\ClinicalCoPilot\W2\Synthesis\BriefingSynthesizerInterface;
 use OpenEMR\ClinicalCoPilot\W2\Synthesis\SynthesisResult;
 
@@ -32,7 +32,7 @@ final class FakeBriefingSynthesizer implements BriefingSynthesizerInterface
     /** @var list<ExtractedFacts> */
     private array $observedExtractedFacts = [];
 
-    private ?RetrievalResult $observedRetrieval = null;
+    private ?EvidenceRetrievalBatch $observedRetrieval = null;
 
     public function __construct(
         private string $briefingText = 'Pre-visit briefing for patient (synthetic test output).',
@@ -62,7 +62,7 @@ final class FakeBriefingSynthesizer implements BriefingSynthesizerInterface
         return $this->observedExtractedFacts;
     }
 
-    public function observedRetrieval(): ?RetrievalResult
+    public function observedRetrieval(): ?EvidenceRetrievalBatch
     {
         return $this->observedRetrieval;
     }
@@ -72,7 +72,7 @@ final class FakeBriefingSynthesizer implements BriefingSynthesizerInterface
         int $pid,
         ?string $doctorQuestion,
         array $extractedFacts,
-        ?RetrievalResult $retrieval,
+        ?EvidenceRetrievalBatch $retrieval,
     ): SynthesisResult {
         $this->callCount++;
         $this->observedPid            = $pid;

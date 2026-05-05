@@ -21,7 +21,7 @@ declare(strict_types=1);
 namespace OpenEMR\ClinicalCoPilot\W2\Supervisor;
 
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
-use OpenEMR\ClinicalCoPilot\W2\Retriever\RetrievalResult;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrievalBatch;
 use OpenEMR\ClinicalCoPilot\W2\Synthesis\SynthesisResult;
 
 final readonly class SupervisorRunResult
@@ -31,7 +31,7 @@ final readonly class SupervisorRunResult
      * @param list<ExtractedFacts>  $extractedFacts Facts produced by the extractor
      *                                              handoff this turn (or pulled
      *                                              from D14 cache).
-     * @param ?RetrievalResult      $retrieval      Retrieval handoff output, or
+     * @param ?EvidenceRetrievalBatch      $retrieval      Retrieval handoff output, or
      *                                              null when retrieval was skipped.
      * @param list<HandoffEvent>    $handoffs       Ordered list of handoff events
      *                                              the supervisor recorded; the
@@ -42,7 +42,7 @@ final readonly class SupervisorRunResult
     public function __construct(
         public SynthesisResult $synthesis,
         public array $extractedFacts,
-        public ?RetrievalResult $retrieval,
+        public ?EvidenceRetrievalBatch $retrieval,
         public array $handoffs,
     ) {
         if ($handoffs === []) {
