@@ -1,0 +1,234 @@
+##
+# Clinical Co-Pilot Eval Gate (W2 Stage 4 — THE HARD GATE)
+#
+# Runs the V8g eval suite on every pull request that touches Co-Pilot
+# logic, schemas, or eval cases. Blocks merge if any rubric category
+# regresses by more than 5% from the trunk baseline or drops below its
+# pass threshold.
+#
+# Contract with V8g (`composer eval`):
+#   - Reads cases from tests/eval/cases/*.json
+#   - Reads baseline from tests/eval/results/baseline.json (committed to trunk)
+#   - Writes results to tests/eval/results/pr-<sha>.json
+#   - Result JSON shape:
+#       {
+#         "schema_version": "1",
+#         "git_sha": "...",
+#         "timestamp": "...",
+#         "rubrics": {
+#           "<rubric_name>": {
+#             "pass": <int>, "total": <int>,
+#             "pct": <float 0..1>, "threshold": <float 0..1>
+#           }, ...
+#         },
+#         "cases": [ ... ]
+#       }
+#
+# To make this PR-blocking, configure branch protection on the trunk
+# branch (feature/w2-clinical-copilot for the sprint, master post-merge)
+# and mark the `eval-gate` check as required. See docs/W2_CI_GATE.md.
+##
+
+name: Co-Pilot Eval Gate
+
+on:
+  pull_request:
+    paths:
+    - 'src/ClinicalCoPilot/**'
+    - 'tests/eval/**'
+    - 'schemas/**'
+    - '.github/workflows/copilot-eval-gate.yml'
+
+permissions:
+  contents: read
+  pull-requests: write    # required to post the rubric summary comment
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  eval-gate:
+    name: eval-gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: openemr
+        ports:
+        - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      # The eval suite hits Anthropic for any cache miss. Cache lives in
+      # tests/eval/.cache/ (committed) so most runs are near-zero LLM cost.
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      COPILOT_EVAL_DB_HOST: 127.0.0.1
+      COPILOT_EVAL_DB_PORT: 3306
+      COPILOT_EVAL_DB_USER: root
+      COPILOT_EVAL_DB_PASSWORD: root
+      COPILOT_EVAL_DB_NAME: openemr
+
+    steps:
+    - name: Checkout PR
+      uses: actions/checkout@v6
+
+    - name: Setup PHP and Composer
+      uses: ./.github/actions/setup-php-composer
+      with:
+        php-version: '8.3'
+        coverage: none
+        extensions: mbstring, intl, mysqli, pdo_mysql, json, zip, gd
+
+    - name: Verify ANTHROPIC_API_KEY is configured
+      env:
+        KEY_PRESENT: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+      run: |
+        if [ "$KEY_PRESENT" != "true" ]; then
+          {
+            echo '## Co-Pilot Eval Gate skipped — missing API key'
+            echo
+            echo 'The repository secret `ANTHROPIC_API_KEY` is not configured.'
+            echo 'See docs/W2_CI_GATE.md for setup instructions.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo 'ANTHROPIC_API_KEY secret not configured — failing the gate' >&2
+          exit 1
+        fi
+
+    - name: Wait for MariaDB
+      run: |
+        for i in $(seq 1 30); do
+          if mysqladmin ping -h 127.0.0.1 -P 3306 -uroot -proot --silent; then
+            echo "MariaDB is up after ${i}s"
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "MariaDB did not come up in 30s" >&2
+        exit 1
+
+    - name: Load schema and copilot seed data
+      run: |
+        # Eval-only schema slice. The full OpenEMR schema is too heavy for a
+        # focused eval run; tests/eval/sql/schema.sql is the minimal subset
+        # the V8g harness needs (copilot_extracted_facts, observation,
+        # documentreference, identity_match audit table). The seed file
+        # populates synthetic personas only — no real PHI ever lands in CI.
+        if [ ! -f tests/eval/sql/schema.sql ]; then
+          echo 'tests/eval/sql/schema.sql is missing — V8g must ship it' >&2
+          exit 1
+        fi
+        mysql -h 127.0.0.1 -P 3306 -uroot -proot openemr < tests/eval/sql/schema.sql
+        if [ -f tests/eval/sql/seed.sql ]; then
+          mysql -h 127.0.0.1 -P 3306 -uroot -proot openemr < tests/eval/sql/seed.sql
+        fi
+
+    - name: PHPCS (fail fast)
+      run: composer phpcs
+
+    - name: PHPStan (fail fast)
+      run: composer phpstan
+
+    - name: PHPUnit isolated (fail fast)
+      run: composer phpunit-isolated
+
+    - name: Run Co-Pilot eval suite
+      id: eval
+      run: |
+        mkdir -p tests/eval/results
+        # The harness writes pr-<sha>.json and exits 0 on completion. Rubric
+        # comparison happens in the next step so we get a structured failure
+        # message regardless of whether the harness exits non-zero on its own
+        # rubric breaches.
+        composer eval || true
+        # Normalize: V8g writes pr-<sha>.json keyed on the PR head sha.
+        SHA="${{ github.event.pull_request.head.sha }}"
+        RESULT_FILE="tests/eval/results/pr-${SHA}.json"
+        if [ ! -f "$RESULT_FILE" ]; then
+          # Fallback: V8g may also write tests/eval/results/latest.json
+          if [ -f tests/eval/results/latest.json ]; then
+            cp tests/eval/results/latest.json "$RESULT_FILE"
+          else
+            echo "Eval result file not found at $RESULT_FILE" >&2
+            ls -la tests/eval/results/ || true
+            exit 1
+          fi
+        fi
+        echo "result_file=$RESULT_FILE" >> "$GITHUB_OUTPUT"
+
+    - name: Compare against trunk baseline
+      id: compare
+      run: |
+        RESULT_FILE='${{ steps.eval.outputs.result_file }}'
+        BASELINE='tests/eval/results/baseline.json'
+        if [ ! -f "$BASELINE" ]; then
+          echo "Baseline missing — first run on trunk must commit baseline.json" >&2
+          exit 1
+        fi
+        php tests/eval/bin/compare-rubrics.php "$BASELINE" "$RESULT_FILE" \
+          --regression-tolerance=0.05 \
+          --summary-output=eval-summary.md \
+          --json-output=eval-comparison.json
+        # compare-rubrics.php exits non-zero on regression / threshold breach.
+      continue-on-error: false
+
+    - name: Upload eval result artifact
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: copilot-eval-results-${{ github.event.pull_request.head.sha }}
+        path: |
+          ${{ steps.eval.outputs.result_file }}
+          eval-comparison.json
+          eval-summary.md
+        if-no-files-found: warn
+        retention-days: 30
+
+    - name: Append summary to step output
+      if: always() && hashFiles('eval-summary.md') != ''
+      run: cat eval-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Post rubric summary as PR comment
+      if: always() && hashFiles('eval-summary.md') != ''
+      uses: actions/github-script@v8
+      with:
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+        script: |
+          const fs = require('fs');
+          const body = fs.readFileSync('eval-summary.md', 'utf8');
+          const marker = '<!-- copilot-eval-gate -->';
+          const fullBody = `${marker}\n${body}`;
+
+          // Find an existing comment from this workflow and update it
+          // in place. Prevents a wall of comments on iterative PRs.
+          const { data: comments } = await github.rest.issues.listComments({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            issue_number: context.issue.number,
+          });
+          const existing = comments.find(c =>
+            c.user.type === 'Bot' && c.body && c.body.startsWith(marker)
+          );
+          if (existing) {
+            await github.rest.issues.updateComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              comment_id: existing.id,
+              body: fullBody,
+            });
+          } else {
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: fullBody,
+            });
+          }
