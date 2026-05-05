@@ -85,6 +85,10 @@ COPY templates/patient/copilot/ \
 COPY public/copilot/js/ \
      /var/www/localhost/htdocs/openemr/public/copilot/js/
 
+# ── Co-Pilot CSS (referenced from panel.html.twig line 15; without this the sources panel renders unstyled) ─
+COPY public/copilot/css/ \
+     /var/www/localhost/htdocs/openemr/public/copilot/css/
+
 # ── Demo fixture PDFs (six personas; copied to OpenEMR documents dir at boot) ─
 # SourcesService computes SHA-256 from disk; without these the available:false
 # regression returns even though the DB seed inserts the rows.

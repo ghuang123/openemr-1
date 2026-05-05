@@ -9,6 +9,8 @@ docker/
 
 # Test suite — not needed at runtime
 tests/
+# Exception: demo fixture PDFs are baked into the image (Dockerfile line 91)
+!tests/eval/fixtures/demo/
 
 # CI configs — not needed at runtime
 ci/
