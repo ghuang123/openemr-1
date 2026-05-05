@@ -129,14 +129,19 @@ final class IntakeExtractor
 
         $validation = $this->validator->validate($payload, $schema);
         if (!$validation->valid) {
+            // Schema error messages are JSON Schema paths + Opis error text — no
+            // PHI (no extracted values). Safe to log and surface in the exception
+            // for debuggability.
             $this->logger->error('W2: extraction.schema_invalid', [
                 'doc_type'        => $docType,
                 'pdf_hash_prefix' => substr($hash, 0, 12),
                 'error_count'     => count($validation->errors),
+                'errors'          => $validation->errors,
             ]);
             throw new CoPilotException(
                 'IntakeExtractor: model output failed JSON Schema validation ('
-                . count($validation->errors) . ' error' . (count($validation->errors) === 1 ? '' : 's') . ')'
+                . count($validation->errors) . ' error' . (count($validation->errors) === 1 ? '' : 's') . '): '
+                . implode(' | ', array_slice($validation->errors, 0, 5))
             );
         }
 

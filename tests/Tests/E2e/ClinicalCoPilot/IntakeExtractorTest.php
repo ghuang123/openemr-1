@@ -62,7 +62,10 @@ final class IntakeExtractorTest extends TestCase
      */
     public static function fixtureProvider(): iterable
     {
-        yield 'p01-chen-lipid-panel.pdf'  => ['lab_pdfs/p01-chen-lipid-panel.pdf',  ExtractedFacts::DOC_TYPE_LAB_PDF,     'Margaret Chen'];
+        // Identity-check substring is the family name only — labs and intake
+        // forms commonly print "LAST, FIRST" and the lab boundary check just
+        // needs the surname to match the originating fixture.
+        yield 'p01-chen-lipid-panel.pdf'  => ['lab_pdfs/p01-chen-lipid-panel.pdf',  ExtractedFacts::DOC_TYPE_LAB_PDF,     'Chen'];
         yield 'p02-whitaker-cbc.pdf'      => ['lab_pdfs/p02-whitaker-cbc.pdf',      ExtractedFacts::DOC_TYPE_LAB_PDF,     'Whitaker'];
         yield 'p03-reyes-hba1c.png'       => ['lab_pdfs/p03-reyes-hba1c.png',       ExtractedFacts::DOC_TYPE_LAB_PDF,     'Reyes'];
         yield 'p04-kowalski-cmp.pdf'      => ['lab_pdfs/p04-kowalski-cmp.pdf',      ExtractedFacts::DOC_TYPE_LAB_PDF,     'Kowalski'];
