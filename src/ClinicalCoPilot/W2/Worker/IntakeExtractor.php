@@ -188,6 +188,7 @@ final class IntakeExtractor
         return match ($docType) {
             ExtractedFacts::DOC_TYPE_LAB_PDF     => self::TOOL_NAME_LAB_PDF,
             ExtractedFacts::DOC_TYPE_INTAKE_FORM => self::TOOL_NAME_INTAKE_FORM,
+            default                              => throw new CoPilotException('IntakeExtractor: unsupported docType ' . $docType),
         };
     }
 
@@ -196,6 +197,7 @@ final class IntakeExtractor
         return match ($docType) {
             ExtractedFacts::DOC_TYPE_LAB_PDF     => self::PROMPT_LAB_PDF,
             ExtractedFacts::DOC_TYPE_INTAKE_FORM => self::PROMPT_INTAKE_FORM,
+            default                              => throw new CoPilotException('IntakeExtractor: unsupported docType ' . $docType),
         };
     }
 

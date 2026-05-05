@@ -55,7 +55,9 @@ final class ExtractionCache implements ExtractionCacheInterface
                 [$pdfHash, $promptVersion, $docType],
                 noLog: true,
             );
-        } catch (\Throwable $e) {
+        } catch (\RuntimeException $e) {
+            // QueryUtils throws SqlQueryException (extends \RuntimeException) on every
+            // DB-side failure; matches the BriefingCache narrowing pattern.
             $this->logger->warning('W2: extraction cache read failed', ['exception' => $e]);
             return null;
         }
@@ -85,7 +87,9 @@ final class ExtractionCache implements ExtractionCacheInterface
 
         try {
             $extractedAt = new \DateTimeImmutable($extractedAtRaw, new \DateTimeZone('UTC'));
-        } catch (\Throwable) {
+        } catch (\Exception) {
+            // \DateTimeImmutable throws \DateMalformedStringException (PHP 8.3+) which
+            // extends \Exception. Catching \Exception narrows away \Error subclasses.
             $extractedAt = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         }
 
@@ -152,7 +156,8 @@ final class ExtractionCache implements ExtractionCacheInterface
                     $facts->hasAmbiguity ? 1 : 0,
                 ],
             );
-        } catch (\Throwable $e) {
+        } catch (\RuntimeException $e) {
+            // QueryUtils throws SqlQueryException (extends \RuntimeException).
             $this->logger->warning('W2: extraction cache write failed', ['exception' => $e]);
         }
     }

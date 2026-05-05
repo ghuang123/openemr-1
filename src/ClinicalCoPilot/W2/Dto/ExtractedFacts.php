@@ -80,7 +80,14 @@ final readonly class ExtractedFacts
     {
         $key = $this->docType === self::DOC_TYPE_LAB_PDF ? 'patient' : 'demographics';
         $block = $this->payload[$key] ?? null;
-        return is_array($block) ? $block : null;
+        if (!is_array($block)) {
+            return null;
+        }
+        $out = [];
+        foreach ($block as $k => $v) {
+            $out[(string) $k] = $v;
+        }
+        return $out;
     }
 
     /**
@@ -99,9 +106,14 @@ final readonly class ExtractedFacts
         }
         $out = [];
         foreach ($tests as $t) {
-            if (is_array($t)) {
-                $out[] = $t;
+            if (!is_array($t)) {
+                continue;
             }
+            $row = [];
+            foreach ($t as $k => $v) {
+                $row[(string) $k] = $v;
+            }
+            $out[] = $row;
         }
         return $out;
     }

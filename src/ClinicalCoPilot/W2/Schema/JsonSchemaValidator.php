@@ -31,16 +31,28 @@ final class JsonSchemaValidator
     /**
      * Validates the supplied payload against the supplied JSON Schema.
      *
-     * @param array<string, mixed>           $payload Already-decoded payload (e.g. tool input).
-     * @param array<string, mixed>|object    $schema  JSON Schema as an associative array OR a decoded object.
-     *                                                Both shapes are accepted; the validator normalises internally.
-     * @return SchemaValidationResult
+     * @param array<string, mixed> $payload Already-decoded payload (e.g. tool input).
+     * @param array<string, mixed> $schema  JSON Schema as an associative array.
      */
-    public function validate(array $payload, array|object $schema): SchemaValidationResult
+    public function validate(array $payload, array $schema): SchemaValidationResult
     {
-        // Opis requires both inputs as objects/stdclass for keyword spec compliance.
-        $payloadObj = $this->arrayToObject($payload);
-        $schemaObj  = is_object($schema) ? $schema : $this->arrayToObject($schema);
+        $payloadJson = json_encode($payload);
+        $schemaJson  = json_encode($schema);
+        if ($payloadJson === false || $schemaJson === false) {
+            return new SchemaValidationResult(false, ['Failed to encode payload or schema as JSON.']);
+        }
+
+        // Round-trip via json_decode($json, false) yields a proper stdClass-rooted
+        // tree where assoc-arrays become objects and lists stay as arrays — exactly
+        // the shape Opis expects for spec-compliant JSON Schema validation.
+        /** @var mixed $payloadObj */
+        $payloadObj = json_decode($payloadJson, false);
+        /** @var mixed $schemaObj */
+        $schemaObj  = json_decode($schemaJson, false);
+
+        if (!is_object($schemaObj)) {
+            return new SchemaValidationResult(false, ['Schema must decode to a JSON object.']);
+        }
 
         $validator = new OpisValidator();
         $result    = $validator->validate($payloadObj, $schemaObj);
@@ -55,39 +67,14 @@ final class JsonSchemaValidator
         }
 
         $formatter = new ErrorFormatter();
-        // multiple=true returns a flat list of leaf errors with full data path,
-        // which is the most useful shape for both eval and developer debugging.
+        // formatFlat returns a flat list of leaf errors with full data path.
         $messages = $formatter->formatFlat($error);
 
-        // Normalise into list<string>: ErrorFormatter::formatFlat returns
-        // list<string>, but we re-list via array_values for PHPStan ergonomics.
-        $errors = array_values(array_map(static fn ($m): string => (string) $m, $messages));
+        $errors = array_values(array_map(
+            static fn (mixed $m): string => is_string($m) ? $m : '(non-string error)',
+            $messages,
+        ));
 
         return new SchemaValidationResult(false, $errors);
-    }
-
-    /**
-     * Recursively converts an associative array to a stdClass tree.
-     * List arrays (numeric, sequential keys) stay as arrays — this is the
-     * shape Opis expects for JSON arrays.
-     *
-     * @param array<int|string, mixed> $value
-     */
-    private function arrayToObject(array $value): \stdClass|array
-    {
-        if (array_is_list($value)) {
-            $out = [];
-            foreach ($value as $item) {
-                $out[] = is_array($item) ? $this->arrayToObject($item) : $item;
-            }
-            return $out;
-        }
-
-        $obj = new \stdClass();
-        foreach ($value as $k => $v) {
-            $key = (string) $k;
-            $obj->{$key} = is_array($v) ? $this->arrayToObject($v) : $v;
-        }
-        return $obj;
     }
 }

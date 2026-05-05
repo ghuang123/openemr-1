@@ -106,7 +106,9 @@ final class FhirObservationProjector
         }
         try {
             return new \DateTimeImmutable($raw);
-        } catch (\Throwable) {
+        } catch (\Exception) {
+            // \DateTimeImmutable throws \DateMalformedStringException (PHP 8.3+) which
+            // extends \Exception; narrowing away \Error subclasses satisfies forbiddenCatchType.
             return $fallback;
         }
     }
