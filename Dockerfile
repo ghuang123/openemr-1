@@ -107,6 +107,9 @@ RUN chmod +x /copilot-start.sh
 COPY docker/synthea-seed.sql /synthea-seed.sql
 
 # ── Copilot DB schema migrations (applied idempotently on every boot) ─────────
+# The W2 demo seed (V8a) is loaded conditionally by copilot-start.sh after the
+# schema migrations — see the V8a-seed block in that script. INSERT IGNORE /
+# ON DUPLICATE KEY semantics make it safe to load on every container boot.
 COPY sql/copilot_session.sql \
      sql/copilot_voice_scribe.sql \
      sql/copilot_chart_audit.sql \
@@ -114,6 +117,7 @@ COPY sql/copilot_session.sql \
      sql/copilot_doctor_edits.sql \
      sql/copilot_transcript_quality.sql \
      sql/copilot_live_query_feedback.sql \
+     sql/seed_copilot_demo_data.sql \
      /copilot-sql/
 
 # ── Verification script ───────────────────────────────────────────────────────
