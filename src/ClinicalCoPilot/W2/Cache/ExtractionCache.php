@@ -87,9 +87,8 @@ final class ExtractionCache implements ExtractionCacheInterface
 
         try {
             $extractedAt = new \DateTimeImmutable($extractedAtRaw, new \DateTimeZone('UTC'));
-        } catch (\Exception) {
-            // \DateTimeImmutable throws \DateMalformedStringException (PHP 8.3+) which
-            // extends \Exception. Catching \Exception narrows away \Error subclasses.
+        } catch (\DateMalformedStringException) {
+            // Bad date string (PHP 8.3+ throws this specific subclass).
             $extractedAt = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         }
 
