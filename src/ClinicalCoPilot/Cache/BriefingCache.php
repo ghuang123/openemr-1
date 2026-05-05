@@ -33,6 +33,7 @@ use Psr\Log\LoggerInterface;
 final class BriefingCache implements BriefingCacheFreshnessProbe
 {
     private const TABLE = 'copilot_briefing_cache';
+    private const EXTRACTED_FACTS_TABLE = 'copilot_extracted_facts';
     private const DEFAULT_TTL_SECONDS = 3600;
     private const THIN_EVIDENCE_TTL_SECONDS = 900;
 
@@ -41,6 +42,67 @@ final class BriefingCache implements BriefingCacheFreshnessProbe
     public function __construct(
         private readonly LoggerInterface $logger,
     ) {}
+
+    /**
+     * Augments an EvidenceBundle-derived hash with a digest of the patient's
+     * `copilot_extracted_facts` rows. The W2 ingestion pipeline persists one
+     * row per uploaded document, keyed by SHA-256 of the bytes; mixing those
+     * hashes into the cache key guarantees that adding a new document
+     * invalidates the W1 briefing cache automatically — even when call sites
+     * compute the bundle hash before the extracted-facts adapter has wrapped
+     * it (defensive contract).
+     *
+     * The augmented hash is `sha256(baseEvidenceHash || sha256(GROUP_CONCAT(pdf_hash)))`.
+     * On DB read failure or no extracted rows, the base hash is returned
+     * unchanged — extracted-facts mixing must NEVER block briefing reads.
+     */
+    public function augmentEvidenceHashWithExtractedFacts(int $pid, string $baseEvidenceHash): string
+    {
+        $extractedDigest = $this->extractedFactsDigest($pid);
+        if ($extractedDigest === '') {
+            return $baseEvidenceHash;
+        }
+        return hash('sha256', $baseEvidenceHash . '|' . $extractedDigest);
+    }
+
+    /**
+     * Returns a sha256 over the `pdf_hash` values for this patient's
+     * extracted-facts rows (newest-first), or '' on miss/error.
+     */
+    private function extractedFactsDigest(int $pid): string
+    {
+        try {
+            $rows = QueryUtils::fetchRecords(
+                'SELECT pdf_hash FROM ' . self::EXTRACTED_FACTS_TABLE
+                . ' WHERE pid = ?'
+                . ' ORDER BY extracted_at DESC, id DESC',
+                [$pid],
+                noLog: true,
+            );
+        } catch (\RuntimeException $e) {
+            $this->logger->warning(
+                'ClinicalCoPilot: extracted-facts cache-key augmentation skipped',
+                ['exception' => $e],
+            );
+            return '';
+        }
+
+        if ($rows === []) {
+            return '';
+        }
+
+        $hashes = [];
+        foreach ($rows as $row) {
+            $hash = $row['pdf_hash'] ?? null;
+            if (is_string($hash) && $hash !== '') {
+                $hashes[] = $hash;
+            }
+        }
+        if ($hashes === []) {
+            return '';
+        }
+        return hash('sha256', implode(',', $hashes));
+    }
 
     /**
      * Returns the cached briefing payload, or null on cache miss / error.

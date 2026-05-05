@@ -19,6 +19,15 @@ declare(strict_types=1);
 namespace OpenEMR\ClinicalCoPilot\Evidence;
 
 /**
+ * @phpstan-type ExtractedMeta array{
+ *     source: string,
+ *     doc_type: string,
+ *     document_id: int,
+ *     pdf_hash: string,
+ *     citation: array<string, mixed>|null,
+ *     ambiguity_flag?: bool
+ * }
+ *
  * @phpstan-type MedicationRecord array{
  *     id: int,
  *     title: string,
@@ -29,7 +38,8 @@ namespace OpenEMR\ClinicalCoPilot\Evidence;
  *     size: string|null,
  *     interval: string|null,
  *     drug_id: int|null,
- *     active: int|null
+ *     active: int|null,
+ *     _extracted_meta?: ExtractedMeta
  * }
  *
  * @phpstan-type AllergyRecord array{
@@ -40,7 +50,8 @@ namespace OpenEMR\ClinicalCoPilot\Evidence;
  *     reaction: string|null,
  *     reaction_title: string|null,
  *     severity: string|null,
- *     verification_status: string|null
+ *     verification_status: string|null,
+ *     _extracted_meta?: ExtractedMeta
  * }
  *
  * @phpstan-type EncounterRecord array{
@@ -64,7 +75,8 @@ namespace OpenEMR\ClinicalCoPilot\Evidence;
  *     begdate: string|null,
  *     enddate: string|null,
  *     diagnosis: string|null,
- *     activity: int|null
+ *     activity: int|null,
+ *     _extracted_meta?: ExtractedMeta
  * }
  *
  * @phpstan-type VitalsSeriesPoint array{date: string|null, value: float|int|null}
@@ -106,7 +118,8 @@ namespace OpenEMR\ClinicalCoPilot\Evidence;
  *     units: string,
  *     range: string|null,
  *     abnormal: string|null,
- *     date: string|null
+ *     date: string|null,
+ *     _extracted_meta?: ExtractedMeta
  * }
  *
  * @phpstan-type ImmunizationRecord array{
@@ -121,7 +134,8 @@ namespace OpenEMR\ClinicalCoPilot\Evidence;
  *     relation: string,
  *     condition: string,
  *     age_of_onset: string|null,
- *     deceased_age: string|null
+ *     deceased_age: string|null,
+ *     _extracted_meta?: ExtractedMeta
  * }
  *
  * @phpstan-type SocialHistoryRecord array{

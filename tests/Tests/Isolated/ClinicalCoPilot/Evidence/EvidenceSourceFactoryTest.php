@@ -29,6 +29,7 @@ namespace OpenEMR\Tests\Isolated\ClinicalCoPilot\Evidence;
 
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
+use OpenEMR\ClinicalCoPilot\Evidence\ExtractedFactsSource;
 use OpenEMR\ClinicalCoPilot\Evidence\FhirEvidenceSource;
 use OpenEMR\ClinicalCoPilot\Evidence\HybridEvidenceSource;
 use PHPUnit\Framework\TestCase;
@@ -98,10 +99,16 @@ final class EvidenceSourceFactoryTest extends TestCase
         // default test build supplies a stand-in closure that returns a stub
         // FhirEvidenceSource via the shared test builder so the `'fhir'`
         // branch is exercisable without HTTP wiring.
+        //
+        // V8d: pass `extractedFactsEnabled: false` so this suite continues to
+        // assert the chart-source resolution contract directly. The wrapping
+        // behavior is covered by the ExtractedFactsSource wiring assertions
+        // below (and by ExtractedFactsSourceTest's coverage of the wrapped
+        // bundle merge).
         return new EvidenceSourceFactory(
-            $this->buildClock(),
-            $logger ?? new BufferLogger(),
-            static fn(int $pid): FhirEvidenceSource => \OpenEMR\Tests\Isolated\ClinicalCoPilot\Evidence\Fhir\FhirEvidenceSourceTestBuilder::buildWithEmptyResolver(
+            clock: $this->buildClock(),
+            logger: $logger ?? new BufferLogger(),
+            fhirSourceFactory: static fn(int $pid): FhirEvidenceSource => \OpenEMR\Tests\Isolated\ClinicalCoPilot\Evidence\Fhir\FhirEvidenceSourceTestBuilder::buildWithEmptyResolver(
                 clock: new class implements ClockInterface {
                     public function now(): \DateTimeImmutable
                     {
@@ -110,12 +117,17 @@ final class EvidenceSourceFactoryTest extends TestCase
                 },
                 logger: new \Psr\Log\NullLogger(),
             ),
+            extractedFactsEnabled: false,
         );
     }
 
     private function buildFactoryWithoutFhir(?LoggerInterface $logger = null): EvidenceSourceFactory
     {
-        return new EvidenceSourceFactory($this->buildClock(), $logger ?? new BufferLogger());
+        return new EvidenceSourceFactory(
+            clock: $this->buildClock(),
+            logger: $logger ?? new BufferLogger(),
+            extractedFactsEnabled: false,
+        );
     }
 
     public function testDefaultFlagReturnsSqlAdapter(): void
@@ -246,5 +258,42 @@ final class EvidenceSourceFactoryTest extends TestCase
                 sprintf('Adversarial value "%s" leaked outside closed set.', $label),
             );
         }
+    }
+
+    /**
+     * V8d: when `extractedFactsEnabled` is left at its default (true), the
+     * factory wraps the chart source with `ExtractedFactsSource` so facts in
+     * `copilot_extracted_facts` flow into the EvidenceBundle alongside chart
+     * data. This is the production-default wiring.
+     */
+    public function testExtractedFactsEnabledByDefaultWrapsSqlAdapter(): void
+    {
+        $factory = new EvidenceSourceFactory(
+            clock: $this->buildClock(),
+            logger: new BufferLogger(),
+            // extractedFactsEnabled defaults to true.
+        );
+
+        $source = $factory->forPatient(9001);
+
+        self::assertInstanceOf(ExtractedFactsSource::class, $source);
+    }
+
+    /**
+     * V8d: when extracted-facts wrapping is disabled (test mode), the
+     * factory returns the chart source directly — verifying the opt-out
+     * path documented on the constructor.
+     */
+    public function testExtractedFactsDisabledReturnsChartSourceDirectly(): void
+    {
+        $factory = new EvidenceSourceFactory(
+            clock: $this->buildClock(),
+            logger: new BufferLogger(),
+            extractedFactsEnabled: false,
+        );
+
+        $source = $factory->forPatient(9001);
+
+        self::assertInstanceOf(EvidenceAssembler::class, $source);
     }
 }
