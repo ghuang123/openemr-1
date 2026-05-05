@@ -67,12 +67,18 @@ final class EvidenceSourceFactory
      *   Defaults to a NullObservabilityService when not supplied — this keeps
      *   call-site updates non-breaking for Track 5 while still routing real
      *   observability through when the caller wires it.
+     * @param bool $extractedFactsEnabled W2/V8d wiring: when true (default),
+     *   the factory wraps the chart source with `ExtractedFactsSource` so
+     *   facts in `copilot_extracted_facts` flow into the EvidenceBundle
+     *   alongside chart data. Set to false to disable (e.g. in tests that
+     *   only want to exercise the chart-source path).
      */
     public function __construct(
         private readonly ClockInterface $clock,
         private readonly LoggerInterface $logger,
         private readonly ?\Closure $fhirSourceFactory = null,
         private readonly ?ObservabilityServiceInterface $observability = null,
+        private readonly bool $extractedFactsEnabled = true,
     ) {}
 
     public function forPatient(int $pid): EvidenceSourceInterface
@@ -91,7 +97,9 @@ final class EvidenceSourceFactory
         $this->lastResolved = $resolved;
 
         if ($resolved === 'sql') {
-            return new EvidenceAssembler($this->clock, $this->logger);
+            return $this->wrapWithExtractedFacts(
+                new EvidenceAssembler($this->clock, $this->logger),
+            );
         }
         // Narrowed: $resolved === 'fhir' implies $fhirFactory is non-null.
         // The early-return + reassignment above keeps PHPStan's flow analysis
@@ -105,12 +113,30 @@ final class EvidenceSourceFactory
         // Pure-FHIR mode (no SQL fallback) is no longer a production path.
         $sqlSource = new EvidenceAssembler($this->clock, $this->logger);
         $observability = $this->observability ?? new NullObservabilityService();
-        return new HybridEvidenceSource(
+        $hybrid = new HybridEvidenceSource(
             sqlAdapter:    $sqlSource,
             fhirAdapter:   $fhirSource,
             logger:        $this->logger,
             observability: $observability,
         );
+
+        // V8d: extracted-facts adapter wraps the chart sources LAST. Order
+        // matters — chart sources first (SQL+FHIR), then extracted facts —
+        // so D13's most-recent-wins freshness rule downstream sees both
+        // signals. Extracted facts append after chart slices in each list.
+        return $this->wrapWithExtractedFacts($hybrid);
+    }
+
+    /**
+     * Wraps the chart source with ExtractedFactsSource when the W2 enrichment
+     * is enabled. Pure passthrough when disabled.
+     */
+    private function wrapWithExtractedFacts(EvidenceSourceInterface $chart): EvidenceSourceInterface
+    {
+        if (!$this->extractedFactsEnabled) {
+            return $chart;
+        }
+        return new ExtractedFactsSource($chart, $this->logger);
     }
 
     /**
