@@ -11,6 +11,8 @@
                                 record_action_edit AJAX endpoint. Off by
                                 default — see COPILOT_EDIT_DELTA_ENABLED.
 #}
+{# V8c — sources sub-panel asset (additive; W1 styles untouched). #}
+<link rel="stylesheet" href="{{ webroot }}/public/copilot/css/copilot-sources.css?v={{ assetVersion }}">
 <style>
 /* ── Co-Pilot Design Tokens ───────────────────────────────────────────── */
 .cp-root {
@@ -2051,6 +2053,31 @@
             <div class="cp-content">
                 <p class="cp-section-eyebrow">Pre-Visit Briefing</p>
                 <div id="cp-briefing-text" class="cp-briefing-text" aria-live="polite"></div>
+
+                {# V8c — Sources sub-panel.
+                 # Polls ?action=list_sources&pid=<pid> when the drawer opens
+                 # and renders state-driven badges (LOADING / EMPTY / HAS_NEW /
+                 # HAS_RETRIEVED / MIXED / ERROR) plus optional fact chips.
+                 # Owned by V8c only — additive to W1, never replaces briefing.
+                 # JS controller: /public/copilot/js/copilot-sources.js
+                 #}
+                <section id="cp-sources"
+                         class="cp-sources"
+                         aria-label="Document sources"
+                         data-pid="{{ pid }}"
+                         data-csrf="{{ csrf }}"
+                         data-ajax-url="{{ ajaxUrl }}">
+                    <p class="cp-sources-eyebrow">Document Sources</p>
+                    <div class="cp-sources-badges" aria-live="polite" aria-atomic="true"></div>
+                    <p class="cp-sources-msg" aria-live="polite"></p>
+                    <div class="cp-sources-actions"></div>
+                    <div class="cp-sources-chips" role="list"></div>
+                    <button type="button"
+                            class="cp-sources-toggle"
+                            aria-expanded="false"
+                            hidden></button>
+                    <div class="cp-sources-toast" role="alert" hidden></div>
+                </section>
 
                 {# Patient questions to ask (verifier-driven) — hidden when empty #}
                 <section id="cp-patient-questions-card"
@@ -5286,3 +5313,27 @@
 
 }(jQuery));
 </script>
+
+{# V8c — sources sub-panel controller. The stub is loaded only when ?stub=1.
+ # Detection happens client-side in copilot-sources.js so this template stays
+ # framework-agnostic and the stub never reaches production users. #}
+<script>
+(function () {
+    'use strict';
+    try {
+        var search = (window.location && window.location.search) || '';
+        if (!search && window.parent && window.parent !== window) {
+            try { search = window.parent.location.search || ''; } catch (e) { /* cross-origin */ }
+        }
+        var params = new URLSearchParams(search);
+        var stub = params.get('stub');
+        if (stub === '1' || stub === 'true') {
+            var s = document.createElement('script');
+            s.src = '{{ webroot }}/public/copilot/js/__test_stubs__/list_sources_stub.js?v={{ assetVersion }}';
+            s.async = false;
+            document.head.appendChild(s);
+        }
+    } catch (e) { /* no-op — stub loader is best-effort */ }
+})();
+</script>
+<script src="{{ webroot }}/public/copilot/js/copilot-sources.js?v={{ assetVersion }}"></script>

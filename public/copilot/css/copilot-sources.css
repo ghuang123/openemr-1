@@ -1,0 +1,289 @@
+/*
+ * Clinical Co-Pilot — sources sub-panel styles (V8c).
+ *
+ * Renders below the W1 briefing prose. Owned by V8c only — does not modify any
+ * existing W1 styles. All selectors are namespaced under `.cp-sources` to avoid
+ * collisions with the inline styles defined in templates/patient/copilot/panel.html.twig.
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    Grace Huang <gracexiyuan@gmail.com>
+ * @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+.cp-sources {
+  margin: 16px 0 8px;
+  padding: 12px 14px;
+  background: #f7fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  font-size: 13px;
+  color: #1a202c;
+  line-height: 1.45;
+}
+
+.cp-sources-eyebrow {
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #4a5568;
+}
+
+.cp-sources-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.cp-sources-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.cp-sources-badge--new {
+  background: #fff5e6;
+  color: #9a3412;
+  border: 1px solid #fde0a8;
+}
+
+.cp-sources-badge--retrieved {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #bbf7d0;
+}
+
+.cp-sources-badge--loading,
+.cp-sources-badge--empty {
+  background: #edf2f7;
+  color: #4a5568;
+  border: 1px solid #cbd5e0;
+}
+
+.cp-sources-badge--error {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #fecaca;
+}
+
+.cp-sources-msg {
+  margin: 0 0 8px;
+  color: #4a5568;
+}
+
+.cp-sources-msg--error {
+  color: #991b1b;
+}
+
+.cp-sources-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentcolor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: cp-sources-spin 800ms linear infinite;
+  vertical-align: -2px;
+  margin-right: 6px;
+}
+
+@keyframes cp-sources-spin {
+  to { transform: rotate(360deg); }
+}
+
+.cp-sources-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.cp-sources-extract-btn,
+.cp-sources-retry-btn {
+  appearance: none;
+  border: 1px solid #2563eb;
+  background: #2563eb;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1.2;
+}
+
+.cp-sources-retry-btn {
+  background: #fff;
+  color: #2563eb;
+}
+
+.cp-sources-extract-btn:disabled,
+.cp-sources-retry-btn:disabled {
+  background: #94a3b8;
+  border-color: #94a3b8;
+  cursor: not-allowed;
+}
+
+.cp-sources-extract-btn:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.cp-sources-retry-btn:hover:not(:disabled) {
+  background: #eff6ff;
+}
+
+.cp-sources-filename {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: #1a202c;
+  background: rgb(15 23 42 / 5%);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.cp-sources-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.cp-sources-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #fff;
+  border: 1px solid #cbd5e0;
+  color: #1a202c;
+  font-size: 11.5px;
+  line-height: 1.3;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  max-width: 100%;
+}
+
+.cp-sources-chip:hover {
+  background: #edf2f7;
+  border-color: #94a3b8;
+}
+
+.cp-sources-chip-name {
+  font-weight: 600;
+}
+
+.cp-sources-chip-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.cp-sources-chip--abnormal {
+  background: #fef3c7;
+  border-color: #fcd34d;
+  color: #78350f;
+}
+
+.cp-sources-chip--critical {
+  background: #fee2e2;
+  border-color: #fca5a5;
+  color: #7f1d1d;
+}
+
+.cp-sources-toggle {
+  appearance: none;
+  background: none;
+  border: 0;
+  color: #2563eb;
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 2px 0;
+  margin-top: 4px;
+}
+
+.cp-sources-toggle:hover {
+  text-decoration: underline;
+}
+
+.cp-sources-toast {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  font-size: 12px;
+}
+
+.cp-sources-confirm {
+  position: fixed;
+  inset: 0;
+  background: rgb(15 23 42 / 45%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10000;
+}
+
+.cp-sources-confirm-box {
+  background: #fff;
+  border-radius: 8px;
+  padding: 16px 18px;
+  max-width: 420px;
+  width: 90%;
+  box-shadow: 0 14px 40px rgb(15 23 42 / 30%);
+  color: #1a202c;
+}
+
+.cp-sources-confirm-title {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.cp-sources-confirm-body {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: #4a5568;
+  line-height: 1.5;
+}
+
+.cp-sources-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.cp-sources-confirm-actions button {
+  appearance: none;
+  border: 1px solid #cbd5e0;
+  background: #fff;
+  color: #1a202c;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.cp-sources-confirm-actions .cp-sources-confirm-yes {
+  background: #2563eb;
+  color: #fff;
+  border-color: #2563eb;
+}
+
+.cp-sources-confirm-actions .cp-sources-confirm-yes:hover {
+  background: #1d4ed8;
+}
+
+.cp-sources-confirm-actions .cp-sources-confirm-cancel:hover {
+  background: #f7fafc;
+}
