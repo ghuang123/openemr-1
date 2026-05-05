@@ -1,0 +1,214 @@
+/* ============================================================================
+   pdf-citation-modal.css — V8i
+
+   Co-Pilot citation modal: full-viewport dimmed backdrop with a centered
+   panel that hosts the PDF.js canvas + text-layer + bbox overlay.
+
+   Color tokens piggy-back on the existing Co-Pilot variables defined in
+   panel.html.twig (cp-teal, cp-rose, etc.). Anything that needs a value
+   when those tokens aren't loaded falls back to a hard-coded default.
+
+   @license   GNU GPL v3
+============================================================================ */
+
+.cp-citation-modal[hidden] {
+  display: none;
+}
+
+.cp-citation-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 11000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  box-sizing: border-box;
+  font-family: var(--cp-font, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif);
+}
+
+.cp-citation-modal__backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgb(8 16 24 / 62%);
+  backdrop-filter: blur(2px);
+  cursor: pointer;
+}
+
+.cp-citation-modal__panel {
+  position: relative;
+  background: #fff;
+  color: #1d2733;
+  border-radius: 10px;
+  box-shadow: 0 18px 48px rgb(0 0 0 / 36%);
+  width: min(960px, 96vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.cp-citation-modal__header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid #e2e8ef;
+  background: #f5f8fb;
+}
+
+.cp-citation-modal__title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--cp-teal, #1a6b5c);
+  flex: 0 0 auto;
+}
+
+.cp-citation-modal__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  color: #4a5664;
+  flex: 1 1 auto;
+}
+
+.cp-citation-modal__doc-label,
+.cp-citation-modal__page-label {
+  color: #8893a3;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 0.7rem;
+}
+
+.cp-citation-modal__doc-id,
+.cp-citation-modal__page-no {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.cp-citation-modal__sep {
+  color: #c5cdd8;
+}
+
+.cp-citation-modal__close {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  font-size: 1.6rem;
+  line-height: 1;
+  color: #4a5664;
+  cursor: pointer;
+  padding: 4px 10px;
+  border-radius: 4px;
+}
+
+.cp-citation-modal__close:hover,
+.cp-citation-modal__close:focus-visible {
+  background: rgb(0 0 0 / 6%);
+  color: #1d2733;
+  outline: none;
+}
+
+.cp-citation-modal__body {
+  padding: 14px 16px;
+  overflow: auto;
+  flex: 1 1 auto;
+  background: #fafbfc;
+}
+
+.cp-citation-modal__quote {
+  background: #fff8d6;
+  border-left: 3px solid #d4a813;
+  padding: 8px 12px;
+  border-radius: 4px;
+  font-size: 0.92rem;
+  color: #4a3d10;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+.cp-citation-modal__status {
+  font-size: 0.82rem;
+  color: #5a6675;
+  margin-bottom: 10px;
+}
+
+.cp-citation-modal__pdf-host {
+  display: flex;
+  justify-content: center;
+}
+
+.cp-citation-modal__stage {
+  position: relative;
+  border: 1px solid #d8dee6;
+  background: #fff;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 6%);
+}
+
+.cp-citation-modal__canvas {
+  display: block;
+}
+
+.cp-citation-modal__text-layer.textLayer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: hidden;
+  opacity: 0.001; /* keep spans selectable but invisible — bbox layer handles highlight */
+  line-height: 1;
+  pointer-events: none;
+}
+
+.cp-citation-modal__text-layer span,
+.cp-citation-modal__text-layer .markedContent {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.cp-bbox-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+}
+
+.cp-bbox-layer__rect {
+  position: absolute;
+  background: rgb(255 220 0 / 30%);
+  outline: 1px solid rgb(217 158 0 / 85%);
+  border-radius: 1px;
+  transition: background 120ms ease-out;
+}
+
+.cp-bbox-layer__rect[data-cp-bbox-mode='quote_match'] {
+  background: rgb(255 187 51 / 32%);
+  outline-color: rgb(204 119 0 / 85%);
+}
+
+.cp-bbox-layer__page-only {
+  position: absolute;
+  inset: 0;
+  background: rgb(255 220 0 / 10%);
+  outline: 2px dashed rgb(217 158 0 / 60%);
+}
+
+.cp-citation-modal__footer {
+  padding: 8px 16px 12px;
+  border-top: 1px solid #e2e8ef;
+  background: #f5f8fb;
+}
+
+.cp-citation-modal__notice {
+  color: #6a7686;
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+
+body.cp-citation-modal-open {
+  overflow: hidden;
+}
