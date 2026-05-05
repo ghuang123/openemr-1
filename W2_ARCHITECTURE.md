@@ -276,7 +276,7 @@ The assignment assumes a signed BAA with all LLM providers. Even under that assu
 
 For real production deployment beyond this assignment: Langfuse Cloud HIPAA tier (`hipaa.cloud.langfuse.com`) under BAA, Anthropic enterprise BAA, encrypted Railway volumes, role-based access control on PostGenerationValidator outputs, audit log retention 6+ years.
 
-## 10. Additional decisions (D13–D16)
+## 10. Additional decisions (D13–D22)
 
 ### D13 — Temporal evidence layering ("most recent wins")
 
@@ -322,6 +322,80 @@ A planned verification enhancement: run Tesseract (open-source OCR) over the PDF
 ### D16 — Iteration cap on supervisor calls
 
 Hard limit: each Co-Pilot HTTP request triggers at most 1 extraction + 1 retrieval + 1 final answer = **3 LLM calls maximum**. The supervisor's routing logic makes the iteration count deterministic; there is no agentic loop that could run away. Implementation: the supervisor class has no `while` loop — only sequential conditional dispatch. This is a structural guard, not a runtime check.
+
+### D17 — Pre-VLM PHI redaction
+
+Before any source bytes reach Anthropic, the IntakeExtractor runs a regex pass over the file's extracted text that strips identifiers not clinically necessary for extraction: phone numbers, emails, MRN-shaped strings, street addresses, and the patient's full name. The unscrubbed bytes remain in OpenEMR's encrypted `documents` table; what reaches the API is `[REDACTED-PHONE]`-substituted clinical content — lab values, dates, conditions, medications.
+
+The assignment assumes a BAA with Anthropic, but minimum-PHI-surface discipline applies regardless. A future incident involving any third-party LLM provider should expose lab values, not full identity packets. This is defense-in-depth — best-effort scrubbing that's bounded by what regex can detect; anything that slips through is caught downstream by `PostGenerationValidator`'s `PhiReinjection` rule.
+
+**Implementation:** new `Verification/PrellmPhiScrubber.php` invoked in `IntakeExtractor::extract()` before the LLM call. Operates on text extracted via D18's text path; for the vision path, scrubbing is harder (you'd need OCR-then-redact-then-render) so it falls back to "[no scrub possible — vision input]" with the same downstream `PhiReinjection` safety net.
+
+### D18 — Hybrid PDF extraction (text-first, vision only when needed)
+
+For PDF input, attempt cheap text extraction via `smalot/pdfparser` first. If the result is substantive (length above threshold, structured content, no obvious image-only signals), use it directly — pure-PHP parse, no VLM call. If text extraction fails or returns image-only content (typical for scanned/photographed PDFs and all PNG/JPG inputs), fall back to Claude Sonnet vision.
+
+```mermaid
+flowchart TD
+    A[Document arrives<br/>PDF or PNG/JPG] --> B{File type?}
+    B -->|PNG / JPG| V[Vision path]
+    B -->|PDF| C[smalot/pdfparser::getText]
+    C --> D{Substantive text?<br/>length + structure}
+    D -->|Yes| T[Text path<br/>pure-PHP parse + extract]
+    D -->|No / image-only| V
+    T --> S[JSON Schema validation]
+    V --> H[Anthropic Sonnet vision call]
+    H --> S
+    S --> Z[ExtractedFacts DTO + cache write]
+```
+
+Of the 8 fixtures, the 6 typed PDFs (Chen lipid, Whitaker CBC, Kowalski CMP, Chen intake, Whitaker intake) all have selectable text. Sending them to Sonnet pays $0.025 each to read what `pdfparser` returns in ~50ms for $0. The text path drops cost ~60% on this subset and latency from ~5s to ~200ms. Vision still handles the genuinely hard cases — the Reyes HbA1c PNG and the two scanned intake images.
+
+### D19 — Schema version discriminator
+
+Every extracted JSON carries `schema_version` in `extraction_metadata` alongside the existing `prompt_version`. The two version stamps decouple intentionally:
+
+| Field | What it tracks | When to bump |
+|---|---|---|
+| `prompt_version` | The prompt text we send to Sonnet | Tweak instructions, examples, formatting (bumping invalidates the D14 cache) |
+| `schema_version` | The shape of the output JSON | Add/remove/rename a field in `schemas/lab_pdf.json` or `intake_form.json` |
+
+The prompt and schema drift independently. If we improve the prompt (clearer instructions, more examples) without changing the JSON shape, only `prompt_version` should change. Downstream consumers — V6 eval rubrics, V7 deploy validators, future eval-replay tools — can match on `schema_version` alone. They care that the JSON shape matches their expectations, not which exact prompt produced it.
+
+### D20 — Per-fact idempotency on FHIR persistence
+
+The FHIR projector creates Observation rows from extracted facts. Persistence dedups at the fact level using `(patient_id, source_doc_hash, doc_type, normalized_field_name, normalized_value, collection_date)` as the natural key. If a row with that exact tuple already exists, reuse it — do not insert.
+
+This guards against a real clinic pattern: the same lab result arriving twice — once via the lab portal, once via fax/scan/upload. The two files have different SHA-256 hashes (different bytes), so D14's PDF-level cache misses on the second one. Per-fact dedup ensures the chart shows one HbA1c=8.2 collected 2026-04-30, not two phantom Observations with different DocumentReferences. The projector returns DTOs (V3 scope); the dedup-aware persistence step lands in V5 when the supervisor wires in DB writes.
+
+### D21 — Structural separation in `BriefingResponse`
+
+Replace the flat claims list in `BriefingResponse` with four typed buckets, each with its own citation contract:
+
+```mermaid
+flowchart LR
+    A[BriefingResponse] --> B[whatChanged<br/><i>chart + extracted facts</i>]
+    A --> C[needsAttention<br/><i>abnormal flags</i><br/>+ urgency enum]
+    A --> D[evidenceSupportedConsiderations<br/><i>clinical recommendations</i><br/><b>≥1 guideline citation required</b>]
+    A --> E[missingOrUncertain<br/><i>data gaps</i>]
+    A --> F[safetyNotes<br/><i>warnings + interactions</i>]
+```
+
+Each bucket has different citation requirements:
+
+- `whatChanged`: each item cites a chart-derived or extracted-fact source (`source_type ∈ {chart, lab_pdf, intake_form}`)
+- `needsAttention`: same as `whatChanged` plus an explicit `urgency` enum
+- `evidenceSupportedConsiderations`: each item carries at least one citation with `source_type='guideline'`. The schema enforces this with `Field(min_length=1)` on the guideline citations array. Dropping that citation makes the JSON literally fail to deserialize
+- `missingOrUncertain`: free text describing data gaps; no citations needed
+- `safetyNotes`: free text plus optional citations
+
+The most common hallucination in clinical AI is mixing chart facts with recommendations — *"She's on metformin and should consider statin intensification"* — a chart fact glued to a guideline-backed recommendation, with a single citation pointing only to the medication record. A flat claims list lets that pattern through. Separate buckets force triage: the recommendation moves into `evidenceSupportedConsiderations` where it cannot exist without a guideline citation. Hallucinated recommendations become structurally impossible, not just rule-checked.
+
+### D22 — De-identified patient context in retrieval
+
+`EvidenceRetriever::retrieve()` accepts a second parameter: `patientContext` carrying `{age_band, sex, condition_codes[], current_medications[]}`. The retriever uses this context to bias BM25 scoring (additional query-side terms with lower weight) and as system context for the Haiku reranker. **The context never includes patient identifiers** — no name, MRN, DOB, address, phone, or email.
+
+A 58-year-old woman with diabetes + hypertension cares about ADA + ACC/AHA chunks. A 25-year-old man with asthma cares about GINA chunks. Same query, different relevant guidelines. ICD-10 codes and demographic bands are not PHI under HIPAA — they don't identify a patient — so passing them is safe under the project's HIPAA discipline. Recall@10 improves materially without expanding the PHI surface in the retrieval pipeline.
 
 ## 11. Risks and tradeoffs
 
