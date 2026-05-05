@@ -22,11 +22,12 @@ declare(strict_types=1);
 namespace OpenEMR\ClinicalCoPilot\Llm;
 
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
+use OpenEMR\ClinicalCoPilot\Llm\ExtractFromDocumentResult;
 use OpenEMR\ClinicalCoPilot\Llm\LiveQueryResponse;
 use OpenEMR\ClinicalCoPilot\Llm\PromptRegistry;
 use Psr\Log\LoggerInterface;
 
-final class AnthropicClient
+final class AnthropicClient implements DocumentExtractorClient
 {
     private const ANTHROPIC_URL     = 'https://api.anthropic.com/v1/messages';
     private const ANTHROPIC_VERSION = '2023-06-01';
@@ -248,6 +249,227 @@ final class AnthropicClient
             latencyMs: $latencyMs,
             costUsd: $costUsd,
         );
+    }
+
+    /**
+     * Extracts structured facts from a PDF or PNG document using the Anthropic
+     * Messages API with the Citations API enabled.
+     *
+     * The model receives a single user turn containing two content blocks:
+     *   1. A `document` block (for PDFs; the bytes go in as base64) OR an
+     *      `image` block (for PNG/JPEG; same encoding).
+     *   2. A `text` block with the extraction instructions.
+     *
+     * Tool-forcing constrains the response to the supplied JSON Schema. When
+     * the document block is a PDF, `citations: { enabled: true }` causes the
+     * model to attach character-offset spans into its tool-input output;
+     * those are returned alongside the structured payload via {@see ExtractFromDocumentResult}.
+     *
+     * @param string                                                            $filePath
+     * @param array{name: string, strict: bool, schema: array<string, mixed>}   $responseSchema
+     * @throws CoPilotException on filesystem error, network failure, or API error.
+     */
+    public function extractFromDocument(
+        string $filePath,
+        array $responseSchema,
+        string $extractionPrompt,
+        int $maxOutputTokens = 4096,
+    ): ExtractFromDocumentResult {
+        if (!is_file($filePath) || !is_readable($filePath)) {
+            throw new CoPilotException('Document file not readable: ' . $filePath);
+        }
+
+        $bytes = file_get_contents($filePath);
+        if ($bytes === false || $bytes === '') {
+            throw new CoPilotException('Failed to read document bytes: ' . $filePath);
+        }
+
+        if ($this->apiKey === 'mock-key') {
+            // Test path: callers using the production AnthropicClient with a
+            // mock key get a stub. Real tests should inject a fake client
+            // implementing the same surface (see W2\Llm\FakeDocumentExtractor).
+            return new ExtractFromDocumentResult(
+                payload: [],
+                citations: [],
+                inputTokens: 0,
+                outputTokens: 0,
+                modelId: 'mock-model-v1',
+                latencyMs: 1.0,
+                costUsd: 0.0,
+            );
+        }
+
+        $extension     = strtolower((string) pathinfo($filePath, PATHINFO_EXTENSION));
+        $base64        = base64_encode($bytes);
+        $documentBlock = $this->buildDocumentBlock($extension, $base64, $filePath);
+
+        $toolName = $responseSchema['name'];
+        $body = [
+            'model'       => $this->resolvedModel,
+            'max_tokens'  => $maxOutputTokens,
+            'temperature' => 0.0,
+            'tools'       => [[
+                'name'         => $toolName,
+                'description'  => 'Return the structured extraction conforming to the provided JSON Schema.',
+                'input_schema' => $responseSchema['schema'],
+            ]],
+            'tool_choice' => ['type' => 'tool', 'name' => $toolName],
+            'messages'    => [[
+                'role'    => 'user',
+                'content' => [
+                    $documentBlock,
+                    ['type' => 'text', 'text' => $extractionPrompt],
+                ],
+            ]],
+        ];
+
+        $startTime = microtime(true);
+        $decoded   = $this->rawHttpPost($body);
+        $latencyMs = (microtime(true) - $startTime) * 1000.0;
+
+        $payload    = $this->extractToolInput($decoded, $toolName);
+        $citations  = $this->extractCitationSpans($decoded);
+        $inputToks  = $this->extractInt($decoded, ['usage', 'input_tokens']);
+        $outputToks = $this->extractInt($decoded, ['usage', 'output_tokens']);
+        $rawModelId = is_string($decoded['model'] ?? null) ? (string) $decoded['model'] : $this->resolvedModel;
+        $modelId    = str_replace('.', '-', preg_replace('#^anthropic/#', '', $rawModelId) ?? $rawModelId);
+        $costUsd    = ($inputToks * self::INPUT_COST_PER_MTOK + $outputToks * self::OUTPUT_COST_PER_MTOK)
+            / 1_000_000.0;
+
+        // Metadata-only log — no extracted values, per HIPAA discipline (D12).
+        $this->logger->info('ClinicalCoPilot: W2 document extraction completed', [
+            'model'          => $modelId,
+            'doc_extension'  => $extension,
+            'doc_bytes'      => strlen($bytes),
+            'input_tokens'   => $inputToks,
+            'output_tokens'  => $outputToks,
+            'citation_spans' => count($citations),
+            'latency_ms'     => round($latencyMs, 1),
+            'cost_usd'       => round($costUsd, 6),
+        ]);
+
+        return new ExtractFromDocumentResult(
+            payload: $payload,
+            citations: $citations,
+            inputTokens: $inputToks,
+            outputTokens: $outputToks,
+            modelId: $modelId,
+            latencyMs: $latencyMs,
+            costUsd: $costUsd,
+        );
+    }
+
+    /**
+     * Builds the appropriate Anthropic content block based on file extension.
+     *
+     * @return array<string, mixed>
+     * @throws CoPilotException on unsupported extension.
+     */
+    private function buildDocumentBlock(string $extension, string $base64, string $filePath): array
+    {
+        return match ($extension) {
+            'pdf' => [
+                'type'      => 'document',
+                'source'    => [
+                    'type'       => 'base64',
+                    'media_type' => 'application/pdf',
+                    'data'       => $base64,
+                ],
+                'citations' => ['enabled' => true],
+            ],
+            'png' => [
+                'type'   => 'image',
+                'source' => [
+                    'type'       => 'base64',
+                    'media_type' => 'image/png',
+                    'data'       => $base64,
+                ],
+            ],
+            'jpg', 'jpeg' => [
+                'type'   => 'image',
+                'source' => [
+                    'type'       => 'base64',
+                    'media_type' => 'image/jpeg',
+                    'data'       => $base64,
+                ],
+            ],
+            default => throw new CoPilotException('Unsupported document extension: ' . $extension . ' (' . $filePath . ')'),
+        };
+    }
+
+    /**
+     * Extracts the tool_use input field for the named tool from the response.
+     *
+     * @param array<string, mixed> $decoded
+     * @return array<string, mixed>
+     * @throws CoPilotException
+     */
+    private function extractToolInput(array $decoded, string $toolName): array
+    {
+        $content = $decoded['content'] ?? [];
+        if (!is_array($content) || count($content) === 0) {
+            throw new CoPilotException('LLM API response contained no content blocks');
+        }
+
+        foreach ($content as $block) {
+            if (!is_array($block) || ($block['type'] ?? '') !== 'tool_use') {
+                continue;
+            }
+            if (($block['name'] ?? '') !== $toolName) {
+                continue;
+            }
+            $input = $block['input'] ?? null;
+            if (!is_array($input)) {
+                throw new CoPilotException('Tool-use block had non-array input field');
+            }
+            /** @var array<string, mixed> $input */
+            return $input;
+        }
+
+        throw new CoPilotException('LLM API response contained no tool_use block for tool "' . $toolName . '"');
+    }
+
+    /**
+     * Walks the response content for any text blocks that carry citation
+     * metadata (Anthropic Citations API). Returns each citation as a flat
+     * associative array suitable for downstream mapping into our 5-field
+     * citation contract.
+     *
+     * Tool-use blocks themselves never contain citations (the API attaches
+     * them to text blocks); this method preserves any citations the model
+     * emits in adjacent text. For pure tool-forcing extraction the model
+     * typically emits no text alongside the tool_use, so this often returns [].
+     * The IntakeExtractor falls back to synthesising citations from the
+     * extracted payload's own `citation` sub-objects in that case.
+     *
+     * @param array<string, mixed> $decoded
+     * @return list<array<string, mixed>>
+     */
+    private function extractCitationSpans(array $decoded): array
+    {
+        $spans = [];
+        $content = $decoded['content'] ?? [];
+        if (!is_array($content)) {
+            return $spans;
+        }
+
+        foreach ($content as $block) {
+            if (!is_array($block)) {
+                continue;
+            }
+            $citations = $block['citations'] ?? null;
+            if (!is_array($citations)) {
+                continue;
+            }
+            foreach ($citations as $cite) {
+                if (is_array($cite)) {
+                    /** @var array<string, mixed> $cite */
+                    $spans[] = $cite;
+                }
+            }
+        }
+
+        return $spans;
     }
 
     /**
