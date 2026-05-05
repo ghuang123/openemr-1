@@ -1,0 +1,132 @@
+##
+# Co-Pilot Eval Gate — nightly self-check
+#
+# The W2 spec (Stage 4) requires a "graders introduce a regression, confirm
+# the gate catches it" test. This workflow runs that check on ourselves
+# every night against the trunk baseline. If the synthetic regression is
+# NOT caught, the eval gate is broken — meaning real regressions could
+# slip past the PR-blocking workflow tomorrow.
+#
+# Contract:
+#   `composer eval --regression-test`
+#     - Loads the baseline result.
+#     - Mutates one or more rubric scores below threshold (or > 5%
+#       regression) in a deterministic, internal-only way.
+#     - Re-runs the comparison.
+#     - Exits 2 IFF the gate logic correctly flags the synthetic
+#       regression. Any other exit code (including 0) means the gate
+#       failed to catch a regression we know is there.
+##
+
+name: Co-Pilot Eval Gate Regression Test
+
+on:
+  schedule:
+  # 06:00 UTC nightly — comfortably before the West Coast workday so
+  # Grace can see the result alongside coffee.
+  - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression-self-test:
+    name: regression-self-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: openemr
+        ports:
+        - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      COPILOT_EVAL_DB_HOST: 127.0.0.1
+      COPILOT_EVAL_DB_PORT: 3306
+      COPILOT_EVAL_DB_USER: root
+      COPILOT_EVAL_DB_PASSWORD: root
+      COPILOT_EVAL_DB_NAME: openemr
+
+    steps:
+    - name: Checkout trunk
+      uses: actions/checkout@v6
+      with:
+        ref: feature/w2-clinical-copilot
+
+    - name: Setup PHP and Composer
+      uses: ./.github/actions/setup-php-composer
+      with:
+        php-version: '8.3'
+        coverage: none
+        extensions: mbstring, intl, mysqli, pdo_mysql, json, zip, gd
+
+    - name: Wait for MariaDB
+      run: |
+        for i in $(seq 1 30); do
+          if mysqladmin ping -h 127.0.0.1 -P 3306 -uroot -proot --silent; then
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "MariaDB did not come up in 30s" >&2
+        exit 1
+
+    - name: Load schema and seed data
+      run: |
+        if [ ! -f tests/eval/sql/schema.sql ]; then
+          echo 'tests/eval/sql/schema.sql is missing — V8g must ship it' >&2
+          exit 1
+        fi
+        mysql -h 127.0.0.1 -P 3306 -uroot -proot openemr < tests/eval/sql/schema.sql
+        if [ -f tests/eval/sql/seed.sql ]; then
+          mysql -h 127.0.0.1 -P 3306 -uroot -proot openemr < tests/eval/sql/seed.sql
+        fi
+
+    - name: Run regression self-test
+      id: regression
+      run: |
+        # Capture exit code without `set -e` aborting us — we want to assert
+        # on the specific value (2) rather than just "non-zero".
+        set +e
+        composer eval -- --regression-test
+        rc=$?
+        set -e
+        echo "regression_exit_code=${rc}" >> "$GITHUB_OUTPUT"
+        if [ "$rc" -ne 2 ]; then
+          {
+            echo '## Eval gate regression self-test FAILED'
+            echo
+            echo "`composer eval --regression-test` exited with **${rc}**, expected **2**."
+            echo
+            echo 'A non-2 exit means the gate is not catching the synthetic regression.'
+            echo 'Real regressions on PRs would also slip through. Investigate immediately.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+        fi
+        {
+          echo '## Eval gate regression self-test PASSED'
+          echo
+          echo 'The synthetic regression was correctly caught (exit code 2).'
+          echo 'PR-blocking gate is functioning as designed.'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload regression-test artifact
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: copilot-eval-regression-test-${{ github.run_id }}
+        path: |
+          tests/eval/results/regression-test-*.json
+        if-no-files-found: warn
+        retention-days: 14

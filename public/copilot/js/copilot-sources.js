@@ -1,0 +1,640 @@
+/*
+ * Clinical Co-Pilot — sources sub-panel controller (V8c).
+ *
+ * Responsibilities:
+ *   1. When the W1 drawer opens, GET ?action=list_sources&pid=<pid> and render
+ *      a sub-panel below the briefing prose with state-driven UI:
+ *        LOADING / EMPTY / HAS_NEW / HAS_RETRIEVED / MIXED / ERROR.
+ *   2. Render fact chips (test_name + value + unit + abnormal_flag) with the
+ *      data attributes V8i's PDF citation modal hooks into.
+ *   3. On `[Extract & cite]` click, show a confirmation modal and POST to
+ *      ?action=attach_and_extract; on success, refresh the badge and trigger
+ *      the existing W1 briefing-regen handler (CP._regenerateBriefing or
+ *      `cp-generate-btn` click) so the prose picks up the new evidence.
+ *
+ * Parallel-dev mode:
+ *   When the URL contains `?stub=1` (or `?stub=true`), the controller calls
+ *   window.__COPILOT_SOURCES_STUB__ instead of hitting the real endpoint.
+ *   This unblocks V8c development before V8b ships.
+ *
+ * Owned by V8c. Does NOT modify the W1 briefing path.
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    Grace Huang <gracexiyuan@gmail.com>
+ * @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+(function () {
+    'use strict';
+
+    var SourcesController = {
+        /* ── Configuration ───────────────────────────────────────────────── */
+        ajaxUrl:  null,
+        pid:      null,
+        csrf:     null,
+        useStub:  false,
+
+        /* ── DOM refs (resolved on init) ─────────────────────────────────── */
+        $root:        null,
+        $eyebrow:     null,
+        $badges:      null,
+        $msg:         null,
+        $actions:     null,
+        $extractBtn:  null,
+        $retryBtn:    null,
+        $chips:       null,
+        $toggle:      null,
+        $toast:       null,
+
+        /* ── Runtime state ───────────────────────────────────────────────── */
+        _data:           null,
+        _expanded:       false,
+        _extractInFlight: false,
+        _opened:         false,
+
+        init: function () {
+            var rootEl = document.getElementById('cp-sources');
+            if (!rootEl) {
+                /* Sub-panel markup not present (panel hidden / not rendered yet). */
+                return;
+            }
+            SourcesController.$root       = rootEl;
+            SourcesController.$eyebrow    = rootEl.querySelector('.cp-sources-eyebrow');
+            SourcesController.$badges     = rootEl.querySelector('.cp-sources-badges');
+            SourcesController.$msg        = rootEl.querySelector('.cp-sources-msg');
+            SourcesController.$actions    = rootEl.querySelector('.cp-sources-actions');
+            SourcesController.$chips      = rootEl.querySelector('.cp-sources-chips');
+            SourcesController.$toggle     = rootEl.querySelector('.cp-sources-toggle');
+            SourcesController.$toast      = rootEl.querySelector('.cp-sources-toast');
+
+            /* Configuration injected via data-* attributes on the root <section>. */
+            SourcesController.ajaxUrl = rootEl.getAttribute('data-ajax-url') || '';
+            SourcesController.pid     = rootEl.getAttribute('data-pid') || '';
+            SourcesController.csrf    = rootEl.getAttribute('data-csrf') || '';
+
+            SourcesController._wireToggle();
+            SourcesController._wireDrawerOpen();
+        },
+
+        /* ── Event wiring ────────────────────────────────────────────────── */
+        _detectStubMode: function () {
+            try {
+                var search = (window.location && window.location.search) || '';
+                if (!search) {
+                    /* iframe — pull from parent if accessible. */
+                    if (window.parent && window.parent !== window) {
+                        try { search = window.parent.location.search || ''; } catch (e) { search = ''; }
+                    }
+                }
+                if (!search) {
+                    return false;
+                }
+                var params = new URLSearchParams(search);
+                var stub = params.get('stub');
+                if (stub === '1' || stub === 'true') {
+                    return true;
+                }
+            } catch (e) {
+                /* ignore */
+            }
+            return Boolean(window.__COPILOT_TEST_STUB__);
+        },
+
+        _wireToggle: function () {
+            if (!SourcesController.$toggle) {
+                return;
+            }
+            SourcesController.$toggle.addEventListener('click', function () {
+                SourcesController._expanded = !SourcesController._expanded;
+                SourcesController._renderChips();
+            });
+        },
+
+        _wireDrawerOpen: function () {
+            /* The W1 panel toggles `cp-open` on #cp-panel. Watch for that class
+               change and load sources the first time the drawer opens. */
+            var panel = document.getElementById('cp-panel');
+            if (!panel) {
+                return;
+            }
+
+            var observer = new MutationObserver(function () {
+                if (panel.classList.contains('cp-open') && !SourcesController._opened) {
+                    SourcesController._opened = true;
+                    SourcesController.load();
+                }
+            });
+            observer.observe(panel, { attributes: true, attributeFilter: ['class'] });
+
+            /* If the panel is already open at init time, load immediately. */
+            if (panel.classList.contains('cp-open')) {
+                SourcesController._opened = true;
+                SourcesController.load();
+            }
+        },
+
+        /* ── State transitions ──────────────────────────────────────────── */
+        load: function () {
+            SourcesController._renderLoading();
+
+            /* Compute stub mode lazily so tests can flip the toggle after init. */
+            SourcesController.useStub = SourcesController._detectStubMode();
+
+            var fetcher = SourcesController.useStub
+                ? SourcesController._fetchViaStub
+                : SourcesController._fetchViaAjax;
+
+            fetcher().then(function (data) {
+                SourcesController._data = data;
+                SourcesController._render();
+            }).catch(function (err) {
+                SourcesController._renderError(err);
+            });
+        },
+
+        _fetchViaStub: function () {
+            if (window.__COPILOT_SOURCES_STUB__ && typeof window.__COPILOT_SOURCES_STUB__.fetch === 'function') {
+                return window.__COPILOT_SOURCES_STUB__.fetch(SourcesController.pid);
+            }
+            return Promise.reject(new Error('Stub mode requested but stub script not loaded.'));
+        },
+
+        _fetchViaAjax: function () {
+            return new Promise(function (resolve, reject) {
+                var xhr = new XMLHttpRequest();
+                var url = SourcesController.ajaxUrl + (SourcesController.ajaxUrl.indexOf('?') >= 0 ? '&' : '?')
+                    + 'action=list_sources&pid=' + encodeURIComponent(SourcesController.pid);
+                try {
+                    xhr.open('GET', url, true);
+                    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+                    xhr.timeout = 8000;
+                    xhr.onreadystatechange = function () {
+                        if (xhr.readyState !== 4) {
+                            return;
+                        }
+                        if (xhr.status >= 200 && xhr.status < 300) {
+                            try {
+                                resolve(JSON.parse(xhr.responseText));
+                            } catch (e) {
+                                reject(new Error('Could not parse sources response.'));
+                            }
+                        } else {
+                            reject(new Error('Sources request failed (status ' + xhr.status + ').'));
+                        }
+                    };
+                    xhr.ontimeout = function () { reject(new Error('Sources request timed out.')); };
+                    xhr.onerror = function () { reject(new Error('Sources request error.')); };
+                    xhr.send();
+                } catch (e) {
+                    reject(new Error('Sources request could not be sent.'));
+                }
+            });
+        },
+
+        /* ── Rendering ─────────────────────────────────────────────────── */
+        _renderLoading: function () {
+            SourcesController._setBadge([
+                { kind: 'loading', text: 'Detecting…' }
+            ]);
+            SourcesController._setMsg('<span class="cp-sources-spinner" role="status" aria-label="Loading"></span>'
+                + 'Detecting sources&hellip;', false);
+            SourcesController._clearActions();
+            SourcesController._clearChips();
+            SourcesController._clearToast();
+        },
+
+        _renderError: function (err) {
+            SourcesController._setBadge([
+                { kind: 'error', text: 'Error' }
+            ]);
+            SourcesController._setMsg('Couldn&rsquo;t load sources. Retry?', true);
+            SourcesController._clearChips();
+            SourcesController._renderRetryAction();
+            SourcesController._clearToast();
+
+            if (window.console && console.warn) {
+                console.warn('[copilot-sources] load failed', err && err.message ? err.message : err);
+            }
+        },
+
+        _render: function () {
+            var data = SourcesController._data || { sources: [], new_count: 0, retrieved_count: 0 };
+            var sources = Array.isArray(data.sources) ? data.sources : [];
+            var newCount = parseInt(data.new_count, 10) || 0;
+            var retrievedCount = parseInt(data.retrieved_count, 10) || 0;
+
+            SourcesController._clearToast();
+
+            if (sources.length === 0 && newCount === 0 && retrievedCount === 0) {
+                SourcesController._renderEmpty();
+                return;
+            }
+
+            var badges = [];
+            if (newCount > 0) {
+                badges.push({ kind: 'new', text: '📄 ' + newCount + ' new source' + (newCount === 1 ? '' : 's') + ' detected' });
+            }
+            if (retrievedCount > 0) {
+                badges.push({ kind: 'retrieved', text: '✅ ' + retrievedCount + ' source' + (retrievedCount === 1 ? '' : 's') + ' retrieved' });
+            }
+            SourcesController._setBadge(badges);
+
+            /* Compose message + actions. */
+            var msgParts = [];
+            var newSources = sources.filter(function (s) { return s && s.status === 'new'; });
+            if (newSources.length > 0) {
+                var first = newSources[0];
+                msgParts.push('New: <span class="cp-sources-filename">'
+                    + SourcesController._escapeHtml(first.filename || ('document #' + first.document_id))
+                    + '</span>');
+                if (newSources.length > 1) {
+                    msgParts.push('+' + (newSources.length - 1) + ' more');
+                }
+            }
+            if (retrievedCount > 0) {
+                msgParts.push(retrievedCount + ' fact source' + (retrievedCount === 1 ? '' : 's') + ' available below.');
+            }
+            SourcesController._setMsg(msgParts.join(' &middot; '), false);
+
+            /* Action button — only when there is a new source. */
+            SourcesController._clearActions();
+            if (newSources.length > 0) {
+                SourcesController._renderExtractAction(newSources[0]);
+            }
+
+            /* Fact chips. */
+            SourcesController._renderChips();
+        },
+
+        _renderEmpty: function () {
+            SourcesController._setBadge([
+                { kind: 'empty', text: 'No sources yet' }
+            ]);
+            SourcesController._setMsg(
+                'No documents attached. Upload via the Documents tab to enable extraction.',
+                false
+            );
+            SourcesController._clearActions();
+            SourcesController._clearChips();
+        },
+
+        _renderRetryAction: function () {
+            SourcesController._clearActions();
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'cp-sources-retry-btn';
+            btn.textContent = 'Retry';
+            btn.addEventListener('click', function () {
+                SourcesController.load();
+            });
+            SourcesController.$actions.appendChild(btn);
+            SourcesController.$retryBtn = btn;
+        },
+
+        _renderExtractAction: function (source) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'cp-sources-extract-btn';
+            btn.setAttribute('data-document-id', String(source.document_id || ''));
+            btn.setAttribute('data-doc-type', String(source.doc_type_guess || 'intake_form'));
+            btn.textContent = 'Extract & cite';
+            btn.addEventListener('click', function () {
+                SourcesController._confirmExtract(source);
+            });
+            SourcesController.$actions.appendChild(btn);
+            SourcesController.$extractBtn = btn;
+        },
+
+        _renderChips: function () {
+            SourcesController._clearChips();
+            var data = SourcesController._data || {};
+            var sources = Array.isArray(data.sources) ? data.sources : [];
+            var allFacts = [];
+            for (var i = 0; i < sources.length; i++) {
+                var src = sources[i];
+                if (!src || src.status !== 'retrieved' || !Array.isArray(src.facts)) {
+                    continue;
+                }
+                for (var j = 0; j < src.facts.length; j++) {
+                    allFacts.push({ source: src, fact: src.facts[j] });
+                }
+            }
+
+            if (allFacts.length === 0) {
+                if (SourcesController.$toggle) {
+                    SourcesController.$toggle.hidden = true;
+                }
+                return;
+            }
+
+            var COLLAPSED_LIMIT = 4;
+            var visible = SourcesController._expanded ? allFacts.length : Math.min(COLLAPSED_LIMIT, allFacts.length);
+            for (var k = 0; k < visible; k++) {
+                var entry = allFacts[k];
+                SourcesController.$chips.appendChild(SourcesController._buildChip(entry.fact, entry.source));
+            }
+
+            if (SourcesController.$toggle) {
+                if (allFacts.length > COLLAPSED_LIMIT) {
+                    SourcesController.$toggle.hidden = false;
+                    SourcesController.$toggle.textContent = SourcesController._expanded
+                        ? 'Show fewer'
+                        : 'Show all ' + allFacts.length + ' facts';
+                    SourcesController.$toggle.setAttribute('aria-expanded', SourcesController._expanded ? 'true' : 'false');
+                } else {
+                    SourcesController.$toggle.hidden = true;
+                }
+            }
+        },
+
+        _buildChip: function (fact, source) {
+            var citation = (fact && fact.citation) || {};
+            var chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'cp-sources-chip';
+
+            var flag = (fact && fact.abnormal_flag) ? String(fact.abnormal_flag) : 'N';
+            if (flag === 'H' || flag === 'L' || flag === 'A' || flag === 'B') {
+                chip.classList.add('cp-sources-chip--abnormal');
+            } else if (flag === 'HH' || flag === 'LL') {
+                chip.classList.add('cp-sources-chip--critical');
+            }
+
+            /* Data attributes — so V8i's pdf-citation-modal.js can hook in. */
+            chip.setAttribute('data-source-type', String(citation.source_type || source.doc_type_guess || ''));
+            chip.setAttribute('data-source-id', String(citation.source_id || source.document_id || ''));
+            chip.setAttribute('data-page', String(citation.page_or_section || ''));
+            chip.setAttribute('data-region', String(citation.field_or_chunk_id || ''));
+            chip.setAttribute('data-quote', String(citation.quote_or_value || ''));
+
+            var name = document.createElement('span');
+            name.className = 'cp-sources-chip-name';
+            name.textContent = String((fact && fact.test_name) || 'unknown');
+            chip.appendChild(name);
+
+            var value = document.createElement('span');
+            value.className = 'cp-sources-chip-value';
+            var unit = (fact && fact.unit) ? ' ' + fact.unit : '';
+            value.textContent = String((fact && fact.value !== undefined && fact.value !== null) ? fact.value : '') + unit;
+            chip.appendChild(value);
+
+            if (flag && flag !== 'N') {
+                var flagEl = document.createElement('span');
+                flagEl.className = 'cp-sources-chip-flag';
+                flagEl.textContent = '[' + flag + ']';
+                chip.appendChild(flagEl);
+            }
+
+            /* Lightweight tooltip — V8i's modal will replace this on click. */
+            var tip = (citation.page_or_section ? citation.page_or_section : '')
+                + (citation.field_or_chunk_id ? ' • ' + citation.field_or_chunk_id : '');
+            if (tip) {
+                chip.title = tip;
+                chip.setAttribute('aria-label',
+                    (name.textContent + ': ' + value.textContent + (tip ? ' — ' + tip : '')).trim());
+            }
+
+            return chip;
+        },
+
+        /* ── Extract flow ────────────────────────────────────────────────── */
+        _confirmExtract: function (source) {
+            if (SourcesController._extractInFlight) {
+                return;
+            }
+
+            var overlay = document.createElement('div');
+            overlay.className = 'cp-sources-confirm';
+            overlay.setAttribute('role', 'dialog');
+            overlay.setAttribute('aria-modal', 'true');
+
+            var box = document.createElement('div');
+            box.className = 'cp-sources-confirm-box';
+
+            var title = document.createElement('p');
+            title.className = 'cp-sources-confirm-title';
+            title.textContent = 'Extract document?';
+            box.appendChild(title);
+
+            var body = document.createElement('p');
+            body.className = 'cp-sources-confirm-body';
+            body.textContent = 'Extract '
+                + (source.filename || 'document')
+                + '? (≈$0.025, ≈10s)';
+            box.appendChild(body);
+
+            var actions = document.createElement('div');
+            actions.className = 'cp-sources-confirm-actions';
+
+            var cancel = document.createElement('button');
+            cancel.type = 'button';
+            cancel.className = 'cp-sources-confirm-cancel';
+            cancel.textContent = 'Cancel';
+            actions.appendChild(cancel);
+
+            var yes = document.createElement('button');
+            yes.type = 'button';
+            yes.className = 'cp-sources-confirm-yes';
+            yes.textContent = 'Yes, extract';
+            actions.appendChild(yes);
+
+            box.appendChild(actions);
+            overlay.appendChild(box);
+            document.body.appendChild(overlay);
+
+            cancel.addEventListener('click', function () { document.body.removeChild(overlay); });
+            yes.addEventListener('click', function () {
+                document.body.removeChild(overlay);
+                SourcesController._performExtract(source);
+            });
+        },
+
+        _performExtract: function (source) {
+            SourcesController._extractInFlight = true;
+            if (SourcesController.$extractBtn) {
+                SourcesController.$extractBtn.disabled = true;
+                SourcesController.$extractBtn.innerHTML =
+                    '<span class="cp-sources-spinner" aria-hidden="true"></span>Extracting&hellip; ~10s';
+            }
+
+            var op = SourcesController.useStub
+                ? SourcesController._extractViaStub(source)
+                : SourcesController._extractViaAjax(source);
+
+            op.then(function (resp) {
+                SourcesController._extractInFlight = false;
+                if (resp && resp.ok) {
+                    SourcesController._afterExtractSuccess();
+                } else {
+                    SourcesController._afterExtractFailure(
+                        new Error('Extraction did not complete (server returned not-ok).')
+                    );
+                }
+            }).catch(function (err) {
+                SourcesController._extractInFlight = false;
+                SourcesController._afterExtractFailure(err);
+            });
+        },
+
+        _extractViaStub: function (source) {
+            if (window.__COPILOT_SOURCES_STUB__ && typeof window.__COPILOT_SOURCES_STUB__.attach === 'function') {
+                return window.__COPILOT_SOURCES_STUB__.attach(SourcesController.pid, source.document_id);
+            }
+            return Promise.reject(new Error('Stub mode requested but stub script not loaded.'));
+        },
+
+        _extractViaAjax: function (source) {
+            return new Promise(function (resolve, reject) {
+                var xhr = new XMLHttpRequest();
+                try {
+                    xhr.open('POST', SourcesController.ajaxUrl, true);
+                    xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+                    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+                    xhr.timeout = 30000;
+                    xhr.onreadystatechange = function () {
+                        if (xhr.readyState !== 4) {
+                            return;
+                        }
+                        if (xhr.status >= 200 && xhr.status < 300) {
+                            try {
+                                resolve(JSON.parse(xhr.responseText));
+                            } catch (e) {
+                                reject(new Error('Could not parse extract response.'));
+                            }
+                        } else {
+                            reject(new Error('Extract failed (status ' + xhr.status + ').'));
+                        }
+                    };
+                    xhr.ontimeout = function () { reject(new Error('Extract timed out.')); };
+                    xhr.onerror = function () { reject(new Error('Extract request error.')); };
+
+                    var body = 'action=attach_and_extract'
+                        + '&document_id=' + encodeURIComponent(source.document_id)
+                        + '&doc_type=' + encodeURIComponent(source.doc_type_guess || 'intake_form')
+                        + '&pid=' + encodeURIComponent(SourcesController.pid)
+                        + '&csrf_token_form=' + encodeURIComponent(SourcesController.csrf);
+                    xhr.send(body);
+                } catch (e) {
+                    reject(new Error('Extract request could not be sent.'));
+                }
+            });
+        },
+
+        _afterExtractSuccess: function () {
+            /* Clear pending extract button + toast, then re-load the source list
+               so the badge transitions from "new" → "retrieved". */
+            SourcesController._clearActions();
+            SourcesController.load();
+
+            /* Trigger W1 briefing regen so the prose picks up the new evidence.
+               Prefer the explicit hook if W1 exposes one; otherwise click the
+               generate button. */
+            try {
+                if (window.CP && typeof window.CP._regenerateBriefing === 'function') {
+                    window.CP._regenerateBriefing();
+                } else {
+                    var genBtn = document.getElementById('cp-generate-btn');
+                    if (genBtn && !genBtn.disabled) {
+                        genBtn.click();
+                    }
+                }
+            } catch (e) {
+                /* Briefing-regen is best-effort; do not break the success flow. */
+                if (window.console && console.warn) {
+                    console.warn('[copilot-sources] briefing regen hook failed', e && e.message);
+                }
+            }
+        },
+
+        _afterExtractFailure: function (err) {
+            if (SourcesController.$extractBtn) {
+                SourcesController.$extractBtn.disabled = false;
+                SourcesController.$extractBtn.textContent = 'Extract & cite';
+            }
+            SourcesController._showToast('Extraction failed. Try again or contact support.');
+            if (window.console && console.warn) {
+                console.warn('[copilot-sources] extract failed', err && err.message ? err.message : err);
+            }
+        },
+
+        /* ── Helpers ────────────────────────────────────────────────────── */
+        _setBadge: function (badges) {
+            if (!SourcesController.$badges) {
+                return;
+            }
+            SourcesController.$badges.innerHTML = '';
+            for (var i = 0; i < badges.length; i++) {
+                var b = badges[i];
+                var span = document.createElement('span');
+                span.className = 'cp-sources-badge cp-sources-badge--' + b.kind;
+                span.textContent = b.text;
+                SourcesController.$badges.appendChild(span);
+            }
+        },
+
+        _setMsg: function (html, isError) {
+            if (!SourcesController.$msg) {
+                return;
+            }
+            SourcesController.$msg.innerHTML = html;
+            if (isError) {
+                SourcesController.$msg.classList.add('cp-sources-msg--error');
+            } else {
+                SourcesController.$msg.classList.remove('cp-sources-msg--error');
+            }
+        },
+
+        _clearActions: function () {
+            if (SourcesController.$actions) {
+                SourcesController.$actions.innerHTML = '';
+            }
+            SourcesController.$extractBtn = null;
+            SourcesController.$retryBtn = null;
+        },
+
+        _clearChips: function () {
+            if (SourcesController.$chips) {
+                SourcesController.$chips.innerHTML = '';
+            }
+            if (SourcesController.$toggle) {
+                SourcesController.$toggle.hidden = true;
+            }
+        },
+
+        _showToast: function (text) {
+            if (!SourcesController.$toast) {
+                return;
+            }
+            SourcesController.$toast.textContent = text;
+            SourcesController.$toast.hidden = false;
+        },
+
+        _clearToast: function () {
+            if (!SourcesController.$toast) {
+                return;
+            }
+            SourcesController.$toast.textContent = '';
+            SourcesController.$toast.hidden = true;
+        },
+
+        _escapeHtml: function (s) {
+            var str = String(s == null ? '' : s);
+            return str
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+    };
+
+    /* Expose for tests + V8i hook-in. Read-only intent (do not mutate). */
+    window.__CopilotSources = SourcesController;
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', SourcesController.init);
+    } else {
+        SourcesController.init();
+    }
+})();

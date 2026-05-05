@@ -1,0 +1,335 @@
+<?php
+
+/**
+ * AttachAndExtractServiceTest — V8b isolated coverage for the
+ * `attach_and_extract` AJAX backing service.
+ *
+ * Verified behaviours (no DB, no LLM):
+ *   - Happy path: with a valid descriptor and a fake LLM the service returns
+ *     the IntakeExtractor result projected to the AJAX shape.
+ *   - Cache hit path: a second call with the same descriptor returns
+ *     `cache_hit=true` and the LLM is invoked at most once.
+ *   - Document mismatch: when the descriptor's foreignId differs from `$pid`,
+ *     PatientDocumentOwnershipException is thrown — the AJAX handler maps
+ *     this to HTTP 403.
+ *   - Document missing: when the descriptor cannot be loaded,
+ *     PatientDocumentNotFoundException is thrown.
+ *   - File missing: when the absolute path does not exist on disk,
+ *     PatientDocumentOwnershipException is thrown (collapsed with the
+ *     ownership case so the response cannot enumerate which check failed).
+ *   - Invalid doc_type: a DomainException surfaces from run().
+ *
+ * These exception types are precisely the ones the HTTP layer maps to the
+ * brief's `status=patient_mismatch` 403 contract.
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    Grace Huang <gracexiyuan@gmail.com>
+ * @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+declare(strict_types=1);
+
+namespace OpenEMR\Tests\Isolated\ClinicalCoPilot\W2\Http;
+
+use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
+use OpenEMR\ClinicalCoPilot\W2\Http\AttachAndExtractService;
+use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentDescriptor;
+use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentNotFoundException;
+use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentOwnershipException;
+use OpenEMR\ClinicalCoPilot\W2\Schema\JsonSchemaValidator;
+use OpenEMR\ClinicalCoPilot\W2\Schema\SchemaLoader;
+use OpenEMR\ClinicalCoPilot\W2\Worker\IntakeExtractor;
+use OpenEMR\Tests\Isolated\ClinicalCoPilot\W2\FakeDocumentExtractorClient;
+use OpenEMR\Tests\Isolated\ClinicalCoPilot\W2\InMemoryExtractionCache;
+use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
+
+final class AttachAndExtractServiceTest extends TestCase
+{
+    private const PID = 30;
+    private const DOC_ID = 4242;
+
+    private string $tmpDir = '';
+
+    /** @var list<string> */
+    private array $tmpFiles = [];
+
+    protected function setUp(): void
+    {
+        $this->tmpDir = sys_get_temp_dir() . '/v8b-attach-' . bin2hex(random_bytes(6));
+        mkdir($this->tmpDir, 0o700, true);
+    }
+
+    protected function tearDown(): void
+    {
+        foreach ($this->tmpFiles as $f) {
+            @unlink($f);
+        }
+        if ($this->tmpDir !== '' && is_dir($this->tmpDir)) {
+            @rmdir($this->tmpDir);
+        }
+    }
+
+    public function testHappyPathReturnsExtractionResult(): void
+    {
+        $abs = $this->writeFixture('p30-bosco-lipid-panel.pdf', "%PDF-1.4 fake lipid bytes — synthetic only");
+
+        $locator = new FakePatientDocumentLocator();
+        $locator->register(new PatientDocumentDescriptor(
+            documentId: self::DOC_ID,
+            foreignId:  self::PID,
+            filename:   'p30-bosco-lipid-panel.pdf',
+            absolutePath: $abs,
+            uploadedAt: '2026-05-04 12:00:00',
+        ));
+
+        $fakeLlm = new FakeDocumentExtractorClient(payload: $this->validLabPdfPayload());
+        $cache   = new InMemoryExtractionCache();
+        $service = new AttachAndExtractService(
+            $locator,
+            $this->makeExtractor($fakeLlm, $cache),
+            new NullLogger(),
+        );
+
+        $result = $service->run(self::DOC_ID, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF);
+
+        // `ok` is statically typed as `true` on the return shape; no need to
+        // assert. Verify the rest of the contract instead.
+        self::assertSame(self::DOC_ID, $result['document_id']);
+        self::assertSame('lab_pdf', $result['doc_type']);
+        self::assertFalse($result['cache_hit']);
+        self::assertSame(2, $result['fact_count']);
+        self::assertFalse($result['has_ambiguity']);
+        self::assertSame(1, $fakeLlm->getCallCount());
+    }
+
+    public function testCacheHitOnSecondCall(): void
+    {
+        // Same PDF bytes, but uploaded twice → two different document_ids.
+        // The cache key is the SHA-256 of the bytes + prompt version + docType,
+        // so the second extraction must hit the cache and re-stamp the new
+        // documentId via IntakeExtractor::withDocumentId().
+        $abs = $this->writeFixture('p30-bosco-lipid-panel.pdf', "%PDF-1.4 fake lipid bytes — synthetic only");
+
+        $locator = new FakePatientDocumentLocator();
+        $locator->register(new PatientDocumentDescriptor(
+            documentId: self::DOC_ID,
+            foreignId:  self::PID,
+            filename:   'p30-bosco-lipid-panel.pdf',
+            absolutePath: $abs,
+            uploadedAt: '2026-05-04 12:00:00',
+        ));
+        $locator->register(new PatientDocumentDescriptor(
+            documentId: self::DOC_ID + 1,
+            foreignId:  self::PID,
+            filename:   'p30-bosco-lipid-panel-reupload.pdf',
+            absolutePath: $abs,
+            uploadedAt: '2026-05-04 12:30:00',
+        ));
+
+        $fakeLlm = new FakeDocumentExtractorClient(payload: $this->validLabPdfPayload());
+        $cache   = new InMemoryExtractionCache();
+        $service = new AttachAndExtractService(
+            $locator,
+            $this->makeExtractor($fakeLlm, $cache),
+            new NullLogger(),
+        );
+
+        $first  = $service->run(self::DOC_ID, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF);
+        $second = $service->run(self::DOC_ID + 1, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF);
+
+        self::assertFalse($first['cache_hit'], 'First call must be a cache miss');
+        // Note: production ExtractionCache rebuilds the ExtractedFacts with
+        // cacheHit=true on read. InMemoryExtractionCache does not (it stores
+        // the original instance), so we verify the cache-hit semantics via
+        // (a) `withDocumentId` re-stamping cacheHit=true when the documentId
+        // changes, and (b) the LLM call count not incrementing.
+        self::assertTrue($second['cache_hit'], 'Second call with cached bytes must be a cache hit');
+        self::assertSame(1, $fakeLlm->getCallCount(), 'Cache hit must not re-invoke the LLM');
+        self::assertSame(1, $cache->hits(), 'Cache hit counter must increment');
+    }
+
+    public function testDocumentMismatchThrowsOwnershipException(): void
+    {
+        $abs = $this->writeFixture('foreign.pdf', "%PDF-1.4 someone else's data");
+
+        $locator = new FakePatientDocumentLocator();
+        // foreign_id is 31 but caller passes pid=30 → ownership failure.
+        $locator->register(new PatientDocumentDescriptor(
+            documentId: self::DOC_ID,
+            foreignId:  31,
+            filename:   'foreign.pdf',
+            absolutePath: $abs,
+            uploadedAt: '2026-05-04',
+        ));
+
+        $service = new AttachAndExtractService(
+            $locator,
+            $this->makeExtractor(new FakeDocumentExtractorClient(payload: $this->validLabPdfPayload()), new InMemoryExtractionCache()),
+            new NullLogger(),
+        );
+
+        $this->expectException(PatientDocumentOwnershipException::class);
+        $service->run(self::DOC_ID, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF);
+    }
+
+    public function testMissingDocumentThrowsNotFoundException(): void
+    {
+        $service = new AttachAndExtractService(
+            new FakePatientDocumentLocator(), // no descriptors registered
+            $this->makeExtractor(new FakeDocumentExtractorClient(payload: $this->validLabPdfPayload()), new InMemoryExtractionCache()),
+            new NullLogger(),
+        );
+
+        $this->expectException(PatientDocumentNotFoundException::class);
+        $service->run(99999, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF);
+    }
+
+    public function testMissingFileThrowsOwnershipException(): void
+    {
+        $locator = new FakePatientDocumentLocator();
+        $locator->register(new PatientDocumentDescriptor(
+            documentId: self::DOC_ID,
+            foreignId:  self::PID,
+            filename:   'gone.pdf',
+            absolutePath: $this->tmpDir . '/never-written.pdf',
+            uploadedAt: '2026-05-04',
+        ));
+
+        $service = new AttachAndExtractService(
+            $locator,
+            $this->makeExtractor(new FakeDocumentExtractorClient(payload: $this->validLabPdfPayload()), new InMemoryExtractionCache()),
+            new NullLogger(),
+        );
+
+        $this->expectException(PatientDocumentOwnershipException::class);
+        $service->run(self::DOC_ID, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF);
+    }
+
+    public function testInvalidDocTypeThrowsDomainException(): void
+    {
+        $service = new AttachAndExtractService(
+            new FakePatientDocumentLocator(),
+            $this->makeExtractor(new FakeDocumentExtractorClient(payload: $this->validLabPdfPayload()), new InMemoryExtractionCache()),
+            new NullLogger(),
+        );
+
+        $this->expectException(\DomainException::class);
+        $service->run(self::DOC_ID, self::PID, 'nonsense_doc_type');
+    }
+
+    private function makeExtractor(FakeDocumentExtractorClient $llm, InMemoryExtractionCache $cache): IntakeExtractor
+    {
+        return new IntakeExtractor(
+            anthropic:   $llm,
+            schemaLoader: new SchemaLoader(self::repoSchemasDir()),
+            validator:   new JsonSchemaValidator(),
+            cache:       $cache,
+            logger:      new NullLogger(),
+        );
+    }
+
+    private static function repoSchemasDir(): string
+    {
+        // tests/Tests/Isolated/ClinicalCoPilot/W2/Http/AttachAndExtractServiceTest.php
+        // → repo root is 6 levels up.
+        return dirname(__DIR__, 6) . '/schemas';
+    }
+
+    private function writeFixture(string $name, string $bytes): string
+    {
+        $abs = $this->tmpDir . '/' . $name;
+        file_put_contents($abs, $bytes);
+        $this->tmpFiles[] = $abs;
+        return $abs;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function validLabPdfPayload(): array
+    {
+        // Lifted from IntakeExtractorTest::validLabPdfPayload(); kept inline so
+        // this test does not depend on that test class.
+        return [
+            'patient' => [
+                'full_name' => 'Demo Patient',
+                'dob'       => '1990-01-01',
+                'sex'       => 'F',
+                'mrn'       => 'MRN-DEMO',
+                'phone'     => null,
+                'address'   => null,
+                'citation'  => $this->cite('lab_pdf', 'doc-1', 'p1', '/patient', 'Demo Patient'),
+            ],
+            'panel' => [
+                'name'          => 'Lipid Panel',
+                'loinc_code'    => '57698-3',
+                'lab_name'      => 'Test Lab',
+                'accession_id'  => 'TEST-1',
+                'report_status' => 'FINAL',
+                'citation'      => $this->cite('lab_pdf', 'doc-1', 'p1', '/panel', 'Lipid Panel'),
+            ],
+            'specimen' => [
+                'type'           => 'Serum',
+                'fasting'        => true,
+                'collected_date' => '2026-05-04T08:30:00+00:00',
+                'received_date'  => null,
+                'citation'       => $this->cite('lab_pdf', 'doc-1', 'p1', '/specimen', '2026-05-04'),
+            ],
+            'tests' => [
+                [
+                    'test_name'              => 'LDL Cholesterol',
+                    'loinc_code'             => '13457-7',
+                    'value'                  => 142,
+                    'unit'                   => 'mg/dL',
+                    'reference_range'        => 'Optimal <100',
+                    'abnormal_flag'          => 'H',
+                    'method'                 => 'Friedewald',
+                    'extraction_confidence'  => 0.98,
+                    'citation'               => $this->cite('lab_pdf', 'doc-1', 'p1', '/tests/0/value', '142'),
+                ],
+                [
+                    'test_name'              => 'HDL Cholesterol',
+                    'loinc_code'             => '2085-9',
+                    'value'                  => 48,
+                    'unit'                   => 'mg/dL',
+                    'reference_range'        => 'Female ≥50',
+                    'abnormal_flag'          => 'L',
+                    'method'                 => 'Direct',
+                    'extraction_confidence'  => 0.97,
+                    'citation'               => $this->cite('lab_pdf', 'doc-1', 'p1', '/tests/1/value', '48'),
+                ],
+            ],
+            'interpretive_comments' => null,
+            'extraction_metadata' => [
+                'model'            => 'claude-sonnet-4-6',
+                'prompt_version'   => 'v1',
+                'extracted_at'     => '2026-05-04T20:00:00+00:00',
+                'source_doc_hash'  => str_repeat('a', 64),
+                'ocr_crosscheck_status' => null,
+            ],
+        ];
+    }
+
+    /**
+     * @return array{
+     *     source_type: string,
+     *     source_id: string,
+     *     page_or_section: string,
+     *     field_or_chunk_id: string,
+     *     quote_or_value: string,
+     * }
+     */
+    private function cite(string $type, string $id, string $page, string $field, string $quote): array
+    {
+        return [
+            'source_type'       => $type,
+            'source_id'         => $id,
+            'page_or_section'   => $page,
+            'field_or_chunk_id' => $field,
+            'quote_or_value'    => $quote,
+        ];
+    }
+}

@@ -11,6 +11,8 @@
                                 record_action_edit AJAX endpoint. Off by
                                 default — see COPILOT_EDIT_DELTA_ENABLED.
 #}
+{# V8c — sources sub-panel asset (additive; W1 styles untouched). #}
+<link rel="stylesheet" href="{{ webroot }}/public/copilot/css/copilot-sources.css?v={{ assetVersion }}">
 <style>
 /* ── Co-Pilot Design Tokens ───────────────────────────────────────────── */
 .cp-root {
@@ -863,7 +865,43 @@
 
 /* ── Transcript ───────────────────────────────────────────────────────── */
 .cp-transcript-section {
-    margin-top: 4px;
+    margin: 0 0 14px;
+    border: 1px solid var(--cp-border);
+    border-left: 4px solid var(--cp-navy);
+    border-radius: var(--cp-radius-md);
+    background: var(--cp-surface);
+    overflow: hidden;
+    box-shadow: var(--cp-shadow-soft);
+}
+.cp-transcript-section .cp-divider { display: none; }
+.cp-transcript-section .cp-transcript-header {
+    margin: 0;
+    padding: 10px 13px;
+    background: #f7f9fc;
+    border-bottom: 1px solid var(--cp-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.cp-transcript-section .cp-section-eyebrow {
+    margin: 0;
+    color: var(--cp-text);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .02em;
+    text-transform: uppercase;
+}
+.cp-transcript-section .cp-transcript {
+    border: none;
+    border-radius: 0;
+    margin: 0;
+    background: var(--cp-surface);
+}
+.cp-transcript-section #cp-transcript-edit {
+    margin: 0;
+    border: none;
+    border-top: 1px solid var(--cp-border);
 }
 .cp-transcript {
     font-size: 13px;
@@ -1031,10 +1069,13 @@
 }
 .cp-insight-actions {
     display: flex;
+    align-items: center;
     gap: 6px;
     margin-top: 8px;
 }
-.cp-insight-actions button {
+.cp-insight-actions button.cp-insight-accept,
+.cp-insight-actions button.cp-insight-edit,
+.cp-insight-actions button.cp-insight-dismiss {
     flex: 1;
     padding: 4px 8px;
     border-radius: 3px;
@@ -1046,7 +1087,90 @@
     cursor: pointer;
     transition: background 150ms, border-color 150ms;
 }
-.cp-insight-actions button:hover { border-color: var(--cp-teal); color: var(--cp-teal); }
+.cp-insight-actions button.cp-insight-accept:hover,
+.cp-insight-actions button.cp-insight-edit:hover,
+.cp-insight-actions button.cp-insight-dismiss:hover {
+    border-color: var(--cp-teal);
+    color: var(--cp-teal);
+}
+.cp-insight-help {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    margin-left: 6px;
+    padding: 0;
+    border: 1px solid var(--cp-border);
+    border-radius: 50%;
+    background: transparent;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+    color: var(--cp-muted);
+    cursor: help;
+}
+.cp-insight-help:hover { color: var(--cp-teal); border-color: var(--cp-teal); }
+/* Custom CSS-driven tooltip — bypasses native browser title attribute,
+   which Chrome misrenders when the button text is "?". Always shows the
+   data-tooltip content on hover, no native delay, dark pill above icon. */
+.cp-insight-help[data-tooltip]::after {
+    content: attr(data-tooltip);
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+    background: #1f2a37;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.45;
+    letter-spacing: normal;
+    text-transform: none;
+    padding: 6px 9px;
+    border-radius: 4px;
+    white-space: normal;
+    width: max-content;
+    max-width: 240px;
+    text-align: left;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 120ms, visibility 120ms;
+    z-index: 50;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+}
+.cp-insight-help[data-tooltip]::before {
+    content: '';
+    position: absolute;
+    bottom: calc(100% + 1px);
+    left: 50%;
+    transform: translateX(-50%);
+    border: 5px solid transparent;
+    border-top-color: #1f2a37;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 120ms, visibility 120ms;
+    z-index: 50;
+}
+.cp-insight-help:hover[data-tooltip]::after,
+.cp-insight-help:focus[data-tooltip]::after,
+.cp-insight-help:hover[data-tooltip]::before,
+.cp-insight-help:focus[data-tooltip]::before {
+    opacity: 1;
+    visibility: visible;
+}
+.cp-insight-status {
+    flex: 0 0 auto;
+    margin-left: 6px;
+    font-size: 11px;
+    color: var(--cp-muted);
+    min-width: 60px;
+}
+.cp-insight-status--ok  { color: #1a6b5c; }
+.cp-insight-status--err { color: #b00020; }
 .cp-insight-edit-area {
     display: none;
     margin-top: 6px;
@@ -1449,39 +1573,157 @@
 }
 /* ── Live Q&A ─────────────────────────────────────────────────────────── */
 #cp-live-qa-section {
-    margin-top: 4px;
+    margin-top: 8px;
+    padding: 14px 14px 12px;
+    border: 1px solid rgba(18, 51, 78, 0.08);
+    border-radius: 18px;
+    background:
+        linear-gradient(180deg, rgba(247, 250, 252, 0.98), rgba(236, 243, 248, 0.96)),
+        radial-gradient(circle at top right, rgba(30, 136, 168, 0.08), transparent 42%);
+    box-shadow: 0 14px 28px rgba(16, 42, 67, 0.08);
+}
+.cp-live-qa-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+}
+.cp-live-qa-title-wrap {
+    min-width: 0;
+}
+.cp-live-qa-title {
+    margin: 0;
+    color: var(--cp-navy);
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+.cp-live-qa-kicker {
+    margin: 2px 0 0;
+    color: var(--cp-muted);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+}
+.cp-live-qa-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+.cp-live-qa-chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: rgba(18, 51, 78, 0.08);
+    color: var(--cp-navy);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+.cp-live-qa-chip--review {
+    background: rgba(191, 117, 38, 0.14);
+    color: #7b4f15;
 }
 .cp-qa-answers-wrap {
-    margin-top: 4px;
+    margin-top: 10px;
 }
 .cp-qa-card {
-    background: #eef3f8;
-    border-radius: var(--cp-radius-sm);
-    padding: 12px 16px;
-    margin-bottom: 8px;
+    position: relative;
+    overflow: hidden;
+    background: rgba(255, 255, 255, 0.88);
+    border: 1px solid rgba(18, 51, 78, 0.08);
+    border-radius: 16px;
+    padding: 14px 15px 13px;
+    margin-bottom: 10px;
+    box-shadow: 0 10px 22px rgba(18, 51, 78, 0.07);
+}
+.cp-qa-card::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 4px;
+    background: linear-gradient(180deg, #1e88a8 0%, #12334e 100%);
+}
+.cp-qa-card--fallback::before {
+    background: linear-gradient(180deg, #c27b2d 0%, #8f4a15 100%);
+}
+.cp-qa-card--reviewed-up::before {
+    background: linear-gradient(180deg, #1b8f5a 0%, #146c43 100%);
+}
+.cp-qa-card--reviewed-down::before {
+    background: linear-gradient(180deg, #bb4b3d 0%, #8a2d25 100%);
+}
+.cp-qa-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 7px;
+}
+.cp-qa-status {
+    display: inline-flex;
+    align-items: center;
+    min-height: 22px;
+    padding: 0 9px;
+    border-radius: 999px;
+    background: rgba(18, 51, 78, 0.08);
+    color: var(--cp-navy);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+.cp-qa-status--fallback {
+    background: rgba(194, 123, 45, 0.14);
+    color: #7b4f15;
+}
+.cp-qa-status--review {
+    background: rgba(187, 75, 61, 0.12);
+    color: #8a2d25;
 }
 .cp-qa-question {
     font-size: 13px;
     font-weight: 600;
     color: var(--cp-navy);
-    margin: 0 0 6px;
+    margin: 0;
+    line-height: 1.45;
 }
 .cp-qa-answer {
     font-size: 13px;
     color: var(--cp-text);
-    line-height: 1.6;
-    margin: 0 0 4px;
+    line-height: 1.65;
+    margin: 0 0 8px;
+}
+.cp-qa-source-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 8px 0 0;
+}
+.cp-qa-source-pill {
+    display: inline-flex;
+    align-items: center;
+    min-height: 22px;
+    padding: 0 9px;
+    border-radius: 999px;
+    background: rgba(30, 136, 168, 0.11);
+    color: #16566b;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
 }
 .cp-qa-sources {
-    font-size: 11px;
-    color: var(--cp-muted);
-    margin: 4px 0 0;
+    display: none;
 }
 .cp-qa-low-confidence {
     font-size: 12px;
-    color: var(--cp-muted);
-    font-style: italic;
-    margin: 4px 0 0;
+    color: #7b4f15;
+    margin: 9px 0 0;
 }
 .cp-qa-error {
     font-size: 12px;
@@ -1495,6 +1737,161 @@
     align-items: center;
     gap: 8px;
     margin: 4px 0 0;
+}
+.cp-qa-detected {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #0e7490;
+    background: rgba(14, 116, 144, 0.10);
+    border: 1px solid rgba(14, 116, 144, 0.25);
+    border-radius: 999px;
+    padding: 2px 8px;
+}
+.cp-qa-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(18, 51, 78, 0.08);
+}
+.cp-qa-feedback {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.cp-qa-feedback-label {
+    color: var(--cp-muted);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+.cp-qa-thumb {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 28px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid rgba(18, 51, 78, 0.12);
+    background: rgba(255, 255, 255, 0.9);
+    color: var(--cp-text-secondary);
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform 120ms, border-color 120ms, background 120ms, color 120ms;
+}
+.cp-qa-thumb:hover {
+    transform: translateY(-1px);
+    border-color: rgba(18, 51, 78, 0.22);
+}
+.cp-qa-thumb:focus-visible {
+    outline: 2px solid var(--cp-navy);
+    outline-offset: 2px;
+}
+.cp-qa-thumb.is-active[data-review-status="up"] {
+    background: rgba(27, 143, 90, 0.12);
+    border-color: rgba(27, 143, 90, 0.34);
+    color: #146c43;
+}
+.cp-qa-thumb.is-active[data-review-status="down"] {
+    background: rgba(187, 75, 61, 0.12);
+    border-color: rgba(187, 75, 61, 0.32);
+    color: #8a2d25;
+}
+.cp-qa-meta {
+    color: var(--cp-muted);
+    font-size: 11px;
+    text-align: right;
+    line-height: 1.4;
+}
+.cp-qa-reason-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+}
+.cp-qa-reason-btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    padding: 0 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(18, 51, 78, 0.12);
+    background: rgba(255, 255, 255, 0.92);
+    color: var(--cp-text-secondary);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    cursor: pointer;
+}
+.cp-qa-reason-btn.is-active {
+    background: rgba(187, 75, 61, 0.1);
+    border-color: rgba(187, 75, 61, 0.24);
+    color: #8a2d25;
+}
+.cp-qa-review-note {
+    margin-top: 8px;
+    color: var(--cp-muted);
+    font-size: 11px;
+}
+.cp-qa-session-feedback {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px dashed rgba(18, 51, 78, 0.12);
+}
+.cp-qa-session-feedback-label {
+    display: block;
+    margin: 0 0 6px;
+    color: var(--cp-navy);
+    font-size: 12px;
+    font-weight: 700;
+}
+.cp-qa-session-feedback textarea {
+    width: 100%;
+    min-height: 78px;
+    resize: vertical;
+    border-radius: 12px;
+    border: 1px solid rgba(18, 51, 78, 0.12);
+    background: rgba(255, 255, 255, 0.92);
+    padding: 10px 11px;
+    font: inherit;
+    color: var(--cp-text);
+}
+.cp-qa-session-feedback textarea:focus-visible {
+    outline: 2px solid var(--cp-navy);
+    outline-offset: 2px;
+}
+.cp-qa-session-feedback-actions {
+    margin-top: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+.cp-qa-session-feedback-status {
+    color: var(--cp-muted);
+    font-size: 11px;
+}
+@media (max-width: 640px) {
+    .cp-live-qa-head,
+    .cp-qa-footer,
+    .cp-qa-session-feedback-actions {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+    .cp-live-qa-meta,
+    .cp-qa-meta {
+        text-align: left;
+    }
 }
 /* ── Mobile ───────────────────────────────────────────────────────────── */
 @media (max-width: 575px) {
@@ -1657,6 +2054,31 @@
                 <p class="cp-section-eyebrow">Pre-Visit Briefing</p>
                 <div id="cp-briefing-text" class="cp-briefing-text" aria-live="polite"></div>
 
+                {# V8c — Sources sub-panel.
+                 # Polls ?action=list_sources&pid=<pid> when the drawer opens
+                 # and renders state-driven badges (LOADING / EMPTY / HAS_NEW /
+                 # HAS_RETRIEVED / MIXED / ERROR) plus optional fact chips.
+                 # Owned by V8c only — additive to W1, never replaces briefing.
+                 # JS controller: /public/copilot/js/copilot-sources.js
+                 #}
+                <section id="cp-sources"
+                         class="cp-sources"
+                         aria-label="Document sources"
+                         data-pid="{{ pid }}"
+                         data-csrf="{{ csrf }}"
+                         data-ajax-url="{{ ajaxUrl }}">
+                    <p class="cp-sources-eyebrow">Document Sources</p>
+                    <div class="cp-sources-badges" aria-live="polite" aria-atomic="true"></div>
+                    <p class="cp-sources-msg" aria-live="polite"></p>
+                    <div class="cp-sources-actions"></div>
+                    <div class="cp-sources-chips" role="list"></div>
+                    <button type="button"
+                            class="cp-sources-toggle"
+                            aria-expanded="false"
+                            hidden></button>
+                    <div class="cp-sources-toast" role="alert" hidden></div>
+                </section>
+
                 {# Patient questions to ask (verifier-driven) — hidden when empty #}
                 <section id="cp-patient-questions-card"
                          class="cp-action-card cp-action-card--patient"
@@ -1764,13 +2186,38 @@
 
                 {# Live Q&A — auto-surfaces when a question is detected in the live transcript #}
                 <div id="cp-live-qa-section" hidden>
-                    <hr class="cp-divider">
-                    <p class="cp-section-eyebrow">Chart Questions</p>
+                    <div class="cp-live-qa-head">
+                        <div class="cp-live-qa-title-wrap">
+                            <p class="cp-live-qa-kicker">Chart Questions</p>
+                            <p class="cp-live-qa-title">Live answers during the visit</p>
+                        </div>
+                        <div id="cp-live-qa-meta" class="cp-live-qa-meta"></div>
+                    </div>
                     <div id="cp-qa-answers" class="cp-qa-answers-wrap" aria-live="polite"></div>
                 </div>
 
+                {# Session feedback — separate from Chart Questions because it's a #}
+                {# free-form note about the assistant's overall performance, not a #}
+                {# question with a chart answer. Shown only after a session has    #}
+                {# captured at least one Q&A or completed at least once.           #}
+                <div id="cp-qa-session-feedback" class="cp-qa-session-feedback" hidden>
+                    <p class="cp-live-qa-kicker">Session Feedback</p>
+                    <label for="cp-qa-session-feedback-note" class="cp-qa-session-feedback-label">
+                        Anything the assistant missed or should do better next time?
+                    </label>
+                    <textarea id="cp-qa-session-feedback-note" maxlength="600" placeholder="Optional short note about how the chart Q&A worked this visit."></textarea>
+                    <div class="cp-qa-session-feedback-actions">
+                        <span id="cp-qa-session-feedback-status" class="cp-qa-session-feedback-status" aria-live="polite"></span>
+                        <button type="button" id="cp-qa-session-feedback-save" class="cp-btn-secondary">Save Review Note</button>
+                    </div>
+                </div>
+
                 {# Post-visit review section — hidden until summarize_visit returns; always below transcript #}
-                <section id="cp-postvisit-review-section" class="cp-review-section" hidden>
+                {# Post-visit review section is hidden in the current UX —
+                   in-visit insight cards (Accept/Edit/Dismiss) cover the
+                   chart-write closed loop. Section retained in markup so the
+                   server endpoint and JS handlers stay intact for later. #}
+                <section id="cp-postvisit-review-section" class="cp-review-section" hidden style="display: none !important;">
                     <div class="cp-review-header">
                         <p class="cp-review-title">Post-Visit Review</p>
                         <p id="cp-review-subtext" class="cp-review-subtext">
@@ -1828,6 +2275,9 @@
         _summarizingVisit: false,
         _commitInFlight: false,
         _reviewCommitted: false,
+        _liveQaReviewMode: false,
+        _liveQaReviewSessionId: null,
+        _liveQaSessionFeedbackSaved: '',
         _prevFocus: null,
         _expireTimer: null,
         _briefingAbortCtrl: null,
@@ -1887,6 +2337,8 @@
         _voiceMediaRecorder:    null,
         _voiceMediaStream:      null,
         _voiceAudioChunkSeq:    0,
+        _voiceChunkCycleTimer:  null,
+        _voiceScribeStopping:   false,
         _voiceInsightTimer:     null,
         _voiceInsightPollTimer: null,
         _voiceSessionMaxTimer:  null,
@@ -1909,6 +2361,13 @@
         $clinicianActionsCard: null,
         $clinicianActionsList: null,
         $clinicianActionsMore: null,
+        $liveQaSection: null,
+        $qaAnswers: null,
+        $liveQaMeta: null,
+        $qaSessionFeedback: null,
+        $qaSessionFeedbackNote: null,
+        $qaSessionFeedbackSave: null,
+        $qaSessionFeedbackStatus: null,
     };
 
     /* ── Initialise ─────────────────────────────────────────────────────── */
@@ -1976,6 +2435,11 @@
 
         CP.$liveQaSection   = $('#cp-live-qa-section');
         CP.$qaAnswers       = $('#cp-qa-answers');
+        CP.$liveQaMeta      = $('#cp-live-qa-meta');
+        CP.$qaSessionFeedback = $('#cp-qa-session-feedback');
+        CP.$qaSessionFeedbackNote = $('#cp-qa-session-feedback-note');
+        CP.$qaSessionFeedbackSave = $('#cp-qa-session-feedback-save');
+        CP.$qaSessionFeedbackStatus = $('#cp-qa-session-feedback-status');
 
         CP._bindEvents();
         CP._placeButton();
@@ -2104,6 +2568,24 @@
             CP._cancelTranscriptEdit();
         });
 
+        CP.$qaAnswers.on('click', '.cp-qa-thumb', function () {
+            var $btn = $(this);
+            CP._submitLiveQueryReview($btn.closest('.cp-qa-card'), String($btn.attr('data-review-status') || ''));
+        });
+
+        CP.$qaAnswers.on('click', '.cp-qa-reason-btn', function () {
+            var $btn = $(this);
+            var reason = String($btn.attr('data-review-reason') || '');
+            if ($btn.hasClass('is-active')) {
+                reason = '';
+            }
+            CP._submitLiveQueryReview($btn.closest('.cp-qa-card'), 'down', reason);
+        });
+
+        CP.$qaSessionFeedbackSave.on('click', function () {
+            CP._saveLiveQuerySessionFeedback();
+        });
+
         /* Focus trap */
         CP.$panel.on('keydown', function (e) {
             if (e.key !== 'Tab') { return; }
@@ -2220,10 +2702,24 @@
         if (!CP._recognition) { return; }
         if (!CP._confirmRecordingConsent()) { return; }
         CP._sessionActive            = true;
-        CP._sessionText              = '';
+        /* Preserve prior session transcript (Option A): if there's already
+         * text from an earlier session in this visit, append a labelled
+         * divider before the new session's text starts streaming in. New
+         * session content from STT/Whisper appends to CP._sessionText after
+         * this point, so the visible transcript shows the whole visit. */
+        if (CP._sessionText && CP._sessionText.trim() !== '') {
+            CP._priorSessionCount = (CP._priorSessionCount || 1) + 1;
+            var ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            CP._sessionText = CP._sessionText.replace(/\s+$/, '')
+                + '\n\n— Session ' + CP._priorSessionCount + ' (' + ts + ') —\n\n';
+        } else {
+            CP._sessionText        = '';
+            CP._priorSessionCount  = 1;
+        }
         CP._sessionSecs              = 0;
         CP._sessionFinalEventCount   = 0;
         CP._activeRecordingSessionId = null;
+        CP._voiceScribeEnabled       = false;
         CP._lastClosedSessionId      = null;
         CP._chunkSeq                 = 0;
         /* Exit any open transcript edit mode from a previous session */
@@ -2237,9 +2733,21 @@
         CP.$reviewEmpty.prop('hidden', true);
 
         CP.$transcriptSection.prop('hidden', false);
+        /* Re-render the transcript area with the preserved (or empty) text
+         * so the divider is visible immediately, before any new STT lands. */
         CP.$transcript.empty();
-        CP.$liveQaSection.prop('hidden', false);   /* gate: shown while CP._sessionId is active */
+        if (CP._sessionText) {
+            CP.$transcript.append($('<span>').text(CP._sessionText));
+        }
+        CP.$liveQaSection.prop('hidden', true);
         CP.$qaAnswers.empty();
+        CP.$liveQaMeta.empty();
+        CP._liveQaReviewMode = false;
+        CP._liveQaReviewSessionId = null;
+        CP._liveQaSessionFeedbackSaved = '';
+        CP.$qaSessionFeedback.prop('hidden', true);
+        CP.$qaSessionFeedbackNote.val('');
+        CP.$qaSessionFeedbackStatus.text('');
         CP._qaLastQuestion  = '';
         CP._qaLastQuestionTime = 0;
         CP.$sessionBtn.addClass('cp-rec-active').attr('aria-label', 'Stop session recording');
@@ -2294,7 +2802,6 @@
         CP.$sessionBtnLabel.text('Start Session');
         CP.$sessionTimer.prop('hidden', true);
         if (!CP._sessionText.trim()) { CP.$transcriptSection.prop('hidden', true); }
-        CP.$liveQaSection.prop('hidden', true);    /* gate: hidden when CP._sessionId is cleared */
         /* Persist session close — fire-and-forget; failure is silent */
         if (CP._activeRecordingSessionId) {
             var closingId = CP._activeRecordingSessionId;
@@ -2310,6 +2817,7 @@
                 console.warn('[copilot] session_record_close failed for session ' + closingId);
             });
         }
+        CP._enterLiveQaReviewMode(capturedSessionId);
         CP._summarizeVisitAfterStop(capturedSessionId, capturedEventCount);
     };
 
@@ -2321,11 +2829,42 @@
     CP._qaLastQuestionTime = 0;
 
     CP._detectAndAnswerQuestion = function (text) {
-        if (!text || !CP._activeRecordingSessionId) { return; }
-        /* Extract sentences ending with '?' */
-        var sentences = text.match(/[^.!?]*\?/g);
-        if (!sentences || sentences.length === 0) { return; }
-        var question = $.trim(sentences[sentences.length - 1]);
+        if (!text || !CP._activeRecordingSessionId || !CP._voiceScribeEnabled) { return; }
+        var question = '';
+        var rawText = String(text || '');
+        /* Wake-word path: a standalone "question" token (case-insensitive),  */
+        /* with word boundaries so "questions"/"questionable"/"questionnaire" */
+        /* do NOT trigger. We keep only the LAST occurrence so a transcript   */
+        /* with multiple wake words asks the most recent question.            */
+        var wakeRegex = /\bquestion\b/gi;
+        var afterIdx = -1;
+        var match;
+        while ((match = wakeRegex.exec(rawText)) !== null) {
+            afterIdx = match.index + match[0].length;
+        }
+        if (afterIdx >= 0) {
+            var afterWake = $.trim(rawText.slice(afterIdx).replace(/^[:\s,\-–—]+/, ''));
+            // Stop at the first sentence terminator after the wake word so
+            // "question what's her BP. and one more thing" only sends
+            // "what's her BP" to the LLM, not the trailing aside. We treat
+            // ".", "?", "!", and a comma followed by a connector ("and",
+            // "also", "then", "by the way") as boundaries — those are how a
+            // doctor naturally pivots to the next thought after asking.
+            var boundaryMatch = afterWake.match(/^(.*?)(?:[.?!]|,\s*(?:and|also|then|by the way)\b)/i);
+            if (boundaryMatch && boundaryMatch[1]) {
+                afterWake = $.trim(boundaryMatch[1]);
+            }
+            afterWake = afterWake.replace(/[.?!\s,]+$/, '');
+            if (afterWake.length >= 8) {
+                question = afterWake;
+            }
+        }
+        if (!question) {
+            /* Fallback: extract sentences ending with '?' */
+            var sentences = rawText.match(/[^.!?]*\?/g);
+            if (!sentences || sentences.length === 0) { return; }
+            question = $.trim(sentences[sentences.length - 1]);
+        }
         if (!question) { return; }
         /* Dedupe: skip if same question within 30 s */
         var now = Date.now();
@@ -2338,13 +2877,28 @@
     CP._submitLiveQuery = function (question) {
         if (!question) { return; }
 
-        var $card = $('<div class="cp-qa-card"></div>');
-        $card.append($('<p class="cp-qa-question"></p>').text('Q: ' + question));
+        var $card = CP._upsertLiveQueryCard({
+            live_query_event_id: '',
+            question: question,
+            session_id: CP._activeRecordingSessionId,
+            answer: '',
+            source_domains: [],
+            confidence: 0,
+            used_fallback: false,
+            model_id: '',
+            cost_usd: null,
+            review_status: null,
+            review_reason: null,
+            review_note: null,
+            trace_metadata: null,
+            _loading: true
+        });
         var $loading = $('<p class="cp-qa-loading"></p>');
+        $loading.append('<span class="cp-qa-detected" role="status">Question detected</span> ');
         $loading.append('<span class="cp-spinner" role="status" aria-label="Loading"></span>');
         $loading.append(' Searching chart…');
-        $card.append($loading);
-        CP.$qaAnswers.prepend($card);
+        $card.find('.cp-qa-body').append($loading);
+        CP._renderLiveQaMeta();
 
         $.post(CP.ajaxUrl, {
             csrf_token_form: CP.csrf,
@@ -2356,22 +2910,28 @@
         }).done(function (data) {
             $loading.remove();
             if (data && data.ok) {
-                $card.append($('<p class="cp-qa-answer"></p>').text('A: ' + (data.answer || '')));
-                if (Array.isArray(data.source_domains) && data.source_domains.length > 0) {
-                    var domains = data.source_domains.map(function (d) {
-                        return d.replace(/_/g, ' ');
-                    }).join(', ');
-                    $card.append($('<p class="cp-qa-sources"></p>').text('Sources: ' + domains));
-                }
-                if (data.confidence < 0.5 || data.used_fallback === true) {
-                    $card.append('<p class="cp-qa-low-confidence">Answer could not be grounded in chart data.</p>');
-                }
+                $card.attr('data-live-query-event-id', String(data.live_query_event_id || ''));
+                CP._upsertLiveQueryCard({
+                    live_query_event_id: data.live_query_event_id || '',
+                    question: question,
+                    session_id: CP._activeRecordingSessionId,
+                    answer: data.answer || '',
+                    source_domains: Array.isArray(data.source_domains) ? data.source_domains : [],
+                    confidence: typeof data.confidence === 'number' ? data.confidence : 0,
+                    used_fallback: data.used_fallback === true,
+                    model_id: data.model_id || '',
+                    cost_usd: (typeof data.cost_usd === 'number') ? data.cost_usd : null,
+                    review_status: null,
+                    review_reason: null,
+                    review_note: null,
+                    trace_metadata: data.trace_metadata || null
+                });
             } else {
-                $card.append($('<p class="cp-qa-error"></p>').text((data && data.error) || 'An error occurred.'));
+                $card.find('.cp-qa-body').append($('<p class="cp-qa-error"></p>').text((data && data.error) || 'An error occurred.'));
             }
         }).fail(function (xhr) {
             $loading.remove();
-            $card.append($('<p class="cp-qa-error"></p>').text(CP._extractError(xhr, 'Request failed. Please try again.')));
+            $card.find('.cp-qa-body').append($('<p class="cp-qa-error"></p>').text(CP._extractError(xhr, 'Request failed. Please try again.')));
         });
     };
 
@@ -2418,6 +2978,7 @@
 
         navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
             CP._voiceMediaStream = stream;
+            CP._voiceScribeStopping = false;
             var mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
             var chosenMime = '';
             for (var i = 0; i < mimeCandidates.length; i++) {
@@ -2426,6 +2987,12 @@
                     break;
                 }
             }
+            /* Filename extension must match the mime container; OpenAI Whisper */
+            /* rejects mismatched extensions with "Invalid file format".         */
+            var chunkExt =
+                chosenMime.indexOf('webm') >= 0 ? 'webm' :
+                chosenMime.indexOf('ogg')  >= 0 ? 'ogg'  :
+                chosenMime.indexOf('mp4')  >= 0 ? 'mp4'  : 'webm';
             try {
                 CP._voiceMediaRecorder = chosenMime
                     ? new window.MediaRecorder(stream, { mimeType: chosenMime })
@@ -2451,7 +3018,7 @@
                 fd.append('chunk_seq',        seq);
                 fd.append('source_timestamp', new Date().toISOString());
                 fd.append('whisper_prompt',   whisperPrompt);
-                fd.append('audio',            event.data, 'chunk-' + seq + '.webm');
+                fd.append('audio',            event.data, 'chunk-' + seq + '.' + chunkExt);
                 $.ajax({
                     url: CP.ajaxUrl,
                     type: 'POST',
@@ -2472,12 +3039,35 @@
                 });
             };
 
-            try { CP._voiceMediaRecorder.start(CP._VOICE_CHUNK_MS); }
+            /* On every stop() — whether from the cycle timer or _voiceScribeStop */
+            /* — auto-restart the recorder for the next cycle, unless the session */
+            /* is being torn down. This pattern (stop → ondataavailable → onstop  */
+            /* → start) ensures every uploaded chunk is a complete WebM/OGG/MP4   */
+            /* file with a valid container header, which Whisper requires. The    */
+            /* prior approach (start(timeslice)) emitted only-the-first-chunk-has */
+            /* -a-header partials, causing 100% HTTP 400 from OpenAI.              */
+            CP._voiceMediaRecorder.onstop = function () {
+                if (CP._voiceScribeStopping) { return; }
+                if (!CP._sessionActive || !CP._voiceMediaStream) { return; }
+                try { CP._voiceMediaRecorder.start(); }
+                catch (e) { console.warn('[copilot voice-scribe] auto-restart failed', e); }
+            };
+
+            try { CP._voiceMediaRecorder.start(); }
             catch (err) {
                 console.warn('[copilot voice-scribe] start() failed', err);
                 CP._voiceScribeStop();
                 return;
             }
+
+            /* Cycle the recorder every 5s. stop() flushes a complete file via   */
+            /* ondataavailable; onstop above restarts for the next cycle.        */
+            CP._voiceChunkCycleTimer = setInterval(function () {
+                if (CP._voiceMediaRecorder && CP._voiceMediaRecorder.state === 'recording') {
+                    try { CP._voiceMediaRecorder.stop(); }
+                    catch (e) { console.warn('[copilot voice-scribe] cycle stop failed', e); }
+                }
+            }, CP._VOICE_CHUNK_MS);
 
             /* Insight loop: generate every 60s, refresh display every 5s. */
             CP._voiceInsightTimer = setInterval(function () {
@@ -2501,6 +3091,10 @@
     };
 
     CP._voiceScribeStop = function () {
+        /* Set the stopping flag BEFORE calling stop() so the onstop handler */
+        /* doesn't auto-restart the recorder for another chunk cycle.        */
+        CP._voiceScribeStopping = true;
+        if (CP._voiceChunkCycleTimer) { clearInterval(CP._voiceChunkCycleTimer); CP._voiceChunkCycleTimer = null; }
         if (CP._voiceMediaRecorder) {
             try { CP._voiceMediaRecorder.stop(); } catch (e) {}
             CP._voiceMediaRecorder = null;
@@ -2647,6 +3241,229 @@
         }).done(function (resp) {
             if (!resp || !resp.ok || !Array.isArray(resp.insights)) { return; }
             CP._renderInsights(resp.insights);
+            if (Array.isArray(resp.live_queries)) {
+                CP._renderLiveQueryHistory(resp.live_queries);
+            }
+            if (typeof resp.session_feedback_note === 'string') {
+                CP._liveQaSessionFeedbackSaved = resp.session_feedback_note;
+                if (CP.$qaSessionFeedbackNote && CP.$qaSessionFeedbackNote.length && !CP.$qaSessionFeedbackNote.val()) {
+                    CP.$qaSessionFeedbackNote.val(resp.session_feedback_note);
+                }
+            }
+        });
+    };
+
+    CP._formatLiveQueryDomain = function (value) {
+        return String(value || '').replace(/^get_/, '').replace(/_/g, ' ');
+    };
+
+    CP._buildLiveQueryStatus = function (record) {
+        // Loading state (placeholder card before the LLM responds): suppress
+        // the badge entirely. The previous behaviour treated the synthetic
+        // confidence:0 / used_fallback:false placeholder as a real Fallback
+        // tag, which scared the doctor into thinking the answer had failed
+        // before it had even started loading.
+        if (record._loading === true) {
+            return { label: '', cls: 'cp-qa-status cp-qa-status--loading' };
+        }
+        if (record.review_status === 'down') {
+            return { label: 'Needs Review', cls: 'cp-qa-status cp-qa-status--review' };
+        }
+        if (record.used_fallback === true || Number(record.confidence || 0) < 0.5) {
+            return { label: 'Fallback', cls: 'cp-qa-status cp-qa-status--fallback' };
+        }
+        return { label: 'Grounded', cls: 'cp-qa-status' };
+    };
+
+    CP._upsertLiveQueryCard = function (record) {
+        var eventId = String(record.live_query_event_id || '');
+        var selector = eventId ? '.cp-qa-card[data-live-query-event-id="' + eventId + '"]' : '';
+        var $card = selector ? CP.$qaAnswers.find(selector).first() : $();
+
+        if (!$card.length) {
+            $card = $('<article class="cp-qa-card"><div class="cp-qa-card-head"><p class="cp-qa-question"></p><span class="cp-qa-status"></span></div><div class="cp-qa-body"></div><div class="cp-qa-footer"><div class="cp-qa-feedback"><span class="cp-qa-feedback-label">Doctor review</span><button type="button" class="cp-qa-thumb" data-review-status="up">Helpful</button><button type="button" class="cp-qa-thumb" data-review-status="down">Needs work</button></div><div class="cp-qa-meta"></div></div><div class="cp-qa-reason-row" hidden><button type="button" class="cp-qa-reason-btn" data-review-reason="missed_chart_data">Missed chart data</button><button type="button" class="cp-qa-reason-btn" data-review-reason="not_accurate">Not accurate</button><button type="button" class="cp-qa-reason-btn" data-review-reason="too_vague">Too vague</button><button type="button" class="cp-qa-reason-btn" data-review-reason="not_useful">Not useful</button></div><p class="cp-qa-review-note" hidden></p></article>');
+            CP.$qaAnswers.prepend($card);
+        }
+
+        $card.attr('data-live-query-event-id', eventId);
+        $card.attr('data-session-id', String(record.session_id || CP._activeRecordingSessionId || CP._liveQaReviewSessionId || ''));
+        $card.attr('data-model-id', String((record.trace_metadata && record.trace_metadata.model_id) || record.model_id || ''));
+        $card.attr('data-cost-usd', (typeof record.cost_usd === 'number' && isFinite(record.cost_usd)) ? String(record.cost_usd) : '');
+        $card.attr('data-used-fallback', record.used_fallback === true ? '1' : '0');
+        $card.attr('data-confidence', String(record.confidence || 0));
+        $card.find('.cp-qa-question').text('Q: ' + String(record.question || ''));
+
+        var status = CP._buildLiveQueryStatus(record);
+        $card.find('.cp-qa-status').attr('class', status.cls).text(status.label);
+
+        var $body = $card.find('.cp-qa-body').empty();
+        if (record.answer) {
+            $body.append($('<p class="cp-qa-answer"></p>').text('A: ' + String(record.answer || '')));
+        }
+        if (Array.isArray(record.source_domains) && record.source_domains.length) {
+            var $sourceRow = $('<div class="cp-qa-source-row"></div>');
+            record.source_domains.forEach(function (domain) {
+                $('<span class="cp-qa-source-pill"></span>')
+                    .text(CP._formatLiveQueryDomain(domain))
+                    .appendTo($sourceRow);
+            });
+            $body.append($sourceRow);
+        }
+        if (record.used_fallback === true || Number(record.confidence || 0) < 0.5) {
+            $body.append($('<p class="cp-qa-low-confidence"></p>').text('This answer may need a quick doctor review before relying on it.'));
+        }
+
+        var metaBits = [];
+        if (record.trace_metadata && record.trace_metadata.model_id) {
+            metaBits.push('Model ' + record.trace_metadata.model_id);
+        } else if (record.model_id) {
+            metaBits.push('Model ' + record.model_id);
+        }
+        if (typeof record.cost_usd === 'number' && isFinite(record.cost_usd)) {
+            metaBits.push(CP._formatUsd(record.cost_usd));
+        }
+        $card.find('.cp-qa-meta').text(metaBits.join('  |  '));
+
+        $card.removeClass('cp-qa-card--fallback cp-qa-card--reviewed-up cp-qa-card--reviewed-down');
+        if (record.used_fallback === true || Number(record.confidence || 0) < 0.5) {
+            $card.addClass('cp-qa-card--fallback');
+        }
+        if (record.review_status === 'up') {
+            $card.addClass('cp-qa-card--reviewed-up');
+        } else if (record.review_status === 'down') {
+            $card.addClass('cp-qa-card--reviewed-down');
+        }
+
+        $card.find('.cp-qa-thumb').removeClass('is-active').attr('aria-pressed', 'false');
+        if (record.review_status === 'up' || record.review_status === 'down') {
+            $card.find('.cp-qa-thumb[data-review-status="' + record.review_status + '"]').addClass('is-active').attr('aria-pressed', 'true');
+        }
+
+        var $reasonRow = $card.find('.cp-qa-reason-row');
+        $reasonRow.prop('hidden', record.review_status !== 'down');
+        $reasonRow.find('.cp-qa-reason-btn').removeClass('is-active').attr('aria-pressed', 'false');
+        if (record.review_reason) {
+            $reasonRow.find('.cp-qa-reason-btn[data-review-reason="' + record.review_reason + '"]').addClass('is-active').attr('aria-pressed', 'true');
+        }
+
+        var $reviewNote = $card.find('.cp-qa-review-note');
+        if (record.review_note) {
+            $reviewNote.text('Doctor note: ' + record.review_note).prop('hidden', false);
+        } else {
+            $reviewNote.text('').prop('hidden', true);
+        }
+
+        CP.$liveQaSection.prop('hidden', false);
+        CP._renderLiveQaMeta();
+        return $card;
+    };
+
+    CP._renderLiveQueryHistory = function (liveQueries) {
+        if (!Array.isArray(liveQueries)) { return; }
+        for (var i = 0; i < liveQueries.length; i++) {
+            CP._upsertLiveQueryCard(liveQueries[i]);
+        }
+        CP._renderLiveQaMeta();
+    };
+
+    CP._renderLiveQaMeta = function () {
+        if (!CP.$liveQaMeta || !CP.$liveQaMeta.length) { return; }
+        var total = CP.$qaAnswers.find('.cp-qa-card').length;
+        if (!total) {
+            CP.$liveQaMeta.empty();
+            if (!CP._sessionActive && !CP._liveQaReviewMode) {
+                CP.$liveQaSection.prop('hidden', true);
+            }
+            return;
+        }
+
+        var reviewed = CP.$qaAnswers.find('.cp-qa-thumb.is-active').closest('.cp-qa-card').length;
+        var pending = Math.max(total - reviewed, 0);
+        CP.$liveQaMeta.empty();
+        $('<span class="cp-live-qa-chip"></span>').text(total + ' answers').appendTo(CP.$liveQaMeta);
+        if (CP._liveQaReviewMode) {
+            $('<span class="cp-live-qa-chip cp-live-qa-chip--review"></span>').text(pending + ' awaiting review').appendTo(CP.$liveQaMeta);
+            CP.$qaSessionFeedback.prop('hidden', false);
+        } else {
+            CP.$qaSessionFeedback.prop('hidden', true);
+        }
+    };
+
+    CP._submitLiveQueryReview = function ($card, reviewStatus, reviewReason) {
+        if (!$card || !$card.length) { return; }
+        var eventId = String($card.attr('data-live-query-event-id') || '');
+        var sessionId = String($card.attr('data-session-id') || CP._liveQaReviewSessionId || CP._activeRecordingSessionId || '');
+        if (!eventId || !sessionId || !reviewStatus) { return; }
+
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action: 'live_query_review',
+            pid: CP.pid,
+            session_id: sessionId,
+            live_query_event_id: eventId,
+            review_status: reviewStatus,
+            review_reason: reviewReason || ''
+        }).done(function (resp) {
+            if (!resp || !resp.ok) { return; }
+            var existingSourceDomains = $card.find('.cp-qa-source-pill').map(function () {
+                return String($(this).text() || '').toLowerCase().replace(/\s+/g, '_');
+            }).get();
+            CP._upsertLiveQueryCard({
+                live_query_event_id: eventId,
+                session_id: sessionId,
+                question: $card.find('.cp-qa-question').text().replace(/^Q:\s*/, ''),
+                answer: $card.find('.cp-qa-answer').text().replace(/^A:\s*/, ''),
+                source_domains: existingSourceDomains,
+                confidence: parseFloat(String($card.attr('data-confidence') || '0')) || 0,
+                used_fallback: String($card.attr('data-used-fallback') || '') === '1',
+                model_id: String($card.attr('data-model-id') || ''),
+                cost_usd: (function () {
+                    var raw = String($card.attr('data-cost-usd') || '');
+                    var value = parseFloat(raw);
+                    return isFinite(value) ? value : null;
+                })(),
+                review_status: reviewStatus,
+                review_reason: resp.review_reason || reviewReason || null,
+                review_note: null,
+                trace_metadata: null
+            });
+        });
+    };
+
+    CP._enterLiveQaReviewMode = function (sessionId) {
+        if (!sessionId) {
+            CP.$liveQaSection.prop('hidden', CP.$qaAnswers.children().length === 0);
+            return;
+        }
+        CP._liveQaReviewMode = true;
+        CP._liveQaReviewSessionId = sessionId;
+        CP.$liveQaSection.prop('hidden', false);
+        CP.$qaSessionFeedback.prop('hidden', false);
+        CP._voiceLoadInsights(sessionId);
+        CP._renderLiveQaMeta();
+    };
+
+    CP._saveLiveQuerySessionFeedback = function () {
+        var sessionId = CP._liveQaReviewSessionId || CP._lastClosedSessionId || '';
+        if (!sessionId) { return; }
+        var note = String(CP.$qaSessionFeedbackNote.val() || '').trim();
+        CP.$qaSessionFeedbackStatus.text('Saving review note...');
+
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action: 'session_live_query_feedback',
+            pid: CP.pid,
+            session_id: sessionId,
+            feedback_note: note
+        }).done(function (resp) {
+            if (resp && resp.ok) {
+                CP._liveQaSessionFeedbackSaved = note;
+                CP.$qaSessionFeedbackStatus.text('Review note saved.');
+            } else {
+                CP.$qaSessionFeedbackStatus.text('Unable to save note right now.');
+            }
+        }).fail(function () {
+            CP.$qaSessionFeedbackStatus.text('Unable to save note right now.');
         });
     };
 
@@ -2676,42 +3493,65 @@
         }
     };
 
+    /* Tooltip text shown by the (?) helper next to each insight card.        */
+    /* chart_update is the only kind that writes to the chart on Accept; the  */
+    /* other kinds are observations/reminders that just record review status. */
+    CP._INSIGHT_HELP_TEXT = {
+        'chart_update':       'Accept = write this to the chart now. Edit = tweak the wording first, then write. Dismiss = ignore.',
+        'medication_check':   'Accept = mark reviewed (chart unchanged). Edit = adjust the wording, mark reviewed. Dismiss = ignore.',
+        'follow_up_question': 'Accept = mark reviewed (chart unchanged). Edit = adjust the wording, mark reviewed. Dismiss = ignore.',
+        'red_flag':           'Accept = mark reviewed (chart unchanged). Edit = adjust the wording, mark reviewed. Dismiss = ignore.',
+        'patient_education':  'Accept = mark reviewed (chart unchanged). Edit = adjust the wording, mark reviewed. Dismiss = ignore.'
+    };
+
     CP._buildInsightCard = function (ins) {
         var statusClass = '';
         if (ins.review_status === 'accepted')  { statusClass = ' cp-insight-item--accepted'; }
         if (ins.review_status === 'edited')    { statusClass = ' cp-insight-item--edited'; }
         if (ins.review_status === 'dismissed') { statusClass = ' cp-insight-item--dismissed'; }
 
+        var kind = ins.kind || 'chart_update';
+        var helpText = CP._INSIGHT_HELP_TEXT[kind] || CP._INSIGHT_HELP_TEXT['chart_update'];
+
         var $li = $('<li class="cp-insight-item' + statusClass + '" data-insight-id="' + ins.insight_event_id + '"></li>');
-        var $kind = $('<span class=”cp-insight-kind cp-insight-kind--' + (ins.kind || 'chart_update') + '”></span>')
-            .text(ins.kind || 'chart_update');
+        var $kind = $('<span class="cp-insight-kind cp-insight-kind--' + kind + '"></span>').text(kind);
+        var $help = $('<button type="button" class="cp-insight-help" aria-label="What do these buttons do?">?</button>')
+            .attr('data-tooltip', helpText);
         var categoryLabel = {'problem': '→ Problems', 'medication': '→ Medications', 'allergy': '→ Allergies', 'note': '→ Notes'}[ins.chart_target_category] || '';
-        var $dest = $('<span class=”cp-insight-dest”></span>').text(categoryLabel);
-        var $text  = $('<p class=”cp-insight-text”></p>').text(ins.text || '');
-        var $quote = $('<p class=”cp-insight-quote”></p>').text('”' + (ins.quote || '') + '”');
-        var $actions = $('<div class=”cp-insight-actions”></div>');
-        var $accept  = $('<button type=”button”>Accept</button>');
-        var $edit    = $('<button type=”button”>Edit</button>');
-        var $dismiss = $('<button type=”button”>Dismiss</button>');
-        var $editArea = $('<div class=”cp-insight-edit-area”><textarea></textarea><button type=”button” class=”cp-insight-save-btn”>Save edit</button></div>');
+        var $dest = $('<span class="cp-insight-dest"></span>').text(categoryLabel);
+        var $text  = $('<p class="cp-insight-text"></p>').text(ins.text || '');
+        var $quote = $('<p class="cp-insight-quote"></p>').text('“' + (ins.quote || '') + '”');
+        var $actions = $('<div class="cp-insight-actions"></div>');
+        var $accept  = $('<button type="button" class="cp-insight-accept">Accept</button>');
+        var $edit    = $('<button type="button" class="cp-insight-edit">Edit</button>');
+        var $dismiss = $('<button type="button" class="cp-insight-dismiss">Dismiss</button>');
+        var $status  = $('<span class="cp-insight-status" aria-live="polite"></span>');
+        var $editArea = $('<div class="cp-insight-edit-area"><textarea></textarea><button type="button" class="cp-insight-save-btn">Save edit</button></div>');
         var $editTextarea = $editArea.find('textarea');
         $editTextarea.val(ins.edited_text || ins.text || '');
 
-        $accept.on('click',  function () { CP._voiceReview(ins.insight_event_id, 'accepted',  null,                       $li); });
-        $dismiss.on('click', function () { CP._voiceReview(ins.insight_event_id, 'dismissed', null,                       $li); });
-        $edit.on('click',    function () { $editArea.toggleClass('cp-insight-edit-area--open'); });
+        $accept.on('click',  function () {
+            console.info('[copilot insight-review] click', { kind: kind, status: 'accepted', insight_id: ins.insight_event_id });
+            CP._voiceReview(ins.insight_event_id, 'accepted', null, $li, $status, kind);
+        });
+        $dismiss.on('click', function () {
+            console.info('[copilot insight-review] click', { kind: kind, status: 'dismissed', insight_id: ins.insight_event_id });
+            CP._voiceReview(ins.insight_event_id, 'dismissed', null, $li, $status, kind);
+        });
+        $edit.on('click', function () { $editArea.toggleClass('cp-insight-edit-area--open'); });
         $editArea.find('.cp-insight-save-btn').on('click', function () {
             var edited = String($editTextarea.val() || '').trim();
             if (!edited) { return; }
-            CP._voiceReview(ins.insight_event_id, 'edited', edited, $li);
+            console.info('[copilot insight-review] click', { kind: kind, status: 'edited', insight_id: ins.insight_event_id, edit_len: edited.length });
+            CP._voiceReview(ins.insight_event_id, 'edited', edited, $li, $status, kind);
         });
 
-        $actions.append($accept, $edit, $dismiss);
-        $li.append($kind, $dest, $text, $quote, $actions, $editArea);
+        $actions.append($accept, $edit, $dismiss, $status);
+        $li.append($kind, $help, $dest, $text, $quote, $actions, $editArea);
         return $li;
     };
 
-    CP._voiceReview = function (insightEventId, reviewStatus, editedText, $li) {
+    CP._voiceReview = function (insightEventId, reviewStatus, editedText, $li, $status, kind) {
         var data = {
             csrf_token_form:  CP.csrf,
             action:           'session_record_review',
@@ -2722,13 +3562,22 @@
         if (editedText !== null && typeof editedText !== 'undefined') {
             data.edited_text = editedText;
         }
+        if ($status && $status.length) {
+            $status.removeClass('cp-insight-status--ok cp-insight-status--err').text('Saving…');
+        }
         $.post(CP.ajaxUrl, data).done(function (resp) {
+            console.info('[copilot insight-review] response', { status: reviewStatus, insight_id: insightEventId, ok: !!(resp && resp.ok), chart_section: resp && resp.chart_section, error_code: resp && resp.error_code });
             if (resp && resp.ok) {
+                if ($status && $status.length) {
+                    $status.addClass('cp-insight-status--ok').text('Saved ✓');
+                }
                 if ($li) {
                     if (reviewStatus === 'accepted' || reviewStatus === 'dismissed') {
-                        // Fade out the card
-                        $li.css({'transition': 'opacity 400ms, transform 400ms', 'opacity': '0', 'transform': 'translateX(20px)'});
-                        setTimeout(function () { $li.remove(); }, 420);
+                        // Fade out the card after the user has had time to see the status flash.
+                        setTimeout(function () {
+                            $li.css({'transition': 'opacity 400ms, transform 400ms', 'opacity': '0', 'transform': 'translateX(20px)'});
+                            setTimeout(function () { $li.remove(); }, 420);
+                        }, 700);
                     } else if (reviewStatus === 'edited') {
                         $li.removeClass('cp-insight-item--accepted cp-insight-item--edited cp-insight-item--dismissed');
                         $li.addClass('cp-insight-item--edited');
@@ -2746,9 +3595,16 @@
                         else if (typeof window.placeHtml === 'function') { window.placeHtml('pnotes_fragment.php', 'pnotes_ps_expand'); }
                     }, 500);
                 }
+            } else if ($status && $status.length) {
+                var msg = (resp && (resp.error || resp.error_code)) || 'unknown';
+                $status.addClass('cp-insight-status--err').text('Failed: ' + msg);
             }
-        }).fail(function () {
-            console.warn('[copilot voice-scribe] review POST failed');
+        }).fail(function (xhr) {
+            console.warn('[copilot insight-review] POST failed', { status: xhr && xhr.status, statusText: xhr && xhr.statusText });
+            if ($status && $status.length) {
+                var httpMsg = (xhr && xhr.status) ? ('HTTP ' + xhr.status) : 'network error';
+                $status.addClass('cp-insight-status--err').text('Failed: ' + httpMsg);
+            }
         });
     };
 
@@ -2909,6 +3765,15 @@
         if (CP.$insightList)  { CP.$insightList.empty(); }
         if (CP.$insightRail)  { CP.$insightRail.prop('hidden', true); }
         if (CP.$insightEmpty) { CP.$insightEmpty.prop('hidden', true); }
+        if (CP.$liveQaSection) { CP.$liveQaSection.prop('hidden', true); }
+        if (CP.$qaAnswers) { CP.$qaAnswers.empty(); }
+        if (CP.$liveQaMeta) { CP.$liveQaMeta.empty(); }
+        CP._liveQaReviewMode = false;
+        CP._liveQaReviewSessionId = null;
+        CP._liveQaSessionFeedbackSaved = '';
+        if (CP.$qaSessionFeedback) { CP.$qaSessionFeedback.prop('hidden', true); }
+        if (CP.$qaSessionFeedbackNote) { CP.$qaSessionFeedbackNote.val(''); }
+        if (CP.$qaSessionFeedbackStatus) { CP.$qaSessionFeedbackStatus.text(''); }
         CP._voiceRenderedInsightIds = {};
         CP._updateSessionBadge('loading', 'Initializing');
     };
@@ -3954,13 +4819,13 @@
         var costStr = (typeof cost === 'number' && Number.isFinite(cost))
             ? '$' + cost.toFixed(4)
             : 'cost pending';
-        var parts = ['Model: ' + model];
+        var parts = ['Briefing model: ' + model];
         if (totalTokens > 0 || inputTokens > 0 || outputTokens > 0) {
             parts.push('Input: ' + inputTokens);
             parts.push('Output: ' + outputTokens);
             parts.push('Total: ' + totalTokens);
         }
-        parts.push('Cost: ' + costStr);
+        parts.push('Briefing cost: ' + costStr);
         CP.$traceMeta.text(parts.join('  |  ')).prop('hidden', false);
     };
 
@@ -4070,7 +4935,7 @@
             return;
         }
 
-        CP.$freshnessBadge.text('Last updated: ' + text).prop('hidden', false);
+        CP.$freshnessBadge.text('Briefing generated: ' + text).prop('hidden', false);
     };
 
     CP._formatFreshness = function (generatedAtUtc) {
@@ -4448,3 +5313,27 @@
 
 }(jQuery));
 </script>
+
+{# V8c — sources sub-panel controller. The stub is loaded only when ?stub=1.
+ # Detection happens client-side in copilot-sources.js so this template stays
+ # framework-agnostic and the stub never reaches production users. #}
+<script>
+(function () {
+    'use strict';
+    try {
+        var search = (window.location && window.location.search) || '';
+        if (!search && window.parent && window.parent !== window) {
+            try { search = window.parent.location.search || ''; } catch (e) { /* cross-origin */ }
+        }
+        var params = new URLSearchParams(search);
+        var stub = params.get('stub');
+        if (stub === '1' || stub === 'true') {
+            var s = document.createElement('script');
+            s.src = '{{ webroot }}/public/copilot/js/__test_stubs__/list_sources_stub.js?v={{ assetVersion }}';
+            s.async = false;
+            document.head.appendChild(s);
+        }
+    } catch (e) { /* no-op — stub loader is best-effort */ }
+})();
+</script>
+<script src="{{ webroot }}/public/copilot/js/copilot-sources.js?v={{ assetVersion }}"></script>

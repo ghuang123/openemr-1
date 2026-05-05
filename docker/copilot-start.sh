@@ -1036,7 +1036,12 @@ apply_copilot_schema() {
                     /copilot-sql/copilot_chart_audit.sql \
                     /copilot-sql/copilot_proposal_review.sql \
                     /copilot-sql/copilot_doctor_edits.sql \
-                    /copilot-sql/copilot_transcript_quality.sql; do
+                    /copilot-sql/copilot_transcript_quality.sql \
+                    /copilot-sql/copilot_live_query_feedback.sql \
+                    /copilot-sql/copilot_extracted_facts.sql \
+                    /copilot-sql/copilot_guideline_chunks.sql \
+                    /copilot-sql/seed_copilot_guidelines.sql \
+                    /copilot-sql/seed_copilot_demo_data.sql; do
         [ -f "$sql_file" ] || continue
         "${PHP_BIN}" -r "
             mysqli_report(MYSQLI_REPORT_OFF);

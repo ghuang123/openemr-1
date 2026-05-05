@@ -22,6 +22,18 @@
 
 declare(strict_types=1);
 
+// Defensive: PHP notices/warnings in the bootstrap chain (e.g. sql.inc.php's
+// $disable_utf8_flag undefined-variable warning on the Railway base image)
+// otherwise print to stdout BEFORE our header() call. Browsers see those
+// warning bytes prefixed to the JSON, jQuery fails to parse the response,
+// $.post resolves with `data === undefined`, and the panel falls through to
+// "An error occurred." for every Q&A card. Buffer + suppress display here;
+// errors still log to Railway via Monolog, they just don't bleed into the
+// response body. Same pattern other OpenEMR AJAX endpoints use.
+@ini_set('display_errors', '0');
+@ini_set('html_errors', '0');
+ob_start();
+
 if (empty($_GET['site'])) {
     $_GET['site'] = 'default';
 }
@@ -30,14 +42,11 @@ require_once('../../globals.php');
 
 use Monolog\Handler\StreamHandler;
 use Monolog\Logger;
-use OpenEMR\Common\Acl\AclMain;
-use OpenEMR\Common\Csrf\CsrfInvalidException;
-use OpenEMR\Common\Csrf\CsrfUtils;
-use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\ClinicalCoPilot\Cache\BriefingCache;
 use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetAllocator;
 use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenBudgetConfig;
 use OpenEMR\ClinicalCoPilot\Evidence\Budget\TokenCounter;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
 use OpenEMR\ClinicalCoPilot\Evidence\Fhir\FhirSourceFactoryBuilder;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
@@ -46,22 +55,39 @@ use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
 use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use OpenEMR\ClinicalCoPilot\Observability\LangfuseObservabilityFactory;
 use OpenEMR\ClinicalCoPilot\PostVisit\PostVisitChartWriter;
-use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
 use OpenEMR\ClinicalCoPilot\Recording\InsightGenerator;
+use OpenEMR\ClinicalCoPilot\Recording\LiveQueryReviewService;
 use OpenEMR\ClinicalCoPilot\Recording\LiveVisitQueryService;
 use OpenEMR\ClinicalCoPilot\Recording\SttException;
 use OpenEMR\ClinicalCoPilot\Recording\SttServiceFactory;
 use OpenEMR\ClinicalCoPilot\Recording\VoiceScribeService;
 use OpenEMR\ClinicalCoPilot\Service\CoPilotService;
+use OpenEMR\ClinicalCoPilot\Session\CoPilotSessionManager;
 use OpenEMR\ClinicalCoPilot\Support\DiagnosticError;
 use OpenEMR\ClinicalCoPilot\Support\LoggingSafetyGate;
-use OpenEMR\ClinicalCoPilot\Session\CoPilotSessionManager;
 use OpenEMR\ClinicalCoPilot\Validation\PostGenerationValidator;
 use OpenEMR\ClinicalCoPilot\Verification\VerificationLayer;
 use OpenEMR\ClinicalCoPilot\VisitCapture\TranscriptPersistenceService;
+use OpenEMR\ClinicalCoPilot\W2\Cache\ExtractionCache;
+use OpenEMR\ClinicalCoPilot\W2\Http\AttachAndExtractService;
+use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentLocator;
+use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentNotFoundException;
+use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentOwnershipException;
+use OpenEMR\ClinicalCoPilot\W2\Http\SourceListService;
+use OpenEMR\ClinicalCoPilot\W2\Schema\JsonSchemaValidator;
+use OpenEMR\ClinicalCoPilot\W2\Schema\SchemaLoader;
+use OpenEMR\ClinicalCoPilot\W2\Worker\IntakeExtractor;
+use OpenEMR\Common\Acl\AclMain;
 use OpenEMR\Common\Crypto\CryptoGen;
+use OpenEMR\Common\Csrf\CsrfInvalidException;
+use OpenEMR\Common\Csrf\CsrfUtils;
+use OpenEMR\Common\Session\PatientSessionUtil;
+use OpenEMR\Common\Session\SessionWrapperFactory;
 use Psr\Clock\ClockInterface;
 
+// Drop any output that bootstrapping accidentally buffered (PHP notices /
+// stray whitespace) so the actual JSON body is the only thing the client sees.
+if (ob_get_level() > 0) { ob_end_clean(); }
 header('Content-Type: application/json; charset=utf-8');
 
 const COPILOT_MAX_CLARIFY_QUESTION_CHARS = 500;
@@ -69,6 +95,7 @@ const COPILOT_ALLOWED_REVIEW_STATUSES = ['accepted', 'edited', 'rejected'];
 const COPILOT_VOICE_INSIGHT_REVIEW_STATUSES = ['accepted', 'edited', 'dismissed'];
 const COPILOT_VOICE_MAX_AUDIO_BYTES = 12 * 1024 * 1024; // 12 MiB cap on a single audio chunk
 const COPILOT_VOICE_MAX_EDITED_TEXT_CHARS = 2000;
+const COPILOT_LIVE_QUERY_MAX_REVIEW_NOTE_CHARS = 600;
 
 function copilot_voice_scribe_enabled(): bool
 {
@@ -317,6 +344,7 @@ try {
                             $attrs = [
                                 'openemr.copilot.session_id' => $sid,
                                 'langfuse.session.id'        => copilot_langfuse_session_id($workflowSessionId, $sid),
+                                'langfuse.user.id'           => (string) $userId,
                             ];
                             if ($workflowSessionId !== '') {
                                 $attrs['openemr.copilot.workflow_session_id'] = $workflowSessionId;
@@ -325,7 +353,10 @@ try {
                         }
                         return $sid;
                     },
-                    ['openemr.copilot.request_type' => 'session_start'],
+                    [
+                        'openemr.copilot.request_type' => 'session_start',
+                        'langfuse.user.id'             => (string) $userId,
+                    ],
                     0,
                 );
                 if ($sessionId === null) {
@@ -396,6 +427,7 @@ try {
                     'openemr.copilot.request_type' => 'session_end',
                     'openemr.copilot.session_id'   => $sessionIdIn,
                     'langfuse.session.id'          => copilot_langfuse_session_id($workflowSessionId, $sessionIdIn),
+                    'langfuse.user.id'             => (string) $userId,
                     'openemr.copilot.close_status' => $status,
                 ];
                 if ($workflowSessionId !== '') {
@@ -509,11 +541,29 @@ try {
                     /** @var \OpenEMR\ClinicalCoPilot\Recording\SttResult $sttResult */
                     $sttResult = $sttObs->trace(
                         'clinical_copilot.voice_scribe.stt_chunk',
-                        fn() => $stt->transcribe($audioBytes, $mimeType, 'en', $whisperPrompt),
+                        function () use ($stt, $sttObs, $audioBytes, $mimeType, $whisperPrompt): \OpenEMR\ClinicalCoPilot\Recording\SttResult {
+                            $result = $stt->transcribe($audioBytes, $mimeType, 'en', $whisperPrompt);
+                            $sttAttrs = [
+                                'gen_ai.request.model'              => $result->modelId,
+                                'gen_ai.response.model'             => $result->modelId,
+                                'openemr.copilot.stt_latency_ms'   => $result->latencyMs,
+                            ];
+                            if ((string) getenv('COPILOT_LANGFUSE_LOG_PROMPTS') === '1') {
+                                $sttAttrs['langfuse.observation.input']  = json_encode([
+                                    'audio_bytes'    => strlen($audioBytes),
+                                    'mime'           => $mimeType,
+                                    'whisper_prompt' => $whisperPrompt,
+                                ]);
+                                $sttAttrs['langfuse.observation.output'] = $result->text;
+                            }
+                            $sttObs->setCurrentSpanAttributes($sttAttrs);
+                            return $result;
+                        },
                         [
                             'openemr.copilot.request_type'       => 'stt_chunk',
                             'openemr.copilot.session_id'         => $sessionIdIn,
                             'langfuse.session.id'                => copilot_langfuse_session_id($workflowSessionId, $sessionIdIn),
+                            'langfuse.user.id'                   => (string) $userId,
                             'openemr.copilot.chunk_seq'          => $chunkSeq,
                             'openemr.copilot.whisper_prompt_len' => mb_strlen($whisperPrompt),
                             'openemr.copilot.workflow_session_id' => $workflowSessionId !== '' ? $workflowSessionId : null,
@@ -594,7 +644,7 @@ try {
                     $logger,
                     LangfuseObservabilityFactory::createFromEnvironment($logger),
                 );
-                $insights   = $generator->generate($transcriptSoFar, $chartContextJson, $sessionIdIn, $workflowSessionId);
+                $insights   = $generator->generate($transcriptSoFar, $chartContextJson, $sessionIdIn, $workflowSessionId, $userId);
 
                 $persistedIds = [];
                 $now = gmdate('Y-m-d H:i:s');
@@ -632,15 +682,18 @@ try {
                 }
 
                 $persistence = new TranscriptPersistenceService($logger);
+                $liveQueryReview = new LiveQueryReviewService($logger, new CryptoGen());
                 $events      = $persistence->getSessionTranscript($sessionIdIn);
                 $insights    = $voiceScribe->getSessionInsights($sessionIdIn);
+                $liveQueries = $liveQueryReview->getSessionLiveQueries($sessionIdIn);
+                $sessionFeedbackNote = $liveQueryReview->getSessionFeedbackNote($sessionIdIn);
 
                 // Project transcript-only events back to the client (skip
                 // insight rows — those go in their own bucket).
                 $transcriptOut = [];
                 foreach ($events as $row) {
                     $type = is_string($row['event_type'] ?? null) ? $row['event_type'] : '';
-                    if ($type === 'insight_generated') {
+                    if (in_array($type, ['insight_generated', 'live_query'], true)) {
                         continue;
                     }
                     $transcriptOut[] = [
@@ -664,10 +717,119 @@ try {
                     ],
                     'transcript' => $transcriptOut,
                     'insights'   => $insights,
+                    'live_queries' => $liveQueries,
+                    'session_feedback_note' => $sessionFeedbackNote,
                 ]);
             } catch (\Throwable $e) {
                 $logger->error('copilot session_record_load error', ['exception' => $e]);
                 echo json_encode(['ok' => false, 'error' => 'Internal error loading session']);
+            }
+            break;
+
+        case 'live_query_review':
+            try {
+                $sessionIdIn = trim(is_string($_POST['session_id'] ?? null) ? $_POST['session_id'] : '');
+                $eventIdIn = is_numeric($_POST['live_query_event_id'] ?? null) ? (int) $_POST['live_query_event_id'] : 0;
+                $reviewStatus = trim(is_string($_POST['review_status'] ?? null) ? $_POST['review_status'] : '');
+                $reviewReason = trim(is_string($_POST['review_reason'] ?? null) ? $_POST['review_reason'] : '');
+                $reviewNote = trim(is_string($_POST['review_note'] ?? null) ? $_POST['review_note'] : '');
+
+                if ($sessionIdIn === '' || $eventIdIn <= 0 || $reviewStatus === '') {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_MISSING_INPUT', 'error' => 'session_id, live_query_event_id, and review_status are required']);
+                    break;
+                }
+                if ($reviewNote !== '' && mb_strlen($reviewNote) > COPILOT_LIVE_QUERY_MAX_REVIEW_NOTE_CHARS) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_NOTE_TOO_LONG', 'error' => 'Review note must be 600 characters or fewer']);
+                    break;
+                }
+
+                $voiceScribe = new VoiceScribeService($logger, new CryptoGen());
+                $sessionRow  = $voiceScribe->getSession($sessionIdIn);
+                if ($sessionRow === null || (int) ($sessionRow['pid'] ?? 0) !== $pid) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_SESSION_NOT_FOUND', 'error' => 'Session not found']);
+                    break;
+                }
+
+                $reviewService = new LiveQueryReviewService($logger, new CryptoGen());
+                $result = $reviewService->saveReview(
+                    $eventIdIn,
+                    $sessionIdIn,
+                    $pid,
+                    $reviewStatus,
+                    $reviewReason === '' ? null : $reviewReason,
+                    $reviewNote === '' ? null : $reviewNote,
+                    $userId,
+                );
+                if (!$result['success']) {
+                    echo json_encode(['ok' => false, 'error' => 'Unable to save live query review']);
+                    break;
+                }
+
+                $reviewObs = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                $reviewObs->emitTraceScore(
+                    'live_query_thumb',
+                    $reviewStatus === 'up' ? 1 : 0,
+                    'NUMERIC',
+                    'Doctor live-query review',
+                    $result['trace_id'],
+                    (string) $eventIdIn,
+                );
+                if ($reviewReason !== '') {
+                    $reviewObs->emitTraceScore(
+                        'live_query_reason',
+                        $reviewReason,
+                        'CATEGORICAL',
+                        'Doctor-selected live-query reason',
+                        $result['trace_id'],
+                        (string) $eventIdIn,
+                    );
+                }
+
+                echo json_encode([
+                    'ok' => true,
+                    'live_query_event_id' => $eventIdIn,
+                    'review_status' => $reviewStatus,
+                    'review_reason' => $reviewReason === '' ? null : $reviewReason,
+                    'trace_id' => $result['trace_id'],
+                ]);
+            } catch (\Throwable $e) {
+                $logger->error('copilot live_query_review error', ['exception' => $e]);
+                echo json_encode(['ok' => false, 'error' => 'Internal error saving live query review']);
+            }
+            break;
+
+        case 'session_live_query_feedback':
+            try {
+                $sessionIdIn = trim(is_string($_POST['session_id'] ?? null) ? $_POST['session_id'] : '');
+                $feedbackNote = trim(is_string($_POST['feedback_note'] ?? null) ? $_POST['feedback_note'] : '');
+
+                if ($sessionIdIn === '') {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_MISSING_INPUT', 'error' => 'session_id is required']);
+                    break;
+                }
+                if ($feedbackNote !== '' && mb_strlen($feedbackNote) > COPILOT_LIVE_QUERY_MAX_REVIEW_NOTE_CHARS) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_NOTE_TOO_LONG', 'error' => 'Feedback note must be 600 characters or fewer']);
+                    break;
+                }
+
+                $voiceScribe = new VoiceScribeService($logger, new CryptoGen());
+                $sessionRow  = $voiceScribe->getSession($sessionIdIn);
+                if ($sessionRow === null || (int) ($sessionRow['pid'] ?? 0) !== $pid) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_SESSION_NOT_FOUND', 'error' => 'Session not found']);
+                    break;
+                }
+
+                $reviewService = new LiveQueryReviewService($logger, new CryptoGen());
+                $ok = $reviewService->saveSessionFeedback(
+                    $sessionIdIn,
+                    $pid,
+                    $feedbackNote === '' ? null : $feedbackNote,
+                    $userId,
+                );
+                echo json_encode(['ok' => $ok]);
+            } catch (\Throwable $e) {
+                $logger->error('copilot session_live_query_feedback error', ['exception' => $e]);
+                echo json_encode(['ok' => false, 'error' => 'Internal error saving live query feedback']);
             }
             break;
 
@@ -696,11 +858,26 @@ try {
                 /** @var \OpenEMR\ClinicalCoPilot\Recording\VoiceScribeReviewResult $result */
                 $result       = $reviewObs->trace(
                     'clinical_copilot.voice_scribe.insight_review',
-                    static fn() => $voiceScribe->reviewInsight($insightIdIn, $reviewStatus, $editedText, $userId),
+                    function () use ($voiceScribe, $reviewObs, $insightIdIn, $reviewStatus, $editedText, $userId): \OpenEMR\ClinicalCoPilot\Recording\VoiceScribeReviewResult {
+                        $res = $voiceScribe->reviewInsight($insightIdIn, $reviewStatus, $editedText, $userId);
+                        if ((string) getenv('COPILOT_LANGFUSE_LOG_PROMPTS') === '1') {
+                            $chartWriteResult = $reviewStatus === 'dismissed' ? 'no_action' : ($res->success ? 'accepted' : 'failed');
+                            $reviewObs->setCurrentSpanAttributes([
+                                'langfuse.observation.input'  => json_encode([
+                                    'insight_event_id' => $insightIdIn,
+                                    'review_action'    => $reviewStatus,
+                                    'edited_text'      => $editedText,
+                                ]),
+                                'langfuse.observation.output' => $chartWriteResult,
+                            ]);
+                        }
+                        return $res;
+                    },
                     [
                         'openemr.copilot.request_type'      => 'insight_review',
                         'openemr.copilot.review_action'     => $reviewStatus,
                         'openemr.copilot.insight_event_id'  => $insightIdIn,
+                        'langfuse.user.id'                  => (string) $userId,
                     ],
                     0,
                 );
@@ -915,6 +1092,7 @@ try {
                         'openemr.copilot.proposals_count'   => $proposalCount,
                         'openemr.copilot.workflow_session_id' => $workflowSessionId !== '' ? $workflowSessionId : null,
                         'langfuse.session.id'               => copilot_langfuse_session_id($workflowSessionId),
+                        'langfuse.user.id'                  => (string) $userId,
                         'openemr.copilot.source_trace_id'   => preg_match('/^[a-f0-9]{32}$/', $traceId) === 1 ? $traceId : null,
                     ],
                     0,
@@ -1292,20 +1470,26 @@ try {
                 $workflowSessionId = copilot_normalize_workflow_session_id(
                     $_POST['workflow_session_id'] ?? ($sessionRow['workflow_session_id'] ?? null)
                 );
+                $transcriptContext = $voiceScribe->getRecentTranscriptWindow($sessionIdIn);
 
-                $response = $liveService->query($pid, $question, $sessionIdIn, $workflowSessionId);
+                $response = $liveService->query($pid, $question, $sessionIdIn, $workflowSessionId, $transcriptContext, $userId);
 
-                $voiceScribe->recordLiveQuery(
+                $liveQueryEventId = $voiceScribe->recordLiveQuery(
                     $sessionIdIn,
                     $question,
                     $response->answer,
                     $response->confidence,
                     $response->modelId,
                     $response->latencyMs,
+                    $response->sourceDomains,
+                    $response->usedFallback,
+                    $response->costUsd,
+                    $response->traceId,
                 );
 
                 echo json_encode([
                     'ok'                       => true,
+                    'live_query_event_id'      => $liveQueryEventId,
                     'answer'                   => $response->answer,
                     'source_domains'           => $response->sourceDomains,
                     'confidence'               => $response->confidence,
@@ -1314,10 +1498,197 @@ try {
                     'model_id'                 => $response->modelId,
                     'latency_ms'               => round($response->latencyMs, 1),
                     'cost_usd'                 => $response->costUsd,
+                    'trace_metadata'           => [
+                        'trace_id' => $response->traceId,
+                        'model_id' => $response->modelId,
+                        'input_tokens' => $response->inputTokens,
+                        'output_tokens' => $response->outputTokens,
+                        'total_tokens' => $response->inputTokens + $response->outputTokens,
+                        'estimated_cost_usd' => $response->costUsd,
+                        'request_type' => 'live_query',
+                        'workflow_session_id' => $workflowSessionId,
+                    ],
                 ]);
             } catch (\Throwable $e) {
                 $logger->error('copilot session_live_query error', ['exception' => $e]);
                 echo json_encode(['ok' => false, 'error' => 'Internal error processing live query']);
+            }
+            break;
+
+        // ── W2 source detection + extraction ──────────────────────────────
+        // V8b endpoints. CSRF + global ACL gates already ran above.
+        // Doc-specific ACL (`patients/docs`) and pid-vs-session-pid identity
+        // are enforced inline here; document-vs-pid ownership is enforced by
+        // PatientDocumentLocator. Failures collapse to a generic 403 with
+        // status=patient_mismatch so callers cannot enumerate which check
+        // failed.
+
+        case 'list_sources':
+            if (!AclMain::aclCheckCore('patients', 'docs')) {
+                copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
+            }
+
+            $sessionPid = PatientSessionUtil::getPid();
+            if ($sessionPid !== $pid) {
+                $logger->warning('W2: list_sources patient mismatch', [
+                    'pid_hash'         => SourceListService::pidHash($pid),
+                    'session_pid_hash' => SourceListService::pidHash($sessionPid),
+                ]);
+                copilot_error(403, 'ERR_PATIENT_MISMATCH', 'patient_mismatch');
+            }
+
+            try {
+                $listObs   = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                $startedAt = microtime(true);
+                /** @var array<string, mixed> $payload */
+                $payload = $listObs->trace(
+                    'w2.ajax.list_sources',
+                    static function () use ($pid, $logger): array {
+                        $sourceListService = new SourceListService(
+                            new PatientDocumentLocator(),
+                            new ExtractionCache($logger),
+                            $logger,
+                        );
+                        return $sourceListService->build($pid);
+                    },
+                    [
+                        'openemr.copilot.request_type' => 'w2_list_sources',
+                        'openemr.copilot.pid_hash'     => SourceListService::pidHash($pid),
+                        'langfuse.user.id'             => (string) $userId,
+                    ],
+                    0,
+                );
+                $latencyMs = (microtime(true) - $startedAt) * 1000.0;
+
+                $newCount       = is_numeric($payload['new_count'] ?? null) ? (int) $payload['new_count'] : 0;
+                $retrievedCount = is_numeric($payload['retrieved_count'] ?? null) ? (int) $payload['retrieved_count'] : 0;
+
+                // Set after the trace returns so attributes survive on the
+                // closed span. setCurrentSpanAttributes is a no-op outside
+                // an active span; that's fine — we still got the metadata
+                // captured inside the callback via the tags above.
+                $listObs->setCurrentSpanAttributes([
+                    'openemr.copilot.list_sources.new_count'       => $newCount,
+                    'openemr.copilot.list_sources.retrieved_count' => $retrievedCount,
+                    'openemr.copilot.list_sources.latency_ms'      => round($latencyMs, 2),
+                ]);
+
+                $traceId = $listObs->currentTraceId();
+                if ($traceId !== null && $traceId !== '') {
+                    header('X-Langfuse-Trace-Id: ' . $traceId);
+                    $payload['trace_id'] = $traceId;
+                }
+
+                echo json_encode($payload);
+            } catch (\RuntimeException $e) {
+                $logger->error('W2: list_sources error', [
+                    'exception' => $e,
+                    'pid_hash'  => SourceListService::pidHash($pid),
+                ]);
+                copilot_error(500, 'ERR_LIST_SOURCES_FAILED', 'Unable to list sources.');
+            }
+            break;
+
+        case 'attach_and_extract':
+            if (!AclMain::aclCheckCore('patients', 'docs')) {
+                copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
+            }
+
+            $sessionPid = PatientSessionUtil::getPid();
+            if ($sessionPid !== $pid) {
+                $logger->warning('W2: attach_and_extract patient mismatch', [
+                    'pid_hash'         => SourceListService::pidHash($pid),
+                    'session_pid_hash' => SourceListService::pidHash($sessionPid),
+                ]);
+                copilot_error(403, 'ERR_PATIENT_MISMATCH', 'patient_mismatch');
+            }
+
+            $documentIdRaw = filter_input(INPUT_POST, 'document_id', FILTER_DEFAULT, FILTER_REQUIRE_SCALAR);
+            $documentId    = is_numeric($documentIdRaw) ? (int) $documentIdRaw : 0;
+            if ($documentId <= 0) {
+                copilot_error(400, 'ERR_INVALID_DOCUMENT_ID', 'A positive integer document_id is required');
+            }
+
+            $docTypeRaw = filter_input(INPUT_POST, 'doc_type', FILTER_DEFAULT, FILTER_REQUIRE_SCALAR);
+            $docType    = is_string($docTypeRaw) ? $docTypeRaw : '';
+            if (!in_array($docType, ['lab_pdf', 'intake_form'], true)) {
+                copilot_error(400, 'ERR_INVALID_DOC_TYPE', 'doc_type must be lab_pdf or intake_form');
+            }
+
+            try {
+                $extractObs = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                $startedAt  = microtime(true);
+
+                /** @var array<string, mixed> $payload */
+                $payload = $extractObs->trace(
+                    'w2.ajax.attach_and_extract',
+                    static function () use ($logger, $documentId, $pid, $docType, $apiKey, $llmModel, $llmBaseUrl): array {
+                        $locator   = new PatientDocumentLocator();
+                        $extractor = new IntakeExtractor(
+                            anthropic:   new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
+                            schemaLoader: new SchemaLoader(dirname(__DIR__, 3) . '/schemas'),
+                            validator:   new JsonSchemaValidator(),
+                            cache:       new ExtractionCache($logger),
+                            logger:      $logger,
+                        );
+                        $service = new AttachAndExtractService($locator, $extractor, $logger);
+                        return $service->run($documentId, $pid, $docType);
+                    },
+                    [
+                        'openemr.copilot.request_type' => 'w2_attach_and_extract',
+                        'openemr.copilot.pid_hash'     => SourceListService::pidHash($pid),
+                        'openemr.copilot.doc_id'       => $documentId,
+                        'openemr.copilot.doc_type'     => $docType,
+                        'langfuse.user.id'             => (string) $userId,
+                    ],
+                    0,
+                );
+                $latencyMs = (microtime(true) - $startedAt) * 1000.0;
+
+                $extractObs->setCurrentSpanAttributes([
+                    'openemr.copilot.attach_and_extract.cache_hit'   => (bool) ($payload['cache_hit'] ?? false),
+                    'openemr.copilot.attach_and_extract.fact_count'  => is_numeric($payload['fact_count'] ?? null) ? (int) $payload['fact_count'] : 0,
+                    'openemr.copilot.attach_and_extract.latency_ms'  => round($latencyMs, 2),
+                ]);
+
+                $traceId = $extractObs->currentTraceId();
+                if ($traceId !== null && $traceId !== '') {
+                    header('X-Langfuse-Trace-Id: ' . $traceId);
+                    $payload['trace_id'] = $traceId;
+                }
+
+                echo json_encode($payload);
+            } catch (PatientDocumentNotFoundException) {
+                $logger->warning('W2: attach_and_extract document not found', [
+                    'pid_hash' => SourceListService::pidHash($pid),
+                    'doc_id'   => $documentId,
+                ]);
+                copilot_error(403, 'ERR_PATIENT_MISMATCH', 'patient_mismatch');
+            } catch (PatientDocumentOwnershipException) {
+                $logger->warning('W2: attach_and_extract ownership failure', [
+                    'pid_hash' => SourceListService::pidHash($pid),
+                    'doc_id'   => $documentId,
+                ]);
+                copilot_error(403, 'ERR_PATIENT_MISMATCH', 'patient_mismatch');
+            } catch (\DomainException $e) {
+                copilot_error(400, 'ERR_INVALID_DOC_TYPE', $e->getMessage());
+            } catch (CoPilotException $e) {
+                $logger->error('W2: attach_and_extract pipeline failure', [
+                    'exception' => $e,
+                    'pid_hash'  => SourceListService::pidHash($pid),
+                    'doc_id'    => $documentId,
+                ]);
+                copilot_error(503, 'ERR_PROVIDER_UNAVAILABLE', 'Extraction failed. Please retry.', true);
+            } catch (\RuntimeException $e) {
+                // QueryUtils + reflection-driven path resolution surface here.
+                // Errors (TypeError, ParseError) propagate to the outer
+                // \Throwable handler at the end of the try.
+                $logger->error('W2: attach_and_extract unexpected error', [
+                    'exception' => $e,
+                    'pid_hash'  => SourceListService::pidHash($pid),
+                    'doc_id'    => $documentId,
+                ]);
+                copilot_error(500, 'ERR_INTERNAL', 'An unexpected error occurred during extraction.');
             }
             break;
 

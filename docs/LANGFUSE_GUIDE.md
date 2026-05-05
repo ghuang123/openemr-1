@@ -118,7 +118,7 @@ Session-issuance is its own one-span trace: `clinical_copilot.session.issue`.
 | `session.validate` | Verifies the token+user+pid triplet is still valid | A failed validation here means the doctor's session expired or was tampered with — a security event, not a data quality event |
 | `evidence.assemble` | Pulls problem list, meds, allergies, vitals, labs from OpenEMR | Slow assembly usually means a slow database query; this is where we catch latency problems before they hit the LLM |
 | `verification.run` | Runs claim-verification rules; produces `VerifiedBundle` with flags | This step decides what the AI is allowed to say — tracking it lets us see how often the chart data is thin or ambiguous |
-| `llm.complete` | HTTP call to OpenRouter (model: `google/gemini-2.0-flash:free` typically) | The most expensive step in cost and latency; only fires when we have enough chart evidence to justify it |
+| `llm.complete` | HTTP call to the Anthropic Messages API (default model: `claude-sonnet-4-6`) | The most expensive step in cost and latency; only fires when we have enough chart evidence to justify it |
 | `validation.post_generation` | Runs deterministic validator on LLM text; flags violations | Catches cases where the AI said something the chart didn't support, before that answer reaches the doctor |
 | `fallback.build` | Builds the safe deterministic response when validator rejected LLM | When this fires, it means the AI's first answer failed safety checks — important signal for prompt improvement |
 | `briefing` / `clarify` | Root span — wraps the whole pipeline, carries final attributes | The top-level view of one complete doctor interaction |
@@ -138,7 +138,7 @@ Think of this as the receipt for each request. Every time the Co-Pilot responds 
 | `turn_index` | int | `0` for briefing, `1` for clarify (multi-turn chaining not yet built) |
 | `input_tokens` / `output_tokens` / `total_tokens` | int | Token usage from LLM |
 | `latency_ms` | float | LLM call wall-clock; `0.0` on no-LLM paths |
-| `model_id` | string | LLM model id (e.g. `"google/gemini-2.0-flash:free"`); `"none"` on no-LLM paths |
+| `model_id` | string | LLM model id (e.g. `"claude-sonnet-4-6"`); `"none"` on no-LLM paths |
 | `estimated_cost_usd` | float\|null | Estimated cost; `null` if pricing unknown for this model |
 | `cached` | bool | Present (=true) only on cache-hit paths |
 | `cache_source_trace_id` | string\|null | The trace_id of the original cached generation |
@@ -181,7 +181,7 @@ Most readers won't need to work with these directly — they're the machine-read
 
 | Key | Notes |
 |---|---|
-| `gen_ai.system` | always `openrouter` on `llm.complete` |
+| `gen_ai.system` | always `anthropic` on `llm.complete` |
 | `gen_ai.request.model` / `gen_ai.response.model` | model id |
 | `gen_ai.usage.input_tokens` / `output_tokens` / `prompt_tokens` / `completion_tokens` / `total_tokens` | both old and new OTel semconv names |
 | `openemr.copilot.estimated_cost_usd` | derived; `null` if unknown |

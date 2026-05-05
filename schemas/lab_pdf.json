@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openemr.local/schemas/w2/lab_pdf.json",
+  "title": "Lab PDF Extraction",
+  "description": "Schema for facts extracted from a lab-result PDF (or scanned PNG) by the W2 IntakeExtractor. Required fields are the spec's minimum: test_name, value, unit, reference_range, abnormal_flag, collection_date, source_citation. Optional fields capture clinical-grade metadata (LOINC, accession IDs, ordering provider) when present in the source.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["patient", "panel", "specimen", "tests", "extraction_metadata"],
+  "properties": {
+    "patient": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["full_name", "dob", "sex", "citation"],
+      "properties": {
+        "full_name": { "type": "string", "minLength": 1 },
+        "dob": { "type": "string", "format": "date", "description": "ISO 8601 date" },
+        "sex": { "type": "string", "enum": ["M", "F", "X", "U"], "description": "M=male, F=female, X=other/non-binary, U=unknown" },
+        "mrn": { "type": ["string", "null"], "description": "Medical Record Number from the lab document; used to verify identity match against the OpenEMR patient" },
+        "phone": { "type": ["string", "null"] },
+        "address": { "type": ["string", "null"] },
+        "citation": { "$ref": "#/$defs/citation" }
+      }
+    },
+    "ordering_provider": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "npi": { "type": ["string", "null"], "pattern": "^[0-9]{10}$", "description": "National Provider Identifier (10 digits)" },
+        "practice": { "type": ["string", "null"] },
+        "indication_text": { "type": ["string", "null"], "description": "e.g., 'Hyperlipidemia f/u; HTN; T2DM'" },
+        "icd10_codes": { "type": "array", "items": { "type": "string", "pattern": "^[A-Z][0-9]{2}(\\.[A-Z0-9]{1,4})?$" } }
+      }
+    },
+    "panel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "citation"],
+      "properties": {
+        "name": { "type": "string", "description": "e.g., 'Lipid Panel with Direct LDL', 'Comprehensive Metabolic Panel (CMP)', 'CBC with Differential'" },
+        "loinc_code": { "type": ["string", "null"], "pattern": "^[0-9]{1,5}-[0-9]$", "description": "LOINC code for the panel as a whole, e.g., '57698-3' for lipid" },
+        "lab_name": { "type": ["string", "null"], "description": "e.g., 'Pacific Diagnostics Lab', 'Desert Southwest Reference Lab'" },
+        "accession_id": { "type": ["string", "null"] },
+        "report_status": { "type": ["string", "null"], "enum": ["FINAL", "PRELIMINARY", "CORRECTED", "AMENDED", null] },
+        "citation": { "$ref": "#/$defs/citation" }
+      }
+    },
+    "specimen": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["collected_date", "citation"],
+      "properties": {
+        "type": { "type": ["string", "null"], "description": "e.g., 'Serum, SST', 'Whole blood, EDTA (Lavender)'" },
+        "fasting": { "type": ["boolean", "null"] },
+        "collected_date": { "type": "string", "format": "date-time", "description": "ISO 8601 datetime" },
+        "received_date": { "type": ["string", "null"], "format": "date-time" },
+        "citation": { "$ref": "#/$defs/citation" }
+      }
+    },
+    "tests": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["test_name", "value", "unit", "reference_range", "abnormal_flag", "citation"],
+        "properties": {
+          "test_name": { "type": "string", "minLength": 1 },
+          "loinc_code": { "type": ["string", "null"], "pattern": "^[0-9]{1,5}-[0-9]$" },
+          "value": {
+            "oneOf": [
+              { "type": "number" },
+              { "type": "string", "minLength": 1, "description": "string when value is non-numeric (e.g., 'positive', 'detected', '<150')" }
+            ]
+          },
+          "unit": { "type": "string", "description": "e.g., 'mg/dL', 'mmol/L', '10^3/uL'. Empty string allowed for unit-less calculated ratios; never null." },
+          "reference_range": { "type": ["string", "null"], "description": "Free-text. Examples: '70 - 99', 'Desirable <200', 'Female ≥50'" },
+          "abnormal_flag": {
+            "type": "string",
+            "enum": ["N", "H", "L", "HH", "LL", "A", "B"],
+            "description": "N=normal, H=high, L=low, HH=critical high, LL=critical low, A=abnormal-unspecified, B=borderline"
+          },
+          "method": { "type": ["string", "null"], "description": "e.g., 'Hexokinase', 'Friedewald', 'Spectrophotometric'" },
+          "extraction_confidence": { "type": "number", "minimum": 0, "maximum": 1, "description": "Optional self-reported confidence from the VLM" },
+          "citation": { "$ref": "#/$defs/citation" }
+        }
+      }
+    },
+    "interpretive_comments": {
+      "type": ["string", "null"],
+      "description": "Free-text interpretive paragraph from the lab director. Captured verbatim when present."
+    },
+    "extraction_metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "prompt_version", "extracted_at", "source_doc_hash"],
+      "properties": {
+        "model": { "type": "string", "description": "e.g., 'claude-sonnet-4-6'" },
+        "prompt_version": { "type": "string", "description": "e.g., 'v1' — bump invalidates extraction cache" },
+        "extracted_at": { "type": "string", "format": "date-time" },
+        "source_doc_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "SHA-256 of source PDF/PNG bytes; used as cache key" },
+        "ocr_crosscheck_status": {
+          "type": ["string", "null"],
+          "enum": ["pass", "fail", "skipped", "unavailable", null],
+          "description": "Status of the optional Tesseract digit cross-check (D15). Not required for MVP."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "citation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_type", "source_id", "page_or_section", "field_or_chunk_id", "quote_or_value"],
+      "properties": {
+        "source_type": { "type": "string", "enum": ["lab_pdf", "intake_form", "guideline", "chart"] },
+        "source_id": { "type": "string", "description": "DocumentReference id (FHIR) or guideline doc id" },
+        "page_or_section": { "type": "string", "description": "e.g., 'p2 §3', 'page 1 panel-row 3'" },
+        "field_or_chunk_id": { "type": "string", "description": "JSON pointer or chunk id, e.g., '/tests/0/value'" },
+        "quote_or_value": { "type": "string", "description": "Exact extracted text or value as it appears in the source" }
+      }
+    }
+  }
+}

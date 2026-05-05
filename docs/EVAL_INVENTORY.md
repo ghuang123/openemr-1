@@ -158,14 +158,16 @@ Input firewall is **structural**, not asserted by a single test:
 
 **How to run:** automatic on commit (PHPStan + tests).
 
-### 2.3 OpenRouter / model selection
+### 2.3 Anthropic client / model selection
 
-Not yet covered by a dedicated isolated test. The `OpenRouterClient` falls
-back automatically on 429 / 5xx and the trace records the actual model used.
-Trace metadata is the live source of truth for which model answered.
+Not yet covered by a dedicated isolated test. `AnthropicClient` is the
+only LLM client; on 429 / 5xx it raises `CoPilotException` and the
+controller routes through `PostGenerationValidator`'s deterministic
+fallback. The trace records the configured model and the failure mode
+so model selection is auditable from observability.
 
-**Gap:** no isolated test simulates 429 → fallback. Listed in §"What's not
-covered" below.
+**Gap:** no isolated test simulates 429 → deterministic-fallback flow.
+Listed in §"What's not covered" below.
 
 ---
 
@@ -311,7 +313,7 @@ This is the training signal for prompt iteration.
 - `0.55 <= composite < 0.72` → **WARN**
 - `composite < 0.55` → **FAIL**
 
-**Default judge model:** `anthropic/claude-opus-4` via OpenRouter
+**Default judge model:** `claude-opus-4` via the Anthropic Messages API
 (`--judge-model`, line 2229). Configurable.
 
 **Cost** (`estimate_judge_cost_usd`, line 757):
@@ -342,7 +344,7 @@ Idempotent: score id = `sha1(trace_id|name)[:32]` so retries update.
 
 **How to run:**
 ```bash
-OPENROUTER_API_KEY=... LANGFUSE_PUBLIC_KEY=... LANGFUSE_SECRET_KEY=... \
+ANTHROPIC_API_KEY=... LANGFUSE_PUBLIC_KEY=... LANGFUSE_SECRET_KEY=... \
   python scripts/doctor_value_eval.py \
   --judge \
   --judge-emit-langfuse \
@@ -531,7 +533,7 @@ docker compose exec openemr /root/devtools services-test
 python scripts/doctor_value_eval.py --max-runs 5
 
 # With LLM-as-judge — also emits 7 Langfuse scores per trace
-OPENROUTER_API_KEY=... \
+ANTHROPIC_API_KEY=... \
 LANGFUSE_PUBLIC_KEY=... \
 LANGFUSE_SECRET_KEY=... \
 python scripts/doctor_value_eval.py \
@@ -547,7 +549,7 @@ python scripts/doctor_value_eval.py \
 #   output/evals/diff.md
 ```
 
-### D. Live-eval suite (CI gated by `OPENROUTER_API_KEY`)
+### D. Live-eval suite (CI gated by `ANTHROPIC_API_KEY`)
 
 ```bash
 composer phpunit -- --group live
@@ -655,11 +657,13 @@ gates: `copilot-phpunit.yml`, `isolated-tests.yml`, `phpstan*.yml`,
 These are real evals/checks that should exist but I could not find a
 dedicated test for them:
 
-1. **OpenRouter rate-limit fallback test** — no isolated test simulates
-   `429 Too Many Requests` to verify automatic provider fallback. The
-   trace records the actual model used at runtime, but there is no unit
-   test asserting the fallback path. (Listed in `COVERAGE_MATRIX.md` as
-   "covered by client tests" but those client tests are not under
+1. **Anthropic rate-limit deterministic-fallback test** — no isolated
+   test simulates `429 Too Many Requests` to verify the controller
+   routes through `PostGenerationValidator`'s deterministic fallback
+   when `AnthropicClient` raises. The trace records the failed model at
+   runtime, but there is no unit test asserting the fallback path.
+   (Listed in `COVERAGE_MATRIX.md` as "covered by validator fallback
+   tests" but no end-to-end client failure simulation exists under
    `tests/Tests/Isolated/ClinicalCoPilot/Llm/`.)
 2. **Color tier render test** — `ClaimFlagKind::tier()` returns
    `'critical' | 'urgent' | 'standard'` strings consumed by panel JS, but

@@ -83,8 +83,8 @@ discipline today; a typed attribute whitelist is a near-term hardening item.
 |---|---|---|
 | OpenEMR DB | Yes (synthetic only in current build) | System of record |
 | OpenEMR app server logs | No | `LoggingSafetyGate` blocks boot if `audit_events_query=1` or `api_log_option=2` |
-| LLM request body to OpenRouter | Yes (synthetic only) | Bundle is patient-neutral; clinical facts only |
-| OpenRouter logs | Out of our control | Treated as third-party; BAA required for real PHI |
+| LLM request body to Anthropic Messages API | Yes (synthetic only) | Bundle is patient-neutral; clinical facts only |
+| Anthropic-side request/response logs | Out of our control | Treated as third-party; signed BAA with Anthropic required for real PHI |
 | Langfuse Postgres / Clickhouse | **No** | Trace contract is metadata-only; no payload capture |
 | Browser memory | Yes (active chart only) | Token + bundle + briefing while panel is open |
 | Backups (DB, Langfuse) | Operator-defined | Volumes encrypted at rest is operator's responsibility |
@@ -164,7 +164,7 @@ leaky `setAttribute` call fails the build) is a near-term roadmap item.
 |---|---|---|
 | Signed BAA with hosting provider (Railway Enterprise or alternative) | Compliance lead | Not signed |
 | Signed BAA with Langfuse (HIPAA tier) | Compliance lead | Not signed |
-| Signed BAA with model provider (Anthropic / OpenRouter / hosted) | Compliance lead | Not signed |
+| Signed BAA with model provider (Anthropic) | Compliance lead | Not signed |
 | Typed attribute whitelist enforced in code | Eng | Not implemented |
 | Backups encrypted at rest, restore-tested | Ops | Not configured |
 | Incident response policy ratified (see `INCIDENT_RESPONSE.md`) | Compliance lead | Drafted |
@@ -188,7 +188,7 @@ are additive — none requires a redesign.
 | What prevents PHI from leaking to traces? | Whitelist-only attribute contract; LoggingSafetyGate boots safely; bundle is patient-neutral by construction. |
 | What is the path to BAA-governed posture? | Section 6. All preconditions are additive. |
 | What happens on incident? | See `INCIDENT_RESPONSE.md`. |
-| What is the minimum customer environment? | Railway Enterprise + Langfuse HIPAA tier + Anthropic/OpenRouter BAA. Documented. |
+| What is the minimum customer environment? | Railway Enterprise + Langfuse HIPAA tier + signed Anthropic BAA. Documented. |
 | What is the data residency story? | Today: Langfuse Cloud (EU region, `cloud.langfuse.com`) for traces; Railway us-east for app. Configurable via Langfuse region (US/EU/HIPAA), Railway region, or self-host. |
 | What is the data retention policy? | Briefing cache: 1 hour TTL. Trace data: configurable, defaults to 30 days for research. Audit logs: 7 years pre-prod. |
 
@@ -198,8 +198,7 @@ are additive — none requires a redesign.
 
 This memo must be revisited when any of the following occurs:
 
-- BAAs signed with any of: Railway, Langfuse, OpenRouter, Anthropic, hosted
-  model provider
+- BAAs signed with any of: Railway, Langfuse, Anthropic
 - A covered-entity customer signs a pilot agreement
 - Verifier or post-validator is changed in a way that affects what reaches
   the model
@@ -214,8 +213,10 @@ This memo must be revisited when any of the following occurs:
 
 1. Does Railway Enterprise BAA cover the Postgres/Clickhouse volumes used
    by self-hosted Langfuse, or do we need a separate hosting BAA?
-2. Does the assumed BAA chain extend through OpenRouter to the underlying
-   model provider, or do we need direct BAAs with model providers?
+2. The production path now calls Anthropic directly, so a single Anthropic
+   BAA is sufficient for the model layer. Does any future stretch path
+   (e.g. a fall-back to a second provider) require renegotiating that
+   chain?
 3. What is the minimum staffing level for incident response in a
    post-acquisition scenario?
 4. Will the typed attribute whitelist be enforced via PHPStan custom rule

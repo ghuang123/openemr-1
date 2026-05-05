@@ -56,8 +56,7 @@ PHP code.
 
 | Class | Role |
 |---|---|
-| `Llm/AnthropicClient` | cURL-based HTTP client for the Anthropic Messages API (`https://api.anthropic.com/v1/messages`). Default model: `claude-sonnet-4-6` (normalised from `COPILOT_MODEL` — strips `anthropic/` prefix, replaces `.` with `-`). No fallback chain. 45 s timeout, 800 max output tokens, temperature 0.2. Structured output via tool-forcing. Cost calculated deterministically: `(inputTokens × $3 + outputTokens × $15) / 1 000 000`. |
-| `Llm/OpenRouterClient` | Legacy client — kept for reference only, no longer wired to any production path. |
+| `Llm/AnthropicClient` | cURL-based HTTP client for the Anthropic Messages API (`https://api.anthropic.com/v1/messages`). Default model: `claude-sonnet-4-6` (normalised from `COPILOT_MODEL` — strips `anthropic/` prefix, replaces `.` with `-`). The only LLM client wired to the production path; no provider-level fallback chain. 45 s timeout, 800 max output tokens, temperature 0.2. Structured output via tool-forcing. Cost calculated deterministically: `(inputTokens × $3 + outputTokens × $15) / 1 000 000`. |
 | `Llm/PromptRegistry` | Versioned static prompt factory. `VERSION` is stamped onto every trace. |
 | `Llm/FakeLlmClient` | Deterministic fixture client used in unit tests. |
 

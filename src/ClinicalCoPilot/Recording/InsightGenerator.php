@@ -65,6 +65,7 @@ final class InsightGenerator
         string $chartContextJson,
         string $sessionId = '',
         string $workflowSessionId = '',
+        int $userId = 0,
     ): array
     {
         $transcriptSoFar = trim($transcriptSoFar);
@@ -97,6 +98,9 @@ final class InsightGenerator
         } elseif ($sessionId !== '') {
             $spanInit['langfuse.session.id'] = $sessionId;
         }
+        if ($userId > 0) {
+            $spanInit['langfuse.user.id'] = (string) $userId;
+        }
 
         $insights = [];
         try {
@@ -114,7 +118,7 @@ final class InsightGenerator
                     // insight_count is set here (inside the trace) so the span is still
                     // open. Setting it after trace() returns would silently no-op because
                     // Span::getCurrent() would point at the outer/invalid span.
-                    $this->observability->setCurrentSpanAttributes([
+                    $attrs = [
                         'gen_ai.request.model'           => $langfuseModel,
                         'gen_ai.response.model'          => $langfuseModel,
                         'gen_ai.usage.input_tokens'      => $resp->inputTokens,
@@ -129,7 +133,13 @@ final class InsightGenerator
                         // direct cost injection (issue #11030). Bypasses model registry.
                         'gen_ai.usage.cost'                      => $costUsd,
                         'openemr.copilot.insight.generated_count' => count($parsed),
-                    ]);
+                    ];
+                    if ((string) getenv('COPILOT_LANGFUSE_LOG_PROMPTS') === '1') {
+                        // Transcript window is the user message; chart context is included there too.
+                        $attrs['langfuse.observation.input']  = $messages[1]['content'] ?? '';
+                        $attrs['langfuse.observation.output'] = $resp->text;
+                    }
+                    $this->observability->setCurrentSpanAttributes($attrs);
                     return $parsed;
                 },
                 $spanInit,

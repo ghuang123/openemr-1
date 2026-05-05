@@ -804,8 +804,8 @@ def estimate_judge_cost_usd(
 
     Anthropic Claude Opus pricing is roughly $15/M input, $75/M output.
     Sonnet roughly $3/M input, $15/M output. Numbers below are conservative
-    upper bounds for budgeting; OpenRouter exposes actual costs per request
-    but the chat completions endpoint does not return them inline. Treat
+    upper bounds for budgeting; the Anthropic Messages API returns token
+    counts but not cost, so we compute it from published pricing. Treat
     this as an estimate, not an invoice.
     """
     m = model.lower()
@@ -1292,7 +1292,7 @@ def build_judge_config(args: argparse.Namespace) -> dict[str, Any] | None:
 #
 # Maps sha256(chart + briefing + clarify) → a stable score tuple in [1..5]^5.
 # Same inputs always return the same scores. Useful when we want to prove the
-# pipeline shape without burning OpenRouter credits, e.g. on CI or during a
+# pipeline shape without burning Anthropic API credits, e.g. on CI or during a
 # demo pulling from a frozen snapshot.
 
 
@@ -2364,7 +2364,7 @@ def parse_args() -> argparse.Namespace:
         "--mock-llm",
         action="store_true",
         help="Use a deterministic stub for the judge LLM (sha256 of inputs -> "
-        "stable scores). No network calls to OpenRouter. Combine with "
+        "stable scores). No network calls to the Anthropic API. Combine with "
         "--judge to populate composite/verdict in the snapshot offline.",
     )
     return p.parse_args()

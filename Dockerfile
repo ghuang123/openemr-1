@@ -56,6 +56,13 @@ COPY src/Services/PatientService.php \
 COPY src/Common/Csrf/CsrfUtils.php \
      /var/www/localhost/htdocs/openemr/src/Common/Csrf/CsrfUtils.php
 
+# NOTE: CryptoGen.php is intentionally NOT COPYed — master's signature changed
+# (encryptStandard now takes KeySource enum instead of customPassword + string),
+# which is incompatible with the base image's CryptoInterface and causes a
+# fatal LSP violation on every page load. The encryptForDatabase /
+# decryptFromDatabase methods our code depended on must be added via copilot
+# code refactor to use the base image's older API instead. Tracked separately.
+
 # ── OAuth2 scope for copilot REST API ────────────────────────────────────────
 COPY src/Common/Auth/OpenIDConnect/Entities/ServerScopeListEntity.php \
      /var/www/localhost/htdocs/openemr/src/Common/Auth/OpenIDConnect/Entities/ServerScopeListEntity.php
@@ -100,12 +107,23 @@ RUN chmod +x /copilot-start.sh
 COPY docker/synthea-seed.sql /synthea-seed.sql
 
 # ── Copilot DB schema migrations (applied idempotently on every boot) ─────────
+# The W2 demo seed (V8a) is loaded conditionally by copilot-start.sh after the
+# schema migrations — see the V8a-seed block in that script. INSERT IGNORE /
+# ON DUPLICATE KEY semantics make it safe to load on every container boot.
 COPY sql/copilot_session.sql \
      sql/copilot_voice_scribe.sql \
      sql/copilot_chart_audit.sql \
      sql/copilot_proposal_review.sql \
      sql/copilot_doctor_edits.sql \
      sql/copilot_transcript_quality.sql \
+     sql/copilot_live_query_feedback.sql \
+     sql/copilot_extracted_facts.sql \
+     /copilot-sql/
+
+# ── W2 demo data (V8a seed + V8f guideline corpus; idempotent INSERT IGNORE) ──
+COPY sql/seed_copilot_demo_data.sql \
+     sql/copilot_guideline_chunks.sql \
+     sql/seed_copilot_guidelines.sql \
      /copilot-sql/
 
 # ── Verification script ───────────────────────────────────────────────────────

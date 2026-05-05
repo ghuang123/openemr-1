@@ -46,11 +46,20 @@ final class LiveVisitQueryService
         string $question,
         string $sessionId = '',
         string $workflowSessionId = '',
+        string $transcriptContext = '',
+        int $userId = 0,
     ): LiveQueryResponse
     {
+        $userMessage = $question;
+        if (trim($transcriptContext) !== '') {
+            $userMessage = "Recent visit transcript context (use only to interpret the doctor's question; chart-tool data remains the factual source of truth):\n"
+                . trim($transcriptContext)
+                . "\n\nDoctor question:\n"
+                . $question;
+        }
         $messages = [
             ['role' => 'system', 'content' => PromptRegistry::getLiveQuerySystemPrompt()],
-            ['role' => 'user',   'content' => $question],
+            ['role' => 'user',   'content' => $userMessage],
         ];
         $tools    = PromptRegistry::getRetrievalToolDefinitions();
         $executor = new EvidenceToolExecutor($this->evidenceAssembler, $pid);
@@ -69,16 +78,25 @@ final class LiveVisitQueryService
         } elseif ($sessionId !== '') {
             $spanInit['langfuse.session.id'] = $sessionId;
         }
+        if ($transcriptContext !== '') {
+            $spanInit['openemr.copilot.transcript_context_chars'] = mb_strlen($transcriptContext);
+        }
+        if ($userId > 0) {
+            $spanInit['langfuse.user.id'] = (string) $userId;
+        }
+
+        $traceId = null;
 
         /** @var LiveQueryResponse $response */
         $response = $this->observability->trace(
             'clinical_copilot.live_query',
-            function () use ($messages, $tools, $executor): LiveQueryResponse {
+            function () use ($messages, $tools, $executor, &$traceId, $question, $transcriptContext): LiveQueryResponse {
                 $resp = $this->llmClient->completeMultiTurn(
                     $messages,
                     $tools,
                     fn(string $name, array $input): string => $executor->execute($name, $input),
                 );
+                $traceId = $this->observability->currentTraceId();
                 // Strip any date suffix (e.g. "-20250514") so the model ID matches the
                 // Langfuse model config entry registered without the suffix.
                 $langfuseModel = preg_replace('/-\d{8}$/', '', $resp->modelId) ?? $resp->modelId;
@@ -95,6 +113,16 @@ final class LiveVisitQueryService
                     $attrs['gen_ai.usage.cost']                   = $resp->costUsd;
                     $attrs['openemr.copilot.estimated_cost_usd']  = $resp->costUsd;
                 }
+                if ((string) getenv('COPILOT_LANGFUSE_LOG_PROMPTS') === '1') {
+                    $attrs['langfuse.observation.input']  = json_encode([
+                        'question'           => $question,
+                        'transcript_context' => $transcriptContext,
+                    ]);
+                    $attrs['langfuse.observation.output'] = json_encode([
+                        'answer'      => $resp->answer,
+                        'confidence'  => $resp->confidence,
+                    ]);
+                }
                 $this->observability->setCurrentSpanAttributes($attrs);
                 return $resp;
             },
@@ -102,6 +130,19 @@ final class LiveVisitQueryService
             0,
         );
 
-        return $response;
+        return new LiveQueryResponse(
+            answer: $response->answer,
+            sourceDomains: $response->sourceDomains,
+            confidence: $response->confidence,
+            suggestedPatientQuestion: $response->suggestedPatientQuestion,
+            usedFallback: $response->usedFallback,
+            promptVersion: $response->promptVersion,
+            inputTokens: $response->inputTokens,
+            outputTokens: $response->outputTokens,
+            modelId: $response->modelId,
+            latencyMs: $response->latencyMs,
+            costUsd: $response->costUsd,
+            traceId: $traceId,
+        );
     }
 }

@@ -136,14 +136,28 @@ final class VoiceScribeService
         float $confidence,
         string $modelId,
         float $latencyMs,
+        array $sourceDomains = [],
+        bool $usedFallback = false,
+        ?float $costUsd = null,
+        ?string $traceId = null,
     ): ?int {
         try {
+            $cleanSourceDomains = [];
+            foreach ($sourceDomains as $domain) {
+                if (is_string($domain) && $domain !== '') {
+                    $cleanSourceDomains[] = $domain;
+                }
+            }
             $payloadJson = json_encode([
                 'question'   => $question,
                 'answer'     => $this->encryptForStorage($answer),
                 'confidence' => $confidence,
                 'model_id'   => $modelId,
                 'latency_ms' => round($latencyMs, 1),
+                'source_domains' => $cleanSourceDomains,
+                'used_fallback' => $usedFallback,
+                'cost_usd' => $costUsd,
+                'trace_id' => $traceId,
             ], JSON_UNESCAPED_SLASHES);
             if (!is_string($payloadJson)) {
                 $this->logger->warning('VoiceScribeService: live query encode failed');
@@ -371,6 +385,28 @@ final class VoiceScribeService
             $this->logger->error('VoiceScribeService: getConcatenatedTranscript failed', ['exception' => $e]);
             return '';
         }
+    }
+
+    /**
+     * Returns the trailing transcript window for live-query context.
+     */
+    public function getRecentTranscriptWindow(string $sessionId, int $maxChars = 1600): string
+    {
+        $transcript = trim($this->getConcatenatedTranscript($sessionId));
+        if ($transcript === '') {
+            return '';
+        }
+        if (mb_strlen($transcript) <= $maxChars) {
+            return $transcript;
+        }
+
+        $slice = mb_substr($transcript, -1 * $maxChars);
+        $newlinePos = mb_strpos($slice, "\n");
+        if ($newlinePos !== false && $newlinePos < ($maxChars / 2)) {
+            $slice = mb_substr($slice, $newlinePos + 1);
+        }
+
+        return trim($slice);
     }
 
     /**

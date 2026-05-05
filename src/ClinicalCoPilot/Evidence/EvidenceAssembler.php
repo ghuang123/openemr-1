@@ -681,7 +681,7 @@ class EvidenceAssembler implements EvidenceSourceInterface
      *
      * @return list<array{category: string, item: string, due_status: string}>
      */
-    protected function fetchClinicalReminders(int $pid): array
+    public function fetchClinicalReminders(int $pid): array
     {
         $srcdir = $this->libraryDir();
         if ($srcdir === '') {
@@ -957,7 +957,7 @@ class EvidenceAssembler implements EvidenceSourceInterface
      *     deceased_age: string|null
      * }>
      */
-    protected function fetchFamilyHistory(int $pid): array
+    public function fetchFamilyHistory(int $pid): array
     {
         $columnList = [];
         foreach (array_keys(self::FAMILY_HISTORY_RELATIONS) as $col) {
@@ -1028,7 +1028,7 @@ class EvidenceAssembler implements EvidenceSourceInterface
      *     last_updated: string|null
      * }|null
      */
-    protected function fetchSocialHistory(int $pid): ?array
+    public function fetchSocialHistory(int $pid): ?array
     {
         // Note: `occupation` is not a column on `history_data`; OpenEMR stores
         // occupation on `patient_data.occupation`. We pull it via a left join
@@ -1116,7 +1116,7 @@ class EvidenceAssembler implements EvidenceSourceInterface
      *     report_date: string|null
      * }>
      */
-    protected function fetchProcedures(int $pid): array
+    public function fetchProcedures(int $pid): array
     {
         $sql = "SELECT
                     poc.procedure_name,

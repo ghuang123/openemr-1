@@ -28,6 +28,7 @@ final readonly class LiveQueryResponse
      * @param string        $modelId                  Resolved model identifier.
      * @param float         $latencyMs                Total end-to-end latency in milliseconds.
      * @param float|null    $costUsd                  Estimated cost in USD; null if unknown.
+     * @param string|null   $traceId                  Observability trace id, if available.
      */
     public function __construct(
         public string $answer,
@@ -41,5 +42,6 @@ final readonly class LiveQueryResponse
         public string $modelId,
         public float $latencyMs,
         public ?float $costUsd = null,
+        public ?string $traceId = null,
     ) {}
 }

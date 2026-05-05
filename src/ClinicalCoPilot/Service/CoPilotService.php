@@ -216,6 +216,7 @@ final class CoPilotService
             },
             [
                 'openemr.copilot.request_type' => 'session',
+                'langfuse.user.id'             => (string) $userId,
                 self::semConvAttr('GEN_AI_AGENT_NAME', 'gen_ai.agent.name') => self::AGENT_NAME,
                 self::semConvAttr('GEN_AI_AGENT_DESCRIPTION', 'gen_ai.agent.description') => self::AGENT_DESCRIPTION,
             ],
@@ -238,6 +239,13 @@ final class CoPilotService
             function () use ($token, $userId, $pid): BriefingResponse {
                 $requestId = $this->newRequestId();
                 $workflowSessionId = $this->buildWorkflowSessionId($token, $userId, $pid);
+                // Set the user.id on the briefing trace's outermost span so
+                // every nested span (validate / evidence / verification / llm
+                // / validation) inherits the trace-level user attribution
+                // when Langfuse aggregates the spans into one trace.
+                $this->observability->setCurrentSpanAttributes([
+                    'langfuse.user.id' => (string) $userId,
+                ]);
                 $this->observability->trace(
                     'clinical_copilot.session.validate',
                     fn() => $this->sessionManager->validate($token, $userId, $pid),
@@ -653,6 +661,9 @@ final class CoPilotService
             function () use ($token, $userId, $pid, $question): ClarifyResponse {
                 $requestId = $this->newRequestId();
                 $workflowSessionId = $this->buildWorkflowSessionId($token, $userId, $pid);
+                $this->observability->setCurrentSpanAttributes([
+                    'langfuse.user.id' => (string) $userId,
+                ]);
                 $this->observability->trace(
                     'clinical_copilot.session.validate',
                     fn() => $this->sessionManager->validate($token, $userId, $pid),
@@ -1360,7 +1371,12 @@ final class CoPilotService
         // Langfuse-specific keys are exact-match allowlisted (not prefix). The
         // narrow allowlist prevents accidental egress of arbitrary langfuse.*
         // keys while still enabling the Sessions and Users platform features.
-        if ($key === 'langfuse.session.id' || $key === 'langfuse.user.id') {
+        if (
+            $key === 'langfuse.session.id'
+            || $key === 'langfuse.user.id'
+            || $key === 'langfuse.observation.input'
+            || $key === 'langfuse.observation.output'
+        ) {
             return true;
         }
 

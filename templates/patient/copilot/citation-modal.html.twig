@@ -1,0 +1,84 @@
+{# ============================================================================
+   citation-modal.html.twig — V8i
+
+   PDF.js bbox citation overlay modal partial. Included from panel.html.twig
+   (or rendered standalone). The modal is initially hidden; the JS in
+   public/copilot/js/pdf-citation-modal.js opens / closes it in response to
+   `.cp-fact-chip[data-source-type="lab_pdf"]` (or `intake_form`) clicks.
+
+   Markup contract (V8c emits the chips and exposes these attributes):
+       <button class="cp-fact-chip"
+               data-source-type="lab_pdf"
+               data-document-id="142"
+               data-page="2"
+               data-region='{"start": 1234, "end": 1290, "quote": "LDL ..."}'
+               data-quote="LDL 142 mg/dL">
+           LDL 142
+       </button>
+
+   No PHI in attribute values. `data-quote` may contain a synthetic value;
+   live deployments must already redact PHI before rendering chips (see
+   PrellmPhiScrubber).
+
+   @package   OpenEMR
+   @link      https://www.open-emr.org
+   @author    Grace Huang <gracexiyuan@gmail.com>
+   @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+   @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+============================================================================ #}
+
+<div id="cp-citation-modal"
+     class="cp-citation-modal"
+     role="dialog"
+     aria-labelledby="cp-citation-modal-title"
+     aria-hidden="true"
+     hidden>
+    <div class="cp-citation-modal__backdrop" data-cp-citation-close="backdrop"></div>
+
+    <div class="cp-citation-modal__panel" role="document">
+        <header class="cp-citation-modal__header">
+            <h2 id="cp-citation-modal-title" class="cp-citation-modal__title">
+                Citation source
+            </h2>
+            <div class="cp-citation-modal__meta" aria-live="polite">
+                <span class="cp-citation-modal__doc-label">Document</span>
+                <span class="cp-citation-modal__doc-id" data-cp-field="document-id">—</span>
+                <span class="cp-citation-modal__sep" aria-hidden="true">·</span>
+                <span class="cp-citation-modal__page-label">Page</span>
+                <span class="cp-citation-modal__page-no" data-cp-field="page-no">—</span>
+            </div>
+            <button type="button"
+                    class="cp-citation-modal__close"
+                    data-cp-citation-close="button"
+                    aria-label="Close citation viewer">
+                <span aria-hidden="true">&times;</span>
+            </button>
+        </header>
+
+        <div class="cp-citation-modal__body">
+            <div class="cp-citation-modal__quote"
+                 data-cp-field="quote"
+                 aria-label="Cited text">—</div>
+
+            <div class="cp-citation-modal__status"
+                 data-cp-field="status"
+                 role="status"
+                 aria-live="polite">
+                Loading PDF…
+            </div>
+
+            <div class="cp-citation-modal__pdf-host"
+                 data-cp-field="pdf-host">
+                {# PDF.js renders a <canvas> + .textLayer + .cp-bbox-layer here at runtime #}
+            </div>
+        </div>
+
+        <footer class="cp-citation-modal__footer">
+            <small class="cp-citation-modal__notice">
+                Bbox geometry is approximate — the highlighted region is mapped
+                from character offsets returned by the extractor. Exact pixel
+                accuracy depends on PDF rendering scale.
+            </small>
+        </footer>
+    </div>
+</div>
