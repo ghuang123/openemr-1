@@ -2797,6 +2797,17 @@
         var workflowSessionId = (CP.briefingData &&
             CP.briefingData.trace_metadata &&
             CP.briefingData.trace_metadata.copilot_workflow_session_id) || '';
+
+        /* Whisper-primary STT selection. Running Chrome Web Speech and
+         * voice-scribe simultaneously doubles every utterance in the visible
+         * transcript and writes two rows per chunk to copilot_transcript_event
+         * (one event_type='final' from Chrome, one 'audio_chunk_transcribed'
+         * from Whisper). Start Chrome STT only as a fallback when voice-scribe
+         * is off, the bootstrap returns no session_id, or the AJAX fails. */
+        var startChromeSttFallback = function () {
+            try { CP._recognition.start(); } catch (e) {}
+        };
+
         $.post(CP.ajaxUrl, {
             csrf_token_form:     CP.csrf,
             action:              'session_record_start',
@@ -2809,14 +2820,14 @@
                 CP._voiceScribeEnabled = !!data.voice_scribe_enabled;
                 if (CP._voiceScribeEnabled) {
                     CP._voiceScribeStart(data.session_id);
+                    return;
                 }
             }
+            startChromeSttFallback();
         }).fail(function () {
-            /* silent — recording UX must not be disrupted */
             console.warn('[copilot] session_record_start failed; transcript will not be persisted');
+            startChromeSttFallback();
         });
-
-        try { CP._recognition.start(); } catch (e) {}
     };
 
     CP._sessionStop = function () {
