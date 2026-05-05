@@ -112,7 +112,8 @@ function copilot_error(int $code, string $errorCode, string $message, bool $retr
 
 function copilot_check_csrf(): void
 {
-    CsrfUtils::checkCsrfInput(INPUT_POST);
+    $inputType = ($_SERVER['REQUEST_METHOD'] ?? 'POST') === 'GET' ? INPUT_GET : INPUT_POST;
+    CsrfUtils::checkCsrfInput($inputType);
 }
 
 function copilot_normalize_workflow_session_id(?string $workflowSessionId): string
@@ -169,7 +170,7 @@ if (!AclMain::aclCheckCore('patients', 'demo') && !AclMain::aclCheckCore('patien
 
 // Validate patient-level access (IDOR prevention via squad-based authorization).
 // First extract pid early for authorization check before any patient data access.
-$pidForAuth = isset($_POST['pid']) && is_numeric($_POST['pid']) ? (int) $_POST['pid'] : 0;
+$pidForAuth = isset($_REQUEST['pid']) && is_numeric($_REQUEST['pid']) ? (int) $_REQUEST['pid'] : 0;
 if ($pidForAuth > 0) {
     $patientData = getPatientData($pidForAuth, 'squad');
     if (!empty($patientData['squad']) && !AclMain::aclCheckCore('squads', $patientData['squad'])) {
@@ -187,8 +188,8 @@ if ($loggingError !== null) {
     copilot_error(503, 'ERR_LOGGING_UNSAFE', $loggingError);
 }
 
-$action = is_string($_POST['action'] ?? null) ? $_POST['action'] : '';
-$pid    = isset($_POST['pid']) && is_numeric($_POST['pid']) ? (int) $_POST['pid'] : 0;
+$action = is_string($_REQUEST['action'] ?? null) ? $_REQUEST['action'] : '';
+$pid    = isset($_REQUEST['pid']) && is_numeric($_REQUEST['pid']) ? (int) $_REQUEST['pid'] : 0;
 
 if ($pid <= 0) {
     copilot_error(400, 'ERR_INVALID_PID', 'A positive integer pid is required');

@@ -2526,8 +2526,9 @@
             if (!q) {
                 return;
             }
-            CP.$clarifyQtype.val(String($(this).attr('data-qtype') || ''));
+            var qt = String($(this).attr('data-qtype') || '');
             CP.$clarifyInput.val(q).trigger('input').focus();
+            CP.$clarifyQtype.val(qt);
         });
         CP.$reviewList.on('click', '.cp-review-accept', function () {
             CP._reviewProposalAction($(this).closest('.cp-review-card').attr('data-proposal-id'), 'accepted');

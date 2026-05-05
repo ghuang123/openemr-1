@@ -166,7 +166,8 @@
             return new Promise(function (resolve, reject) {
                 var xhr = new XMLHttpRequest();
                 var url = SourcesController.ajaxUrl + (SourcesController.ajaxUrl.indexOf('?') >= 0 ? '&' : '?')
-                    + 'action=list_sources&pid=' + encodeURIComponent(SourcesController.pid);
+                    + 'action=list_sources&pid=' + encodeURIComponent(SourcesController.pid)
+                    + '&csrf_token_form=' + encodeURIComponent(SourcesController.csrf || '');
                 try {
                     xhr.open('GET', url, true);
                     xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
