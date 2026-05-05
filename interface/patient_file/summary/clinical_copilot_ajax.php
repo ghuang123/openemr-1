@@ -22,6 +22,18 @@
 
 declare(strict_types=1);
 
+// Defensive: PHP notices/warnings in the bootstrap chain (e.g. sql.inc.php's
+// $disable_utf8_flag undefined-variable warning on the Railway base image)
+// otherwise print to stdout BEFORE our header() call. Browsers see those
+// warning bytes prefixed to the JSON, jQuery fails to parse the response,
+// $.post resolves with `data === undefined`, and the panel falls through to
+// "An error occurred." for every Q&A card. Buffer + suppress display here;
+// errors still log to Railway via Monolog, they just don't bleed into the
+// response body. Same pattern other OpenEMR AJAX endpoints use.
+@ini_set('display_errors', '0');
+@ini_set('html_errors', '0');
+ob_start();
+
 if (empty($_GET['site'])) {
     $_GET['site'] = 'default';
 }
@@ -63,6 +75,9 @@ use OpenEMR\ClinicalCoPilot\VisitCapture\TranscriptPersistenceService;
 use OpenEMR\Common\Crypto\CryptoGen;
 use Psr\Clock\ClockInterface;
 
+// Drop any output that bootstrapping accidentally buffered (PHP notices /
+// stray whitespace) so the actual JSON body is the only thing the client sees.
+if (ob_get_level() > 0) { ob_end_clean(); }
 header('Content-Type: application/json; charset=utf-8');
 
 const COPILOT_MAX_CLARIFY_QUESTION_CHARS = 500;

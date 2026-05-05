@@ -2817,7 +2817,17 @@
         }
         if (afterIdx >= 0) {
             var afterWake = $.trim(rawText.slice(afterIdx).replace(/^[:\s,\-–—]+/, ''));
-            afterWake = afterWake.replace(/[.?!\s]+$/, '');
+            // Stop at the first sentence terminator after the wake word so
+            // "question what's her BP. and one more thing" only sends
+            // "what's her BP" to the LLM, not the trailing aside. We treat
+            // ".", "?", "!", and a comma followed by a connector ("and",
+            // "also", "then", "by the way") as boundaries — those are how a
+            // doctor naturally pivots to the next thought after asking.
+            var boundaryMatch = afterWake.match(/^(.*?)(?:[.?!]|,\s*(?:and|also|then|by the way)\b)/i);
+            if (boundaryMatch && boundaryMatch[1]) {
+                afterWake = $.trim(boundaryMatch[1]);
+            }
+            afterWake = afterWake.replace(/[.?!\s,]+$/, '');
             if (afterWake.length >= 8) {
                 question = afterWake;
             }
@@ -2853,7 +2863,8 @@
             review_status: null,
             review_reason: null,
             review_note: null,
-            trace_metadata: null
+            trace_metadata: null,
+            _loading: true
         });
         var $loading = $('<p class="cp-qa-loading"></p>');
         $loading.append('<span class="cp-qa-detected" role="status">Question detected</span> ');
@@ -3220,6 +3231,14 @@
     };
 
     CP._buildLiveQueryStatus = function (record) {
+        // Loading state (placeholder card before the LLM responds): suppress
+        // the badge entirely. The previous behaviour treated the synthetic
+        // confidence:0 / used_fallback:false placeholder as a real Fallback
+        // tag, which scared the doctor into thinking the answer had failed
+        // before it had even started loading.
+        if (record._loading === true) {
+            return { label: '', cls: 'cp-qa-status cp-qa-status--loading' };
+        }
         if (record.review_status === 'down') {
             return { label: 'Needs Review', cls: 'cp-qa-status cp-qa-status--review' };
         }
