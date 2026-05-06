@@ -1698,7 +1698,7 @@ try {
                 /** @var array<string, mixed> $payload */
                 $payload = $extractObs->trace(
                     'w2.ajax.attach_and_extract',
-                    static function () use ($logger, $documentId, $pid, $docType, $apiKey, $llmModel, $llmBaseUrl, $extractObs): array {
+                    static function () use ($logger, $documentId, $pid, $docType, $apiKey, $llmModel, $llmBaseUrl, $extractObs, $evidenceSourceFactory): array {
                         $locator   = new PatientDocumentLocator();
                         $extractor = new IntakeExtractor(
                             anthropic:    new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
@@ -1780,8 +1780,32 @@ try {
                             ),
                         );
 
+                        // Build the W1 VerifiedBundle so the critic node can run
+                        // real validation (PostGenerationValidator requires it).
+                        // If evidence assembly fails, fall back to null so the
+                        // critic logs a WARNING and passes through gracefully —
+                        // never block the extraction result over a bundle failure.
+                        $verifiedBundle = null;
+                        try {
+                            $evidenceBundle = $evidenceSourceFactory
+                                ->forPatient($pid)
+                                ->assembleForPatient($pid);
+                            $verifiedBundle = (new VerificationLayer($logger))->verify(
+                                $evidenceBundle,
+                                $pid,
+                            );
+                        } catch (\Throwable $bundleException) {
+                            $logger->warning(
+                                'W2: attach_and_extract — evidence assembly failed; critic will pass through',
+                                [
+                                    'pid_hash' => SourceListService::pidHash($pid),
+                                    'error'    => $bundleException->getMessage(),
+                                ],
+                            );
+                        }
+
                         $service = new AttachAndExtractService($locator, $extractor, $logger, $supervisor);
-                        return $service->run($documentId, $pid, $docType);
+                        return $service->run($documentId, $pid, $docType, $verifiedBundle);
                     },
                     [
                         'openemr.copilot.request_type' => 'w2_attach_and_extract',

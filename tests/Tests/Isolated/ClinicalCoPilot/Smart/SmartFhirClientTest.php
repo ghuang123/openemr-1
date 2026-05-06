@@ -462,4 +462,14 @@ final class RecordingObservabilityService implements ObservabilityServiceInterfa
         ?string $discriminator = null,
     ): void {
     }
+
+    public function emitGeneration(
+        string $name,
+        string $model,
+        int $inputTokens,
+        int $outputTokens,
+        float $latencyMs,
+        float $costUsd,
+    ): void {
+    }
 }

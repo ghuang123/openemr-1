@@ -163,6 +163,39 @@ final class CoPilotW2Supervisor
                             pid: $context->pid,
                         );
                     }
+                    // Emit one aggregated GENERATION observation per extraction
+                    // span. Langfuse shows cost only for generation-type events,
+                    // not span-type events. We aggregate across docs in the same
+                    // span to avoid per-doc noise when a batch of docs is extracted.
+                    // PHI-safe: model name + token counts + latency only (D12).
+                    $aggInput    = 0;
+                    $aggOutput   = 0;
+                    $aggCost     = 0.0;
+                    $aggLatency  = 0.0;
+                    $modelId     = '';
+                    $nonCacheHit = false;
+                    foreach ($facts as $f) {
+                        if (!$f->cacheHit) {
+                            $aggInput   += $f->inputTokens;
+                            $aggOutput  += $f->outputTokens;
+                            $aggCost    += $f->costUsd;
+                            $aggLatency += $f->latencyMs;
+                            $nonCacheHit = true;
+                        }
+                        if ($modelId === '' && $f->modelId !== '') {
+                            $modelId = $f->modelId;
+                        }
+                    }
+                    if ($nonCacheHit && $modelId !== '') {
+                        $this->observability->emitGeneration(
+                            name: 'w2.extractor.llm',
+                            model: $modelId,
+                            inputTokens: $aggInput,
+                            outputTokens: $aggOutput,
+                            latencyMs: $aggLatency,
+                            costUsd: $aggCost,
+                        );
+                    }
                     return $facts;
                 },
                 [
@@ -190,10 +223,21 @@ final class CoPilotW2Supervisor
 
         // ------------------------------------------------------------------
         // Step 2: retrieval handoff (conditional, but always logged)
+        //
+        // Priority order (highest to lowest):
+        //   1. RETRIEVAL_ABNORMAL_VALUES — chart contains flagged lab abnormalities.
+        //   2. RETRIEVAL_DOCTOR_QUESTION — physician typed an explicit question.
+        //   3. RETRIEVAL_NEW_EXTRACTION  — new facts were just extracted in this
+        //      turn (factCount > 0), so we fetch guidelines to give synthesis
+        //      clinical evidence context even on extraction-only flows.
+        //   4. RETRIEVAL_SKIPPED         — nothing to retrieve against (no new
+        //      facts, no abnormal chart labs, no doctor question).
         // ------------------------------------------------------------------
+        $hasNewFacts      = $this->totalFactCount($extractedFacts) > 0;
         $retrievalDecision = match (true) {
             $context->hasAbnormalChartLabs    => RoutingDecision::RETRIEVAL_ABNORMAL_VALUES,
             $context->hasDoctorQuestion()     => RoutingDecision::RETRIEVAL_DOCTOR_QUESTION,
+            $hasNewFacts                       => RoutingDecision::RETRIEVAL_NEW_EXTRACTION,
             default                            => RoutingDecision::RETRIEVAL_SKIPPED,
         };
 
@@ -204,10 +248,25 @@ final class CoPilotW2Supervisor
             $query = $this->buildRetrievalQuery($context, $extractedFacts);
             $tracedRetrieval = $this->observability->trace(
                 $retrievalDecision->childSpanName(),
-                fn (): EvidenceRetrievalBatch => $this->retriever->retrieve(
-                    query: $query,
-                    extractedFacts: $extractedFacts,
-                ),
+                function () use ($query, $extractedFacts): EvidenceRetrievalBatch {
+                    $batch = $this->retriever->retrieve(
+                        query: $query,
+                        extractedFacts: $extractedFacts,
+                    );
+                    // Emit a GENERATION observation for the Haiku rerank LLM call.
+                    // PHI-safe: model name + token counts + latency only (D12).
+                    if ($batch->modelId !== '' && ($batch->inputTokens + $batch->outputTokens) > 0) {
+                        $this->observability->emitGeneration(
+                            name: 'w2.retriever.llm',
+                            model: $batch->modelId,
+                            inputTokens: $batch->inputTokens,
+                            outputTokens: $batch->outputTokens,
+                            latencyMs: $batch->latencyMs,
+                            costUsd: $batch->costUsd,
+                        );
+                    }
+                    return $batch;
+                },
                 [
                     'openemr.copilot.w2.handoff_type'    => $retrievalDecision->targetWorker(),
                     'openemr.copilot.w2.decision_reason' => $retrievalDecision->value,
@@ -237,12 +296,27 @@ final class CoPilotW2Supervisor
 
         $tracedSynthesis = $this->observability->trace(
             $synthesisDecision->childSpanName(),
-            fn (): SynthesisResult => $this->synthesizer->synthesize(
-                pid: $context->pid,
-                doctorQuestion: $context->doctorQuestion,
-                extractedFacts: $extractedFacts,
-                retrieval: $retrievalResult,
-            ),
+            function () use ($context, $extractedFacts, $retrievalResult): SynthesisResult {
+                $result = $this->synthesizer->synthesize(
+                    pid: $context->pid,
+                    doctorQuestion: $context->doctorQuestion,
+                    extractedFacts: $extractedFacts,
+                    retrieval: $retrievalResult,
+                );
+                // Emit a GENERATION observation for the synthesis LLM call.
+                // PHI-safe: model name + token counts + latency only (D12).
+                if ($result->modelId !== '' && ($result->inputTokens + $result->outputTokens) > 0) {
+                    $this->observability->emitGeneration(
+                        name: 'w2.synthesis.llm',
+                        model: $result->modelId,
+                        inputTokens: $result->inputTokens,
+                        outputTokens: $result->outputTokens,
+                        latencyMs: $result->latencyMs,
+                        costUsd: $result->costUsd,
+                    );
+                }
+                return $result;
+            },
             [
                 'openemr.copilot.w2.handoff_type'    => $synthesisDecision->targetWorker(),
                 'openemr.copilot.w2.decision_reason' => $synthesisDecision->value,

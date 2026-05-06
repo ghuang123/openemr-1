@@ -59,4 +59,15 @@ final class NullObservabilityService implements ObservabilityServiceInterface
         ?string $discriminator = null,
     ): void {
     }
+
+    #[\Override]
+    public function emitGeneration(
+        string $name,
+        string $model,
+        int $inputTokens,
+        int $outputTokens,
+        float $latencyMs,
+        float $costUsd,
+    ): void {
+    }
 }

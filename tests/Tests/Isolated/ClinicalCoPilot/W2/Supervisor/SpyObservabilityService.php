@@ -23,6 +23,17 @@ namespace OpenEMR\Tests\Isolated\ClinicalCoPilot\W2\Supervisor;
 
 use OpenEMR\ClinicalCoPilot\Observability\ObservabilityServiceInterface;
 
+/**
+ * @phpstan-type SpyGenerationRecord array{
+ *     name: string,
+ *     model: string,
+ *     inputTokens: int,
+ *     outputTokens: int,
+ *     latencyMs: float,
+ *     costUsd: float,
+ *     parentName: ?string
+ * }
+ */
 final class SpyObservabilityService implements ObservabilityServiceInterface
 {
     /** @var list<SpyObservedSpan> */
@@ -32,6 +43,9 @@ final class SpyObservabilityService implements ObservabilityServiceInterface
     private array $stack = [];
 
     private int $nextId = 1;
+
+    /** @var list<SpyGenerationRecord> */
+    private array $generations = [];
 
     #[\Override]
     public function isEnabled(): bool
@@ -102,6 +116,36 @@ final class SpyObservabilityService implements ObservabilityServiceInterface
         ?string $traceId = null,
         ?string $discriminator = null,
     ): void {
+    }
+
+    #[\Override]
+    public function emitGeneration(
+        string $name,
+        string $model,
+        int $inputTokens,
+        int $outputTokens,
+        float $latencyMs,
+        float $costUsd,
+    ): void {
+        $parentIdx  = $this->stack !== [] ? $this->stack[count($this->stack) - 1] : null;
+        $parentName = $parentIdx !== null ? $this->spans[$parentIdx]->name : null;
+        $this->generations[] = [
+            'name'         => $name,
+            'model'        => $model,
+            'inputTokens'  => $inputTokens,
+            'outputTokens' => $outputTokens,
+            'latencyMs'    => $latencyMs,
+            'costUsd'      => $costUsd,
+            'parentName'   => $parentName,
+        ];
+    }
+
+    /**
+     * @return list<SpyGenerationRecord>
+     */
+    public function generations(): array
+    {
+        return $this->generations;
     }
 
     /**

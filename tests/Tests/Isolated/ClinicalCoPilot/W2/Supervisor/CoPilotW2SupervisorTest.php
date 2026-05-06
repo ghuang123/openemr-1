@@ -37,14 +37,21 @@ use Psr\Log\NullLogger;
 final class CoPilotW2SupervisorTest extends TestCase
 {
     /**
-     * Path A: a clean pre-visit briefing with no abnormal labs and no
-     * doctor question. The supervisor MUST run extractor + synthesis only.
-     * Retrieval is logged as `RETRIEVAL_SKIPPED` but does NOT consume an LLM.
+     * Path A: a clean pre-visit briefing with no abnormal labs and no doctor
+     * question, but WITH newly extracted facts. The supervisor MUST run
+     * extractor + retriever (RETRIEVAL_NEW_EXTRACTION) + synthesis.
+     *
+     * Rationale: when new facts are extracted we always want guideline context
+     * for synthesis — even on a routine `attach_and_extract` call without a
+     * doctor question. RETRIEVAL_NEW_EXTRACTION fires whenever factCount > 0
+     * after extraction. This keeps the LLM cap at 3 (extract + retrieve + synth).
      */
-    public function testPathA_NoAbnormalNoQuestion_RunsExtractorThenSynthesis(): void
+    public function testPathA_NoAbnormalNoQuestion_WithNewFacts_RunsExtractorRetrieverSynthesis(): void
     {
         $extractor   = new FakeIntakeExtractor([$this->normalLabFacts()]);
-        $retriever   = new FakeEvidenceRetriever();
+        $retriever   = new FakeEvidenceRetriever([
+            ['id' => 'generic-1', 'chunk_text' => '...', 'source' => 'USPSTF', 'score' => 0.70],
+        ]);
         $synth       = new FakeBriefingSynthesizer();
         $observer    = new SpyObservabilityService();
 
@@ -60,19 +67,59 @@ final class CoPilotW2SupervisorTest extends TestCase
             hasAbnormalChartLabs: false,
         ));
 
-        // Behavioural counts.
+        // Behavioural counts — retriever fires because new facts were extracted.
         self::assertSame(1, $extractor->getCallCount(), 'Extractor invoked once for the one pending doc');
-        self::assertSame(0, $retriever->getCallCount(), 'Retriever skipped on Path A');
+        self::assertSame(1, $retriever->getCallCount(), 'Retriever fires on RETRIEVAL_NEW_EXTRACTION path');
         self::assertSame(1, $synth->getCallCount(), 'Synthesis always runs');
 
-        // LLM-call accounting per the iteration cap.
-        // Critic does NOT consume an LLM call, so count remains 2 for this path.
-        self::assertSame(2, $result->llmCallCount(), 'Path A consumes exactly 2 LLM calls');
+        // LLM-call accounting: extract + retrieve + synth = 3 (at the D16 cap).
+        self::assertSame(3, $result->llmCallCount(), 'Path A with new facts consumes exactly 3 LLM calls');
 
-        // Decision path order is fixed (critic always appended last).
+        // Decision path now includes RETRIEVAL_NEW_EXTRACTION.
         self::assertSame(
             [
                 RoutingDecision::EXTRACTION_DOCS_PENDING,
+                RoutingDecision::RETRIEVAL_NEW_EXTRACTION,
+                RoutingDecision::SYNTHESIS_READY_TO_ANSWER,
+                RoutingDecision::CRITIC_RAN,
+            ],
+            $result->decisionPath(),
+        );
+
+        // Synthesizer received the retrieval result.
+        self::assertNotNull($synth->observedRetrieval(), 'Path A with new extraction passes retrieval to synthesis');
+    }
+
+    /**
+     * Path A (skipped retrieval variant): when there are no pending docs and
+     * no abnormal labs and no doctor question, retrieval is still SKIPPED.
+     * The supervisor runs synthesis only (1 LLM call).
+     */
+    public function testPathA_NoDocsNoAbnormalNoQuestion_RetrievalStillSkipped(): void
+    {
+        $extractor   = new FakeIntakeExtractor([]);
+        $retriever   = new FakeEvidenceRetriever();
+        $synth       = new FakeBriefingSynthesizer();
+        $observer    = new SpyObservabilityService();
+
+        $supervisor = $this->makeSupervisor($extractor, $retriever, $synth, $observer);
+
+        $result = $supervisor->run(new SupervisorContext(
+            pid: 42,
+            doctorQuestion: null,
+            justUploadedDocId: null,
+            unextractedDocuments: [],
+            hasAbnormalChartLabs: false,
+        ));
+
+        self::assertSame(0, $extractor->getCallCount(), 'Extractor not invoked when no docs');
+        self::assertSame(0, $retriever->getCallCount(), 'Retriever skipped — no new facts to retrieve against');
+        self::assertSame(1, $synth->getCallCount(), 'Synthesis always runs');
+        self::assertSame(1, $result->llmCallCount(), 'No-docs path consumes exactly 1 LLM call');
+
+        self::assertSame(
+            [
+                RoutingDecision::EXTRACTION_ALL_CACHED,
                 RoutingDecision::RETRIEVAL_SKIPPED,
                 RoutingDecision::SYNTHESIS_READY_TO_ANSWER,
                 RoutingDecision::CRITIC_RAN,
@@ -80,8 +127,7 @@ final class CoPilotW2SupervisorTest extends TestCase
             $result->decisionPath(),
         );
 
-        // Synthesizer received NO retrieval result.
-        self::assertNull($synth->observedRetrieval(), 'Path A passes null retrieval to synthesis');
+        self::assertNull($synth->observedRetrieval(), 'No-docs path passes null retrieval to synthesis');
     }
 
     /**
@@ -179,17 +225,22 @@ final class CoPilotW2SupervisorTest extends TestCase
      * Path D — iteration cap. No combination of inputs may produce more
      * than 3 LLM-consuming handoffs. We exhaust the input space:
      *  - extractor handoff CAN be skipped (no docs) → 0 or 1 LLM
-     *  - retriever handoff CAN be skipped (no abnormal, no question) → 0 or 1 LLM
+     *  - retriever handoff fires when: abnormal OR doctor question OR new facts → 0 or 1 LLM
      *  - synthesis ALWAYS runs → 1 LLM
      * Maximum is 1 + 1 + 1 = 3. Test all 4 combinations to guarantee no
      * code path yields >3.
+     *
+     * Note: 'docs / no-abnormal / no-question' now yields 3 LLM calls because
+     * RETRIEVAL_NEW_EXTRACTION fires whenever factCount > 0 after extraction.
+     * This is the intended W2 design (attach_and_extract always fetches guidelines
+     * so synthesis has clinical context), and it exactly hits (not exceeds) D16.
      */
     public function testIterationCapNeverExceedsThreeLlmCalls(): void
     {
         $combinations = [
             // [docs?, abnormal?, expectedLlm, label]
             [false, false, 1, 'no-docs / no-abnormal / no-question'],
-            [true,  false, 2, 'docs / no-abnormal / no-question'],
+            [true,  false, 3, 'docs / no-abnormal / no-question (RETRIEVAL_NEW_EXTRACTION fires)'],
             [false, true,  2, 'no-docs / abnormal'],
             [true,  true,  3, 'docs / abnormal'],
         ];
@@ -380,6 +431,9 @@ final class CoPilotW2SupervisorTest extends TestCase
      * When the critic returns passed=false with violation codes and a
      * deterministic fallback, the SupervisorRunResult carries the fallback
      * text and usedFallback=true.
+     *
+     * Note: LLM call count is 3 because RETRIEVAL_NEW_EXTRACTION fires when
+     * new facts are extracted (even with no doctor question / abnormal labs).
      */
     public function testCriticDispatch_CriticBlocks_FallbackSubstituted(): void
     {
@@ -412,8 +466,9 @@ final class CoPilotW2SupervisorTest extends TestCase
         );
         self::assertTrue($result->synthesis->usedFallback, 'usedFallback must be true on critic block');
 
-        // LLM cap unaffected.
-        self::assertSame(2, $result->llmCallCount(), 'Critic does not consume LLM call');
+        // LLM cap: extract(1) + retrieve-new-extraction(1) + synthesis(1) = 3.
+        // Critic does not consume an LLM call — count stays at 3.
+        self::assertSame(3, $result->llmCallCount(), 'Critic does not consume LLM call');
     }
 
     /**
@@ -461,12 +516,16 @@ final class CoPilotW2SupervisorTest extends TestCase
      * Task-4 test 4 — D16 cap: critic does not increment the LLM call count.
      * Exhausts all 4 input combinations; asserts that adding the critic
      * (CRITIC_RAN) never pushes any path past the MAX_LLM_CALLS_PER_REQUEST cap.
+     *
+     * Note: 'docs / no-abnormal / no-question' yields 3 LLM calls because
+     * RETRIEVAL_NEW_EXTRACTION fires when new facts are extracted, which is
+     * the intended W2 behaviour (see testIterationCapNeverExceedsThreeLlmCalls).
      */
     public function testCriticDoesNotIncrementD16LlmCallCap(): void
     {
         $combinations = [
             [false, false, 1, 'no-docs / no-abnormal / no-question'],
-            [true,  false, 2, 'docs / no-abnormal / no-question'],
+            [true,  false, 3, 'docs / no-abnormal / no-question (RETRIEVAL_NEW_EXTRACTION fires)'],
             [false, true,  2, 'no-docs / abnormal'],
             [true,  true,  3, 'docs / abnormal'],
         ];
@@ -504,6 +563,228 @@ final class CoPilotW2SupervisorTest extends TestCase
             );
             // Critic still ran exactly once.
             self::assertSame(1, $critic->getCallCount(), "Critic must always run once [{$label}]");
+        }
+    }
+
+    /**
+     * Task 4 — GENERATION observations for Langfuse cost tracking.
+     *
+     * Whenever a worker span wraps an actual LLM call, the supervisor MUST emit
+     * a generation-type observation (via observability.emitGeneration()) with:
+     *   - a non-empty model ID
+     *   - inputTokens + outputTokens > 0
+     *   - a label matching the worker (w2.extractor.llm, w2.retriever.llm, w2.synthesis.llm)
+     *
+     * This test uses Path B (abnormal labs → extractor + retriever + synthesis)
+     * so all three GENERATION events fire in one run. It asserts:
+     *   1. Three generation records were emitted.
+     *   2. Each carries a non-empty model + positive token counts.
+     *   3. Each is nested under the expected worker span (parentName matches
+     *      the enclosing trace() span active when emitGeneration() was called).
+     */
+    public function testLlmCallsEmitGenerationObservationsWithModelAndTokens(): void
+    {
+        $extractor = new FakeIntakeExtractor([$this->normalLabFacts()]);
+        $retriever = new FakeEvidenceRetriever([
+            ['id' => 'ada-1', 'chunk_text' => '...', 'source' => 'ADA-2024', 'score' => 0.92],
+        ]);
+        $synth     = new FakeBriefingSynthesizer();
+        $observer  = new SpyObservabilityService();
+        $critic    = new FakeCritic(passed: true);
+
+        $supervisor = $this->makeSupervisor($extractor, $retriever, $synth, $observer, $critic);
+        $supervisor->run(new SupervisorContext(
+            pid: 42,
+            doctorQuestion: null,
+            justUploadedDocId: 9001,
+            unextractedDocuments: [
+                new DocumentToExtract('/tmp/p01-lipid.pdf', ExtractedFacts::DOC_TYPE_LAB_PDF, 9001),
+            ],
+            hasAbnormalChartLabs: true,
+        ));
+
+        $generations = $observer->generations();
+
+        // With abnormal labs: extractor fires (1 LLM) + retriever fires (1 LLM) +
+        // synthesis (1 LLM) = 3 GENERATION events. Critic does not emit one.
+        self::assertCount(3, $generations, '3 LLM-consuming workers must each emit one GENERATION observation');
+
+        // Verify each generation carries non-empty model + positive token counts.
+        foreach ($generations as $gen) {
+            self::assertNotEmpty($gen['model'], 'GENERATION model must be non-empty');
+            self::assertGreaterThan(0, $gen['inputTokens'], 'GENERATION inputTokens must be > 0');
+            self::assertGreaterThan(0, $gen['outputTokens'], 'GENERATION outputTokens must be > 0');
+        }
+
+        // Verify generation names and parent spans.
+        $nameToParent = [];
+        foreach ($generations as $gen) {
+            $nameToParent[$gen['name']] = $gen['parentName'];
+        }
+
+        // w2.extractor.llm must be emitted inside the w2.extractor span.
+        self::assertArrayHasKey('w2.extractor.llm', $nameToParent, 'Extractor generation must be emitted');
+        self::assertSame('w2.extractor', $nameToParent['w2.extractor.llm'], 'Extractor generation parentName must be w2.extractor');
+
+        // w2.retriever.llm must be emitted inside the w2.retriever span.
+        self::assertArrayHasKey('w2.retriever.llm', $nameToParent, 'Retriever generation must be emitted');
+        self::assertSame('w2.retriever', $nameToParent['w2.retriever.llm'], 'Retriever generation parentName must be w2.retriever');
+
+        // w2.synthesis.llm must be emitted inside the w2.synthesis span.
+        self::assertArrayHasKey('w2.synthesis.llm', $nameToParent, 'Synthesis generation must be emitted');
+        self::assertSame('w2.synthesis', $nameToParent['w2.synthesis.llm'], 'Synthesis generation parentName must be w2.synthesis');
+    }
+
+    /**
+     * Task 4 — cost guard: cached extractions do NOT emit a GENERATION observation.
+     *
+     * When all extracted facts are cache hits (cacheHit=true), no LLM was called
+     * for extraction so no GENERATION should be emitted for the extractor span.
+     * The retriever and synthesis still fire (and emit their generations).
+     */
+    public function testCacheHitExtraction_NoGenerationEmittedForExtractor(): void
+    {
+        // Create a cache-hit ExtractedFacts (same shape but cacheHit=true).
+        $cachedFacts = new ExtractedFacts(
+            docType:       ExtractedFacts::DOC_TYPE_LAB_PDF,
+            sourceDocHash: str_repeat('d', 64),
+            documentId:    9001,
+            payload:       ['tests' => [['test_name' => 'LDL', 'value' => 110, 'unit' => 'mg/dL']]],
+            promptVersion: 'v1.1',
+            modelId:       'fake-sonnet-4-6',
+            extractedAt:   new \DateTimeImmutable('2026-05-04T18:00:00+00:00'),
+            cacheHit:      true,   // Cache hit — no LLM was called for extraction.
+            inputTokens:   0,
+            outputTokens:  0,
+            latencyMs:     5.0,
+            costUsd:       0.0,
+            factCount:     1,
+            hasAmbiguity:  false,
+        );
+
+        $extractor = new FakeIntakeExtractor([$cachedFacts]);
+        $retriever = new FakeEvidenceRetriever([
+            ['id' => 'chunk-1', 'chunk_text' => '...', 'source' => 'USPSTF', 'score' => 0.80],
+        ]);
+        $synth     = new FakeBriefingSynthesizer();
+        $observer  = new SpyObservabilityService();
+
+        $supervisor = $this->makeSupervisor($extractor, $retriever, $synth, $observer);
+        $supervisor->run(new SupervisorContext(
+            pid: 42,
+            doctorQuestion: null,
+            justUploadedDocId: 9001,
+            unextractedDocuments: [
+                new DocumentToExtract('/tmp/p01-lipid.pdf', ExtractedFacts::DOC_TYPE_LAB_PDF, 9001),
+            ],
+            hasAbnormalChartLabs: true,
+        ));
+
+        $generationNames = array_column($observer->generations(), 'name');
+
+        // Extractor returned a cache hit (zero tokens, zero cost) → no GENERATION
+        // event for the extractor. Retriever + synthesis still emit theirs.
+        self::assertNotContains(
+            'w2.extractor.llm',
+            $generationNames,
+            'Cache-hit extraction must NOT emit a GENERATION observation (no LLM was called)',
+        );
+        self::assertContains('w2.retriever.llm', $generationNames, 'Retriever must still emit GENERATION');
+        self::assertContains('w2.synthesis.llm', $generationNames, 'Synthesis must still emit GENERATION');
+    }
+
+    /**
+     * Task 1 — explicit parent-child linkage.
+     *
+     * Every worker span produced by the supervisor (w2.extractor, w2.retriever,
+     * w2.synthesis, w2.critic) MUST have parentName === 'w2.supervisor'. The
+     * supervisor itself (w2.supervisor) MUST have parentName === null.
+     *
+     * This test exhausts both routing sub-paths (retrieval fires vs. skipped) to
+     * confirm that the wrapping pattern `trace('w2.supervisor', fn() => dispatch())`
+     * makes w2.supervisor current during ALL worker trace() calls regardless of
+     * which RoutingDecision branch is taken.
+     */
+    public function testAllWorkerSpansAreDirectChildrenOfSupervisorSpan(): void
+    {
+        // Sub-test A: retrieval fires (doctor question present).
+        $extractorA  = new FakeIntakeExtractor([$this->normalLabFacts()]);
+        $retrieverA  = new FakeEvidenceRetriever([
+            ['id' => 'chunk-1', 'chunk_text' => '...', 'source' => 'USPSTF', 'score' => 0.88],
+        ]);
+        $synthA      = new FakeBriefingSynthesizer();
+        $observerA   = new SpyObservabilityService();
+
+        $this->makeSupervisor($extractorA, $retrieverA, $synthA, $observerA)->run(
+            new SupervisorContext(
+                pid: 42,
+                doctorQuestion: 'Should we adjust her statin?',
+                justUploadedDocId: null,
+                unextractedDocuments: [
+                    new DocumentToExtract('/tmp/p.pdf', ExtractedFacts::DOC_TYPE_LAB_PDF, 9001),
+                ],
+                hasAbnormalChartLabs: false,
+            )
+        );
+
+        // w2.supervisor has no parent (it IS the root span for the run).
+        $supervisorSpansA = $observerA->spansByName('w2.supervisor');
+        self::assertCount(1, $supervisorSpansA, 'Exactly one w2.supervisor span per run');
+        self::assertNull(
+            $supervisorSpansA[0]->parentName,
+            'w2.supervisor must have no parent — it is the root span for a supervisor run',
+        );
+
+        // Every span that is NOT w2.supervisor must have parentName === 'w2.supervisor'.
+        foreach ($observerA->spans() as $span) {
+            if ($span->name === 'w2.supervisor') {
+                continue;
+            }
+            self::assertSame(
+                'w2.supervisor',
+                $span->parentName,
+                sprintf(
+                    'Worker span "%s" must have parentName === "w2.supervisor"; got "%s"',
+                    $span->name,
+                    $span->parentName ?? 'null',
+                ),
+            );
+        }
+
+        // Sub-test B: retrieval skipped (no abnormal, no question).
+        $extractorB  = new FakeIntakeExtractor([$this->normalLabFacts()]);
+        $retrieverB  = new FakeEvidenceRetriever();
+        $synthB      = new FakeBriefingSynthesizer();
+        $observerB   = new SpyObservabilityService();
+
+        $this->makeSupervisor($extractorB, $retrieverB, $synthB, $observerB)->run(
+            new SupervisorContext(
+                pid: 42,
+                doctorQuestion: null,
+                justUploadedDocId: null,
+                unextractedDocuments: [
+                    new DocumentToExtract('/tmp/p.pdf', ExtractedFacts::DOC_TYPE_LAB_PDF, 9002),
+                ],
+                hasAbnormalChartLabs: false,
+            )
+        );
+
+        $supervisorSpansB = $observerB->spansByName('w2.supervisor');
+        self::assertCount(1, $supervisorSpansB);
+        self::assertNull($supervisorSpansB[0]->parentName);
+
+        foreach ($observerB->spans() as $span) {
+            if ($span->name === 'w2.supervisor') {
+                continue;
+            }
+            self::assertSame(
+                'w2.supervisor',
+                $span->parentName,
+                sprintf(
+                    'Skipped-retrieval path: worker span "%s" must still be a direct child of w2.supervisor',
+                    $span->name,
+                ),
+            );
         }
     }
 

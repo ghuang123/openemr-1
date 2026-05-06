@@ -160,6 +160,57 @@ final class DirectObservabilityService implements ObservabilityServiceInterface
         $this->emitter->enqueue('score-create', $payload);
     }
 
+    #[\Override]
+    public function emitGeneration(
+        string $name,
+        string $model,
+        int $inputTokens,
+        int $outputTokens,
+        float $latencyMs,
+        float $costUsd,
+    ): void {
+        if ($model === '' || $name === '') {
+            return;
+        }
+        $this->ensureTraceCreated($name);
+
+        $parent     = end($this->spanStack);
+        $genId      = $this->newSpanId();
+        $nowIso     = $this->nowIso();
+        // Compute a start time from now minus latency so the generation
+        // observation's start/end bracket matches the actual LLM call window.
+        $startMicro = microtime(true) - ($latencyMs / 1000.0);
+        $startIso   = $this->microToIso($startMicro);
+
+        $body = [
+            'id'        => $genId,
+            'traceId'   => $this->traceId,
+            'name'      => $name,
+            'startTime' => $startIso,
+            'endTime'   => $nowIso,
+            'model'     => $model,
+            'usage'     => [
+                'input'       => $inputTokens,
+                'output'      => $outputTokens,
+                'total'       => $inputTokens + $outputTokens,
+                'unit'        => 'TOKENS',
+            ],
+        ];
+        if ($parent !== false) {
+            $body['parentObservationId'] = $parent;
+        }
+        // Include computed cost when non-zero so Langfuse uses our value
+        // instead of its pricing-table lookup. This is more accurate for
+        // newer model versions where the pricing table may lag.
+        if ($costUsd > 0.0) {
+            $body['totalCost'] = round($costUsd, 8);
+        }
+        // Latency as metadata so it appears in the span detail panel.
+        $body['metadata'] = ['latency_ms' => round($latencyMs, 2)];
+
+        $this->emitter->enqueue('generation-create', $body);
+    }
+
     private function ensureTraceCreated(string $rootName): void
     {
         if ($this->traceCreated) {

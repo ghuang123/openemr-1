@@ -37,6 +37,7 @@ declare(strict_types=1);
 
 namespace OpenEMR\ClinicalCoPilot\W2\Http;
 
+use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\CoPilotW2Supervisor;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\DocumentToExtract;
@@ -64,6 +65,15 @@ final class AttachAndExtractService
     /**
      * Run the attach-and-extract flow.
      *
+     * When a `$verifiedBundle` is supplied, the supervisor's critic node runs
+     * real validation (PostGenerationValidator + VerifiedBundle). When it is null
+     * (default), the critic logs a WARNING and passes through — the fallback path
+     * used when the caller cannot or does not assemble the chart evidence bundle.
+     *
+     * Callers that have access to the W1 EvidenceAssembler SHOULD assemble the
+     * bundle and pass it here so the critic produces meaningful verdicts. The AJAX
+     * handler does this by calling the EvidenceSourceFactory before invoking run().
+     *
      * @return array{
      *     ok: true,
      *     fact_count: int,
@@ -77,7 +87,7 @@ final class AttachAndExtractService
      * @throws PatientDocumentOwnershipException
      * @throws \DomainException for invalid doc_type input.
      */
-    public function run(int $documentId, int $pid, string $docType): array
+    public function run(int $documentId, int $pid, string $docType, ?VerifiedBundle $verifiedBundle = null): array
     {
         if (!in_array($docType, self::ALLOWED_DOC_TYPES, true)) {
             throw new \DomainException('Unsupported docType: ' . $docType);
@@ -106,10 +116,11 @@ final class AttachAndExtractService
                         ),
                     ],
                     hasAbnormalChartLabs: false,
-                    // VerifiedBundle not available at attach-time; critic will
-                    // log a WARNING and pass through. The full W1 briefing path
-                    // runs the validator with a real bundle.
-                    verifiedBundle: null,
+                    // When the caller assembled the chart evidence and ran
+                    // VerificationLayer::verify(), the bundle is passed through
+                    // here so the critic can run real validation.
+                    // Null means the critic will log a WARNING and pass through.
+                    verifiedBundle: $verifiedBundle,
                 );
 
                 $supervisorResult = $this->supervisor->run($context);

@@ -239,4 +239,14 @@ final class RecordingObservabilityService implements ObservabilityServiceInterfa
             'discriminator' => $discriminator,
         ];
     }
+
+    public function emitGeneration(
+        string $name,
+        string $model,
+        int $inputTokens,
+        int $outputTokens,
+        float $latencyMs,
+        float $costUsd,
+    ): void {
+    }
 }
