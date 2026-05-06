@@ -69,13 +69,22 @@ use OpenEMR\ClinicalCoPilot\Validation\PostGenerationValidator;
 use OpenEMR\ClinicalCoPilot\Verification\VerificationLayer;
 use OpenEMR\ClinicalCoPilot\VisitCapture\TranscriptPersistenceService;
 use OpenEMR\ClinicalCoPilot\W2\Cache\ExtractionCache;
+use OpenEMR\ClinicalCoPilot\W2\Critic\CriticAdapter;
 use OpenEMR\ClinicalCoPilot\W2\Http\AttachAndExtractService;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentLocator;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentNotFoundException;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentOwnershipException;
 use OpenEMR\ClinicalCoPilot\W2\Http\SourceListService;
+use OpenEMR\ClinicalCoPilot\W2\Retrieval\AnthropicRerankerClientAdapter;
+use OpenEMR\ClinicalCoPilot\W2\Retrieval\BM25Retriever;
+use OpenEMR\ClinicalCoPilot\W2\Retrieval\EvidenceRetrieverWorker;
+use OpenEMR\ClinicalCoPilot\W2\Retrieval\HaikuReranker;
 use OpenEMR\ClinicalCoPilot\W2\Schema\JsonSchemaValidator;
 use OpenEMR\ClinicalCoPilot\W2\Schema\SchemaLoader;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\CoPilotW2Supervisor;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrieverAdapter;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\IntakeExtractorAdapter;
+use OpenEMR\ClinicalCoPilot\W2\Synthesis\CoPilotSynthesizerAdapter;
 use OpenEMR\ClinicalCoPilot\W2\Worker\IntakeExtractor;
 use OpenEMR\Common\Acl\AclMain;
 use OpenEMR\Common\Crypto\CryptoGen;
@@ -1595,7 +1604,7 @@ try {
                 copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
             }
 
-            $sessionPid = isset($_SESSION['pid']) && is_numeric($_SESSION['pid']) ? (int) $_SESSION['pid'] : 0;
+            $sessionPid = PatientSessionUtil::getPid();
             if ($sessionPid !== $pid) {
                 $logger->warning('W2: list_sources patient mismatch', [
                     'pid_hash'         => SourceListService::pidHash($pid),
@@ -1661,7 +1670,7 @@ try {
                 copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
             }
 
-            $sessionPid = isset($_SESSION['pid']) && is_numeric($_SESSION['pid']) ? (int) $_SESSION['pid'] : 0;
+            $sessionPid = PatientSessionUtil::getPid();
             if ($sessionPid !== $pid) {
                 $logger->warning('W2: attach_and_extract patient mismatch', [
                     'pid_hash'         => SourceListService::pidHash($pid),
@@ -1689,16 +1698,89 @@ try {
                 /** @var array<string, mixed> $payload */
                 $payload = $extractObs->trace(
                     'w2.ajax.attach_and_extract',
-                    static function () use ($logger, $documentId, $pid, $docType, $apiKey, $llmModel, $llmBaseUrl): array {
+                    static function () use ($logger, $documentId, $pid, $docType, $apiKey, $llmModel, $llmBaseUrl, $extractObs): array {
                         $locator   = new PatientDocumentLocator();
                         $extractor = new IntakeExtractor(
-                            anthropic:   new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
+                            anthropic:    new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
                             schemaLoader: new SchemaLoader(dirname(__DIR__, 3) . '/schemas'),
-                            validator:   new JsonSchemaValidator(),
-                            cache:       new ExtractionCache($logger),
-                            logger:      $logger,
+                            validator:    new JsonSchemaValidator(),
+                            cache:        new ExtractionCache($logger),
+                            logger:       $logger,
                         );
-                        $service = new AttachAndExtractService($locator, $extractor, $logger);
+
+                        // Build the W2 supervisor with all four nodes:
+                        //   1. IntakeExtractor (extraction → cache-or-LLM)
+                        //   2. EvidenceRetrieverWorker (BM25 + Haiku rerank)
+                        //   3. CoPilotSynthesizerAdapter (LLM synthesis from facts)
+                        //   4. CriticAdapter (deterministic PostGenerationValidator)
+                        //
+                        // Haiku is used for the rerank pass; the primary model ($llmModel)
+                        // is used for extraction and synthesis. A separate AnthropicClient
+                        // instance with 'claude-haiku-4-5' is wired into HaikuReranker so
+                        // the D16 cap accounting remains accurate (Haiku ≠ primary model slot).
+                        $haikuClient = new AnthropicRerankerClientAdapter(
+                            new AnthropicClient($apiKey, $logger, 'claude-haiku-4-5', $llmBaseUrl)
+                        );
+                        // Load the guideline corpus from the database so BM25 has
+                        // real clinical content to score against. The table
+                        // copilot_guideline_chunks is populated by
+                        // sql/seed_copilot_guidelines.sql (run once after migration).
+                        // On a fresh container the table exists but may be empty —
+                        // we warn and fall back to [] so the rest of the pipeline
+                        // still runs (retrieval just returns no chunks).
+                        $guidelineRows = \OpenEMR\Common\Database\QueryUtils::fetchRecords(
+                            'SELECT id, chunk_text, source_doc, page_or_section'
+                            . ' FROM copilot_guideline_chunks',
+                            [],
+                        );
+                        if (!is_array($guidelineRows) || $guidelineRows === []) {
+                            $logger->warning(
+                                'ClinicalCoPilot W2: guideline corpus is empty;'
+                                . ' W2 retrieval will return no chunks.'
+                                . ' Did you run sql/seed_copilot_guidelines.sql?',
+                            );
+                            $bm25Corpus = [];
+                        } else {
+                            // Map DB rows to the shape BM25Retriever expects:
+                            //   ['id' => int, 'chunk_text' => string,
+                            //    'source_doc' => string, 'page_or_section' => string]
+                            $bm25Corpus = array_map(
+                                static fn (array $row): array => [
+                                    'id'              => (int) $row['id'],
+                                    'chunk_text'      => (string) $row['chunk_text'],
+                                    'source_doc'      => (string) $row['source_doc'],
+                                    'page_or_section' => (string) $row['page_or_section'],
+                                ],
+                                $guidelineRows,
+                            );
+                        }
+                        $retrieverWorker = new EvidenceRetrieverWorker(
+                            bm25:     new BM25Retriever($bm25Corpus),
+                            reranker: new HaikuReranker($haikuClient, $logger),
+                            logger:   $logger,
+                        );
+                        $supervisor = new CoPilotW2Supervisor(
+                            extractor:     new IntakeExtractorAdapter($extractor),
+                            retriever:     new EvidenceRetrieverAdapter($retrieverWorker),
+                            synthesizer:   new CoPilotSynthesizerAdapter(
+                                new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
+                                $logger,
+                            ),
+                            observability: $extractObs,
+                            logger:        $logger,
+                            clock:         new class implements ClockInterface {
+                                public function now(): \DateTimeImmutable
+                                {
+                                    return new \DateTimeImmutable();
+                                }
+                            },
+                            critic:        new CriticAdapter(
+                                new PostGenerationValidator($logger),
+                                $logger,
+                            ),
+                        );
+
+                        $service = new AttachAndExtractService($locator, $extractor, $logger, $supervisor);
                         return $service->run($documentId, $pid, $docType);
                     },
                     [

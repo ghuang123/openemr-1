@@ -24,28 +24,37 @@ declare(strict_types=1);
 
 namespace OpenEMR\ClinicalCoPilot\W2\Supervisor;
 
+use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
+
 final readonly class SupervisorContext
 {
     /**
-     * @param int                   $pid                  OpenEMR `patient_data` row id; positive integer.
-     * @param ?string               $doctorQuestion       Free-text clinical question typed by the
-     *                                                    physician. When non-null and non-empty,
-     *                                                    routing forces a retrieval handoff because
-     *                                                    every doctor question, by spec, may need
-     *                                                    a guideline lookup.
-     * @param ?int                  $justUploadedDocId    The `documents` row that triggered this
-     *                                                    request, when it was a fresh upload; null
-     *                                                    on a normal pre-visit briefing request.
+     * @param int                     $pid                  OpenEMR `patient_data` row id; positive integer.
+     * @param ?string                 $doctorQuestion       Free-text clinical question typed by the
+     *                                                      physician. When non-null and non-empty,
+     *                                                      routing forces a retrieval handoff because
+     *                                                      every doctor question, by spec, may need
+     *                                                      a guideline lookup.
+     * @param ?int                    $justUploadedDocId    The `documents` row that triggered this
+     *                                                      request, when it was a fresh upload; null
+     *                                                      on a normal pre-visit briefing request.
      * @param list<DocumentToExtract> $unextractedDocuments Documents attached to this patient that
      *                                                      have NO matching D14 cache entry. Empty
      *                                                      list means every doc has cached facts and
      *                                                      the extractor handoff is logged but
      *                                                      becomes a no-op (RoutingDecision::EXTRACTION_ALL_CACHED).
-     * @param bool                  $hasAbnormalChartLabs True if the EvidenceAssembler-fetched lab
-     *                                                    results include at least one row with a
-     *                                                    non-null `abnormal` flag (H/L/HH/LL etc.)
-     *                                                    OR the freshly extracted lab PDF contains
-     *                                                    an `abnormal_flag` per the lab_pdf schema.
+     * @param bool                    $hasAbnormalChartLabs True if the EvidenceAssembler-fetched lab
+     *                                                      results include at least one row with a
+     *                                                      non-null `abnormal` flag (H/L/HH/LL etc.)
+     *                                                      OR the freshly extracted lab PDF contains
+     *                                                      an `abnormal_flag` per the lab_pdf schema.
+     * @param ?VerifiedBundle          $verifiedBundle       W1 verified evidence bundle for this
+     *                                                      patient, when available. Supplied by the
+     *                                                      AJAX layer when the W1 briefing context
+     *                                                      is present. Null means the critic will
+     *                                                      skip validation and return a pass-through
+     *                                                      verdict (logging a WARNING). Default null
+     *                                                      keeps all existing callers compatible.
      */
     public function __construct(
         public int $pid,
@@ -53,6 +62,7 @@ final readonly class SupervisorContext
         public ?int $justUploadedDocId,
         public array $unextractedDocuments,
         public bool $hasAbnormalChartLabs,
+        public ?VerifiedBundle $verifiedBundle = null,
     ) {
         if ($pid <= 0) {
             throw new \DomainException('SupervisorContext: pid must be positive');

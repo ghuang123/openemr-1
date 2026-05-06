@@ -45,6 +45,7 @@ use OpenEMR\Tests\Isolated\ClinicalCoPilot\W2\FakeDocumentExtractorClient;
 use OpenEMR\Tests\Isolated\ClinicalCoPilot\W2\InMemoryExtractionCache;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
+use RuntimeException;
 
 final class AttachAndExtractServiceTest extends TestCase
 {
@@ -218,6 +219,139 @@ final class AttachAndExtractServiceTest extends TestCase
 
         $this->expectException(\DomainException::class);
         $service->run(self::DOC_ID, self::PID, 'nonsense_doc_type');
+    }
+
+    // -----------------------------------------------------------------------
+    // Supervisor-path tests (Task 5)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Test 1 (Task 5): Without a supervisor, the direct extractor path is used.
+     * Verifies backwards-compatibility — the supervisor field is null by default.
+     */
+    public function testWithoutSupervisor_DirectExtractorPathWorks(): void
+    {
+        $abs = $this->writeFixture('p30-direct.pdf', "%PDF-1.4 fake bytes");
+
+        $locator = new FakePatientDocumentLocator();
+        $locator->register(new PatientDocumentDescriptor(
+            documentId: self::DOC_ID,
+            foreignId:  self::PID,
+            filename:   'p30-direct.pdf',
+            absolutePath: $abs,
+            uploadedAt: '2026-05-04 12:00:00',
+        ));
+
+        $fakeLlm = new FakeDocumentExtractorClient(payload: $this->validLabPdfPayload());
+        $service = new AttachAndExtractService(
+            $locator,
+            $this->makeExtractor($fakeLlm, new InMemoryExtractionCache()),
+            new NullLogger(),
+            // No supervisor — direct path.
+        );
+
+        $result = $service->run(self::DOC_ID, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF);
+
+        self::assertTrue($result['ok']);
+        self::assertSame(self::DOC_ID, $result['document_id']);
+        self::assertSame(1, $fakeLlm->getCallCount(), 'Direct path must invoke the LLM once');
+    }
+
+    /**
+     * Test 2 (Task 5): With a supervisor, run() calls supervisor.run() and returns
+     * a mapped response shape from the SupervisorRunResult.
+     */
+    public function testWithSupervisor_CallsSupervisorAndReturnsMappedShape(): void
+    {
+        $abs = $this->writeFixture('p30-supervised.pdf', "%PDF-1.4 supervisor test bytes");
+
+        $locator = new FakePatientDocumentLocator();
+        $locator->register(new PatientDocumentDescriptor(
+            documentId: self::DOC_ID,
+            foreignId:  self::PID,
+            filename:   'p30-supervised.pdf',
+            absolutePath: $abs,
+            uploadedAt: '2026-05-04 12:00:00',
+        ));
+
+        // Build a fake ExtractedFacts the FakeIntakeExtractor will return.
+        $facts = $this->makeFakeExtractedFacts(self::DOC_ID, factCount: 3, cacheHit: false);
+        $supervisor = FakeSupervisor::build(extractedFacts: [$facts]);
+
+        $service = new AttachAndExtractService(
+            $locator,
+            $this->makeExtractor(new FakeDocumentExtractorClient(payload: $this->validLabPdfPayload()), new InMemoryExtractionCache()),
+            new NullLogger(),
+            $supervisor,
+        );
+
+        $result = $service->run(self::DOC_ID, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF);
+
+        self::assertTrue($result['ok']);
+        self::assertSame(self::DOC_ID, $result['document_id']);
+        self::assertSame(ExtractedFacts::DOC_TYPE_LAB_PDF, $result['doc_type']);
+        // fact_count comes from the supervisor's extracted facts.
+        self::assertSame(3, $result['fact_count'], 'Supervisor path must map fact_count from SupervisorRunResult');
+        self::assertFalse($result['cache_hit']);
+        self::assertFalse($result['has_ambiguity']);
+    }
+
+    /**
+     * Test 3 (Task 5): Supervisor failure surfaces as a generic RuntimeException
+     * with no PHI in the message — the AJAX layer maps this to a generic 500.
+     */
+    public function testWithSupervisor_SupervisorFailureSurfacesAsGenericError(): void
+    {
+        $abs = $this->writeFixture('p30-fail.pdf', "%PDF-1.4 failure test bytes");
+
+        $locator = new FakePatientDocumentLocator();
+        $locator->register(new PatientDocumentDescriptor(
+            documentId: self::DOC_ID,
+            foreignId:  self::PID,
+            filename:   'p30-fail.pdf',
+            absolutePath: $abs,
+            uploadedAt: '2026-05-04 12:00:00',
+        ));
+
+        // Build a supervisor with an empty queue — FakeIntakeExtractor will
+        // throw CoPilotException (queue exhausted) which the service collapses
+        // to a generic RuntimeException.
+        $supervisor = FakeSupervisor::build(extractedFacts: []);
+
+        $service = new AttachAndExtractService(
+            $locator,
+            $this->makeExtractor(new FakeDocumentExtractorClient(payload: $this->validLabPdfPayload()), new InMemoryExtractionCache()),
+            new NullLogger(),
+            $supervisor,
+        );
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessageMatches('/Supervisor pipeline failed/i');
+        $service->run(self::DOC_ID, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF);
+    }
+
+    private function makeFakeExtractedFacts(
+        int $documentId,
+        int $factCount = 1,
+        bool $cacheHit = false,
+        bool $hasAmbiguity = false,
+    ): ExtractedFacts {
+        return new ExtractedFacts(
+            docType:       ExtractedFacts::DOC_TYPE_LAB_PDF,
+            sourceDocHash: str_repeat('a', 64),
+            documentId:    $documentId,
+            payload:       ['tests' => []],
+            promptVersion: 'v1',
+            modelId:       'fake-sonnet-4-6',
+            extractedAt:   new \DateTimeImmutable('2026-05-04T12:00:00Z'),
+            cacheHit:      $cacheHit,
+            inputTokens:   500,
+            outputTokens:  200,
+            latencyMs:     50.0,
+            costUsd:       0.001,
+            factCount:     $factCount,
+            hasAmbiguity:  $hasAmbiguity,
+        );
     }
 
     private function makeExtractor(FakeDocumentExtractorClient $llm, InMemoryExtractionCache $cache): IntakeExtractor
