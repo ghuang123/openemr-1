@@ -111,6 +111,21 @@ INSERT IGNORE INTO documents (
 );
 INSERT IGNORE INTO categories_to_documents (category_id, document_id) VALUES (4, 30004);
 
+-- p37-bailey-lipid-followup.pdf (doc_type=lab_pdf, sha256=040ea7074866...)
+-- NOTE: extracted_facts row intentionally ABSENT — surfaces as HAS_NEW for the
+-- Tuesday MVP demo; live extraction proves the W2 ingestion path against an
+-- unextracted PDF.
+INSERT IGNORE INTO documents (
+    id, type, size, date, url, mimetype, owner, foreign_id,
+    docdate, hash, list_id, storagemethod, path_depth, encrypted,
+    name, deleted
+) VALUES (
+    30007, 'file_url', 31568, NOW(), 'file:///copilot-demo-fixtures/p37-bailey-lipid-followup.pdf', 'application/pdf', 1, @bailey_pid,
+    CURDATE(), '040ea7074866f8068db18b15072fed0628ec3f3bf313efa50737c19aa29db015', 0, 0, 1, 0,
+    'p37-bailey-lipid-followup.pdf', 0
+);
+INSERT IGNORE INTO categories_to_documents (category_id, document_id) VALUES (2, 30007);
+
 -- p39-bergstrom-immunization.pdf (doc_type=lab_pdf, sha256=5ad50021273a...)
 INSERT IGNORE INTO documents (
     id, type, size, date, url, mimetype, owner, foreign_id,
