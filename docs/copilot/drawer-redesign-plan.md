@@ -1,8 +1,32 @@
-# Co-Pilot Drawer Redesign v3 — Plan
+# Co-Pilot Drawer Redesign — Plan (v4-current)
 
-**Source design:** `Patient Dashboard Port.html` v3 from design package `e2eCwWLe1wT05UuP7hMhNQ`. Co-Pilot artboard re-read 2026-05-06.
+**Latest design source:** `Patient Dashboard Port.html` v4 from design package `MwuG-GKM_hOFlk4NL5c6pA`. Co-Pilot artboards re-read 2026-05-06.
 
-**This plan supersedes** `2026-05-06-copilot-drawer-redesign.md` once you sign off on the contracts below. Until then, only the indigo-CSS + tab-shell scaffolding (commit `6d2d5dca2` on `feat/copilot-drawer-redesign`) has landed; nothing else has been built.
+## v4 deltas (vs v3) — scribe area only
+
+| | v3 → v4 |
+|---|---|
+| Mic placement | Pill in toolbar above input → **dedicated card** with title "Ambient scribe" + subtitle "Captures the visit and drafts a note. Patient consent required." |
+| Composer | Visually entangled with mic state → **clean** (textarea + Send only, no recording state inline) |
+| Transcript display | Implied (no inline view) → **inline collapsible drawer** below scribe card, with "Show transcription" / "Hide transcription" toggle |
+| Transcript actions | New: **Copy** + **Open in note** buttons |
+| New artboard | `copilot-transcript-open` — "transcript drawer expanded (post-visit review)" |
+| New CoPilot state | `hasTranscript` (post-stop, transcript captured but session ended) |
+| Sample transcript format | `[MM:SS] Speaker: text` (e.g. `[00:09] Lekisha: Mostly okay…`) |
+
+Brief me / Top Risk / Med Adherence answer renderers **unchanged** — §3 edge case catalog still valid.
+
+## Locked decisions (Grace 2026-05-06)
+
+| | Decision |
+|---|---|
+| Q1 — chip set | **5 chips:** Brief me · Medications + adherence · Lab trend · Top clinical risk · Safe to prescribe (Off-topic cut) |
+| Q2 — voice surfaces | Voice insights + Q&A render as **chat bubbles post-stop**; transcript via inline drawer |
+| Q3 — insight + Q&A timing | Run **post-stop only**, not during the session. Requires backend change (drop 60s polling, add post-stop batch generation) |
+| Q4 — answer fidelity | **Hybrid:** Brief me uses Path A (full structured cards, zero new backend); Top Risk / Med Adherence / Lab Trend / Safe-to-prescribe / free-form use Path B (text chat bubble + source pills) for v1. Path A upgrade for the others is v2 work. |
+| Q5 — source pills | Required at bottom of every answer (briefing + clarify) |
+
+**Branch state:** `feat/copilot-drawer-redesign` — tab shell reverted (v3+ has no tabs); indigo design tokens kept; doc commits preserved.
 
 ---
 
