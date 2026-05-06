@@ -358,7 +358,11 @@
             var citation = (fact && fact.citation) || {};
             var chip = document.createElement('button');
             chip.type = 'button';
-            chip.className = 'cp-sources-chip';
+            /* `cp-fact-chip` is the selector V8i's pdf-citation-modal.js listens
+             * for — clicking the chip opens the modal with PDF.js + bbox
+             * highlight on the cited region. `cp-sources-chip` carries our
+             * styling. Both classes are additive. */
+            chip.className = 'cp-sources-chip cp-fact-chip';
 
             var flag = (fact && fact.abnormal_flag) ? String(fact.abnormal_flag) : 'N';
             if (flag === 'H' || flag === 'L' || flag === 'A' || flag === 'B') {
@@ -367,9 +371,11 @@
                 chip.classList.add('cp-sources-chip--critical');
             }
 
-            /* Data attributes — so V8i's pdf-citation-modal.js can hook in. */
+            /* Data attributes — V8i's pdf-citation-modal.js reads these. */
             chip.setAttribute('data-source-type', String(citation.source_type || source.doc_type_guess || ''));
             chip.setAttribute('data-source-id', String(citation.source_id || source.document_id || ''));
+            chip.setAttribute('data-document-id', String(source.document_id || citation.source_id || ''));
+            chip.setAttribute('data-patient-id', String(SourcesController.pid || ''));
             chip.setAttribute('data-page', String(citation.page_or_section || ''));
             chip.setAttribute('data-region', String(citation.field_or_chunk_id || ''));
             chip.setAttribute('data-quote', String(citation.quote_or_value || ''));

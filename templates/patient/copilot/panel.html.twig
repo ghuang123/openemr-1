@@ -13,6 +13,9 @@
 #}
 {# V8c — sources sub-panel asset (additive; W1 styles untouched). #}
 <link rel="stylesheet" href="{{ webroot }}/public/copilot/css/copilot-sources.css?v={{ assetVersion }}">
+
+{# V8i — PDF citation modal (Core req #5: visual bbox overlay on cited region). #}
+<link rel="stylesheet" href="{{ webroot }}/public/copilot/css/pdf-citation-modal.css?v={{ assetVersion }}">
 <style>
 /* ── Co-Pilot Design Tokens ───────────────────────────────────────────── */
 .cp-root {
@@ -5418,3 +5421,41 @@
 })();
 </script>
 <script src="{{ webroot }}/public/copilot/js/copilot-sources.js?v={{ assetVersion }}"></script>
+
+{# V8i — PDF citation modal HTML host. Hidden by default (aria-hidden=true).
+ # pdf-citation-modal.js looks up #cp-citation-modal and the [data-cp-field]
+ # children to populate document-id, page-no, quote, status, pdf-host. #}
+<div id="cp-citation-modal"
+     class="cp-citation-modal"
+     role="dialog"
+     aria-modal="true"
+     aria-labelledby="cp-citation-modal-title"
+     aria-hidden="true"
+     hidden>
+    <div class="cp-citation-modal__backdrop" data-cp-citation-close></div>
+    <div class="cp-citation-modal__sheet" role="document">
+        <header class="cp-citation-modal__header">
+            <div class="cp-citation-modal__heading">
+                <p id="cp-citation-modal-title" class="cp-citation-modal__title">Source citation</p>
+                <p class="cp-citation-modal__sub">
+                    Document <span data-cp-field="document-id">—</span>
+                    &middot; Page <span data-cp-field="page-no">—</span>
+                </p>
+            </div>
+            <button type="button"
+                    class="cp-citation-modal__close"
+                    data-cp-citation-close
+                    aria-label="Close citation viewer">&times;</button>
+        </header>
+        <div class="cp-citation-modal__quote">
+            &ldquo;<span data-cp-field="quote">—</span>&rdquo;
+        </div>
+        <div class="cp-citation-modal__status" data-cp-field="status" role="status" aria-live="polite">
+            Loading PDF&hellip;
+        </div>
+        <div class="cp-citation-modal__pdf-host" data-cp-field="pdf-host"></div>
+    </div>
+</div>
+
+<script src="{{ webroot }}/public/copilot/js/pdf-bbox-mapper.js?v={{ assetVersion }}"></script>
+<script src="{{ webroot }}/public/copilot/js/pdf-citation-modal.js?v={{ assetVersion }}"></script>
