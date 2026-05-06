@@ -84,6 +84,21 @@ INSERT IGNORE INTO documents (
 );
 INSERT IGNORE INTO categories_to_documents (category_id, document_id) VALUES (4, 30002);
 
+-- p30-bosco-a1c-glucose.pdf (doc_type=lab_pdf, sha256=6f502011031a...)
+-- NOTE: extracted_facts row intentionally ABSENT — surfaces as HAS_NEW for
+-- the Tuesday MVP demo so the live extract-and-cite click works on tape.
+-- Synthetic Quest-style report: glucose 108[H], A1c 5.9[H], HOMA-IR 4.9[H].
+INSERT IGNORE INTO documents (
+    id, type, size, date, url, mimetype, owner, foreign_id,
+    docdate, hash, list_id, storagemethod, path_depth, encrypted,
+    name, deleted
+) VALUES (
+    30008, 'file_url', 4490, NOW(), 'file:///copilot-demo-fixtures/p30-bosco-a1c-glucose.pdf', 'application/pdf', 1, @bosco_pid,
+    CURDATE(), '6f502011031a54579406bac429f76107c7f418e0a85ac763485f2f39e9fb8c74', 0, 0, 1, 0,
+    'p30-bosco-a1c-glucose.pdf', 0
+);
+INSERT IGNORE INTO categories_to_documents (category_id, document_id) VALUES (2, 30008);
+
 -- p37-bailey-cmp.pdf (doc_type=lab_pdf, sha256=2ae288a6462c...)
 -- NOTE: extracted_facts row intentionally ABSENT for this document.
 -- This makes p37-bailey-cmp.pdf show HAS_NEW in the sources drawer,
