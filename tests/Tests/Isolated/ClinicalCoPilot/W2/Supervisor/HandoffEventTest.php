@@ -96,9 +96,10 @@ final class HandoffEventTest extends TestCase
 
     public function testRoutingDecisionEnumExhaustivelyMapsToCanonicalChildSpan(): void
     {
-        // Documentary test: every case maps cleanly to one of the three
-        // canonical child span names defined in W2_ARCHITECTURE.md §5.
-        $allowed = ['w2.extractor', 'w2.retriever', 'w2.synthesis'];
+        // Documentary test: every case maps cleanly to one of the four
+        // canonical child span names defined in W2_ARCHITECTURE.md §5
+        // (extractor, retriever, synthesis, critic).
+        $allowed = ['w2.extractor', 'w2.retriever', 'w2.synthesis', 'w2.critic'];
         foreach (RoutingDecision::cases() as $case) {
             self::assertContains(
                 $case->childSpanName(),
