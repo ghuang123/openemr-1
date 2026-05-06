@@ -35,6 +35,7 @@ namespace OpenEMR\ClinicalCoPilot\W2\Critic;
 
 use OpenEMR\ClinicalCoPilot\Validation\PostGenerationValidator;
 use OpenEMR\ClinicalCoPilot\Validation\ValidationViolation;
+use OpenEMR\ClinicalCoPilot\W2\Http\SourceListService;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\SupervisorContext;
 use OpenEMR\ClinicalCoPilot\W2\Synthesis\SynthesisResult;
 use Psr\Log\LoggerInterface;
@@ -77,8 +78,10 @@ final readonly class CriticAdapter implements CriticPort
         // Pass-through: the validator requires a VerifiedBundle for its flag-
         // based rules. Without one, critic cannot run — log and pass through.
         if ($context->verifiedBundle === null) {
+            // D12 PHI discipline: hash the pid before placing it in the log
+            // context — raw patient IDs must never appear in log entries.
             $this->logger->warning('ClinicalCoPilot W2: CriticAdapter skipping validation — no VerifiedBundle in SupervisorContext', [
-                'pid' => $context->pid,
+                'pid_hash' => SourceListService::pidHash($context->pid),
             ]);
             return new CriticVerdict(
                 passed: true,

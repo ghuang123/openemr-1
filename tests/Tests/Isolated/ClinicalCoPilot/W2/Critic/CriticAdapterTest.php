@@ -27,6 +27,7 @@ use OpenEMR\ClinicalCoPilot\Validation\ViolationKind;
 use OpenEMR\ClinicalCoPilot\Verification\VerificationLayer;
 use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
 use OpenEMR\ClinicalCoPilot\W2\Critic\CriticAdapter;
+use OpenEMR\ClinicalCoPilot\W2\Http\SourceListService;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\DocumentToExtract;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\SupervisorContext;
 use OpenEMR\ClinicalCoPilot\W2\Synthesis\SynthesisResult;
@@ -101,6 +102,9 @@ final class CriticAdapterTest extends TestCase
     /**
      * Case 3: SupervisorContext has no VerifiedBundle → critic returns a
      * pass-through verdict (passed=true) and emits a WARNING to the logger.
+     *
+     * D12 assertion: the log context must contain `pid_hash` (SHA-256 prefix)
+     * and must NOT contain the raw `pid` key — per D12 PHI discipline.
      */
     public function testMissingBundle_PassThroughWithWarningLog(): void
     {
@@ -108,16 +112,20 @@ final class CriticAdapterTest extends TestCase
             /** @var list<string> */
             public array $warnings = [];
 
+            /** @var list<array<string, mixed>> */
+            public array $warningContexts = [];
+
             public function log(mixed $level, string|\Stringable $message, array $context = []): void
             {
                 if ($level === 'warning') {
-                    $this->warnings[] = (string) $message;
+                    $this->warnings[]        = (string) $message;
+                    $this->warningContexts[] = $context;
                 }
             }
         };
 
         $adapter  = new CriticAdapter($this->validator, $captureLogger);
-        // Context has no VerifiedBundle (default null).
+        // Context has no VerifiedBundle (default null). pid=42 per makeContext().
         $context  = $this->makeContext(bundle: null);
         $synthesis = $this->makeSynthesis('BP 145/90 today — this would fail if bundle were present.');
 
@@ -130,6 +138,20 @@ final class CriticAdapterTest extends TestCase
         self::assertNotEmpty($captureLogger->warnings, 'A WARNING must be logged when bundle is absent');
         $warnText = implode(' ', $captureLogger->warnings);
         self::assertStringContainsStringIgnoringCase('VerifiedBundle', $warnText, 'Warning must mention VerifiedBundle');
+
+        // D12: log context must contain pid_hash, NOT raw pid.
+        self::assertNotEmpty($captureLogger->warningContexts, 'Warning context must be captured');
+        $logCtx = $captureLogger->warningContexts[0];
+
+        self::assertArrayHasKey('pid_hash', $logCtx, 'D12: log context must contain pid_hash');
+        self::assertArrayNotHasKey('pid', $logCtx, 'D12: raw pid must NOT appear in log context');
+
+        // pid=42, SHA-256 of "42" prefix (first 12 hex chars).
+        $expectedHash = SourceListService::pidHash(42);
+        self::assertSame($expectedHash, $logCtx['pid_hash'], 'pid_hash must match SourceListService::pidHash(42)');
+
+        // Sanity-check: the hash is a 12-char hex string (48-bit prefix).
+        self::assertMatchesRegularExpression('/^[0-9a-f]{12}$/', $logCtx['pid_hash'], 'pid_hash must be 12 hex chars');
     }
 
     // -------------------------------------------------------------------------
