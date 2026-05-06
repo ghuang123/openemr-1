@@ -508,6 +508,101 @@ final class CoPilotW2SupervisorTest extends TestCase
     }
 
     /**
+     * Task 1 — explicit parent-child linkage.
+     *
+     * Every worker span produced by the supervisor (w2.extractor, w2.retriever,
+     * w2.synthesis, w2.critic) MUST have parentName === 'w2.supervisor'. The
+     * supervisor itself (w2.supervisor) MUST have parentName === null.
+     *
+     * This test exhausts both routing sub-paths (retrieval fires vs. skipped) to
+     * confirm that the wrapping pattern `trace('w2.supervisor', fn() => dispatch())`
+     * makes w2.supervisor current during ALL worker trace() calls regardless of
+     * which RoutingDecision branch is taken.
+     */
+    public function testAllWorkerSpansAreDirectChildrenOfSupervisorSpan(): void
+    {
+        // Sub-test A: retrieval fires (doctor question present).
+        $extractorA  = new FakeIntakeExtractor([$this->normalLabFacts()]);
+        $retrieverA  = new FakeEvidenceRetriever([
+            ['id' => 'chunk-1', 'chunk_text' => '...', 'source' => 'USPSTF', 'score' => 0.88],
+        ]);
+        $synthA      = new FakeBriefingSynthesizer();
+        $observerA   = new SpyObservabilityService();
+
+        $this->makeSupervisor($extractorA, $retrieverA, $synthA, $observerA)->run(
+            new SupervisorContext(
+                pid: 42,
+                doctorQuestion: 'Should we adjust her statin?',
+                justUploadedDocId: null,
+                unextractedDocuments: [
+                    new DocumentToExtract('/tmp/p.pdf', ExtractedFacts::DOC_TYPE_LAB_PDF, 9001),
+                ],
+                hasAbnormalChartLabs: false,
+            )
+        );
+
+        // w2.supervisor has no parent (it IS the root span for the run).
+        $supervisorSpansA = $observerA->spansByName('w2.supervisor');
+        self::assertCount(1, $supervisorSpansA, 'Exactly one w2.supervisor span per run');
+        self::assertNull(
+            $supervisorSpansA[0]->parentName,
+            'w2.supervisor must have no parent — it is the root span for a supervisor run',
+        );
+
+        // Every span that is NOT w2.supervisor must have parentName === 'w2.supervisor'.
+        foreach ($observerA->spans() as $span) {
+            if ($span->name === 'w2.supervisor') {
+                continue;
+            }
+            self::assertSame(
+                'w2.supervisor',
+                $span->parentName,
+                sprintf(
+                    'Worker span "%s" must have parentName === "w2.supervisor"; got "%s"',
+                    $span->name,
+                    $span->parentName ?? 'null',
+                ),
+            );
+        }
+
+        // Sub-test B: retrieval skipped (no abnormal, no question).
+        $extractorB  = new FakeIntakeExtractor([$this->normalLabFacts()]);
+        $retrieverB  = new FakeEvidenceRetriever();
+        $synthB      = new FakeBriefingSynthesizer();
+        $observerB   = new SpyObservabilityService();
+
+        $this->makeSupervisor($extractorB, $retrieverB, $synthB, $observerB)->run(
+            new SupervisorContext(
+                pid: 42,
+                doctorQuestion: null,
+                justUploadedDocId: null,
+                unextractedDocuments: [
+                    new DocumentToExtract('/tmp/p.pdf', ExtractedFacts::DOC_TYPE_LAB_PDF, 9002),
+                ],
+                hasAbnormalChartLabs: false,
+            )
+        );
+
+        $supervisorSpansB = $observerB->spansByName('w2.supervisor');
+        self::assertCount(1, $supervisorSpansB);
+        self::assertNull($supervisorSpansB[0]->parentName);
+
+        foreach ($observerB->spans() as $span) {
+            if ($span->name === 'w2.supervisor') {
+                continue;
+            }
+            self::assertSame(
+                'w2.supervisor',
+                $span->parentName,
+                sprintf(
+                    'Skipped-retrieval path: worker span "%s" must still be a direct child of w2.supervisor',
+                    $span->name,
+                ),
+            );
+        }
+    }
+
+    /**
      * Code-review verification: this class must not contain any `while`
      * loops in its routing implementation. The test uses reflection rather
      * than grep so the assertion stays accurate when files move.
