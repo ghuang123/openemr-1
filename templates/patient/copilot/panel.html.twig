@@ -1985,27 +1985,75 @@
     <div class="cp-panel-body" id="cp-panel-body">
 
         {# State: pre-generate (session loading or session ready) #}
+        {# Drawer redesign v4 — empty state with 5 starter chips.
+         # Replaces the legacy single "Generate Briefing" CTA. The "Brief me"
+         # chip routes to the existing /briefing endpoint via _startBriefing();
+         # the other four route through _sendStarterClarify() (Path B chat
+         # bubble for v1; Path A structured cards is a v2 upgrade).
+         #
+         # The legacy #cp-generate-btn is preserved as a hidden element so
+         # JS handlers that reference it (CP._bindEvents, CP._startBriefing)
+         # continue to bind without errors. Tasks that reach Phase 4 will
+         # remove the hidden button entirely once all callers route through
+         # the starter dispatch. #}
         <div id="cp-state-pregen">
-            <div class="cp-pregen">
-                <svg class="cp-pregen-icon" viewBox="0 0 48 48" fill="none" aria-hidden="true">
-                    <circle cx="24" cy="24" r="22" stroke="currentColor" stroke-width="2"/>
-                    <path d="M16 24h16M24 16v16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-                </svg>
-                <p class="cp-pregen-heading">Pre-Visit Briefing</p>
-                <p class="cp-pregen-description">
-                    Generates a chart-grounded clinical summary grounded in this
-                    patient&#8217;s verified record. No diagnostic suggestions are made.
+            <div class="cp-empty-state">
+                <h2 class="cp-empty-heading display">What can I help you with?</h2>
+                <p class="cp-empty-description">
+                    I have access to {{ patientName }}&#8217;s chart, encounter history, labs, and uploaded documents.
+                    Pick a starter or type your own question.
                 </p>
-                <button id="cp-generate-btn"
-                        class="cp-btn-primary"
-                        type="button"
-                        disabled>
-                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                        <path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-                    </svg>
-                    Generate Briefing
-                </button>
+                <div class="cp-starter-grid" role="list">
+                    <button type="button" role="listitem"
+                            class="cp-starter cp-starter--primary"
+                            data-cp-starter="brief">
+                        <span class="cp-starter-icon" aria-hidden="true">✦</span>
+                        <span class="cp-starter-text">
+                            <span class="cp-starter-label">Brief me on this patient</span>
+                            <span class="cp-starter-sub">Pre-visit summary in 90 seconds</span>
+                        </span>
+                        <span class="cp-starter-arrow" aria-hidden="true">→</span>
+                    </button>
+                    <button type="button" role="listitem"
+                            class="cp-starter"
+                            data-cp-starter="meds_adherence">
+                        <span class="cp-starter-icon" aria-hidden="true">💊</span>
+                        <span class="cp-starter-text">
+                            <span class="cp-starter-label">Medications + adherence</span>
+                        </span>
+                        <span class="cp-starter-arrow" aria-hidden="true">→</span>
+                    </button>
+                    <button type="button" role="listitem"
+                            class="cp-starter"
+                            data-cp-starter="lab_trend">
+                        <span class="cp-starter-icon" aria-hidden="true">📈</span>
+                        <span class="cp-starter-text">
+                            <span class="cp-starter-label">Lab trend</span>
+                        </span>
+                        <span class="cp-starter-arrow" aria-hidden="true">→</span>
+                    </button>
+                    <button type="button" role="listitem"
+                            class="cp-starter"
+                            data-cp-starter="top_risk">
+                        <span class="cp-starter-icon" aria-hidden="true">⚠</span>
+                        <span class="cp-starter-text">
+                            <span class="cp-starter-label">Top clinical risk</span>
+                        </span>
+                        <span class="cp-starter-arrow" aria-hidden="true">→</span>
+                    </button>
+                    <button type="button" role="listitem"
+                            class="cp-starter"
+                            data-cp-starter="safe_prescribe">
+                        <span class="cp-starter-icon" aria-hidden="true">🚫</span>
+                        <span class="cp-starter-text">
+                            <span class="cp-starter-label">Safe to prescribe&hellip;</span>
+                        </span>
+                        <span class="cp-starter-arrow" aria-hidden="true">→</span>
+                    </button>
+                </div>
             </div>
+            {# Legacy CTA kept as hidden no-op so existing CP.$generateBtn binding survives. #}
+            <button id="cp-generate-btn" type="button" disabled hidden aria-hidden="true"></button>
         </div>
 
         {# State: loading #}
@@ -2521,6 +2569,22 @@
             e.preventDefault();
             var q = $.trim(CP.$clarifyInput.val());
             if (q.length > 0) { CP._sendClarify(q); }
+        });
+
+        /* Drawer redesign — starter chip dispatch (empty-state grid).
+         * v1 wires only the "brief" chip to the existing /briefing path.
+         * The other four (meds_adherence / lab_trend / top_risk /
+         * safe_prescribe) become functional in a follow-up commit once the
+         * chat-bubble renderer + _sendStarterClarify method are in place. */
+        $(document).on('click.copilot', '[data-cp-starter]', function () {
+            var kind = $(this).attr('data-cp-starter');
+            if (kind === 'brief') {
+                CP._startBriefing();
+                return;
+            }
+            // TODO: wire meds_adherence / lab_trend / top_risk / safe_prescribe
+            // in the next commit (Phase 1 step 7 — Path B chat-bubble renderer).
+            console.info('[copilot] starter not yet wired:', kind);
         });
 
         /* Keyboard support */
