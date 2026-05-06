@@ -69,13 +69,22 @@ use OpenEMR\ClinicalCoPilot\Validation\PostGenerationValidator;
 use OpenEMR\ClinicalCoPilot\Verification\VerificationLayer;
 use OpenEMR\ClinicalCoPilot\VisitCapture\TranscriptPersistenceService;
 use OpenEMR\ClinicalCoPilot\W2\Cache\ExtractionCache;
+use OpenEMR\ClinicalCoPilot\W2\Critic\CriticAdapter;
 use OpenEMR\ClinicalCoPilot\W2\Http\AttachAndExtractService;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentLocator;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentNotFoundException;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentOwnershipException;
 use OpenEMR\ClinicalCoPilot\W2\Http\SourceListService;
+use OpenEMR\ClinicalCoPilot\W2\Retrieval\AnthropicRerankerClientAdapter;
+use OpenEMR\ClinicalCoPilot\W2\Retrieval\BM25Retriever;
+use OpenEMR\ClinicalCoPilot\W2\Retrieval\EvidenceRetrieverWorker;
+use OpenEMR\ClinicalCoPilot\W2\Retrieval\HaikuReranker;
 use OpenEMR\ClinicalCoPilot\W2\Schema\JsonSchemaValidator;
 use OpenEMR\ClinicalCoPilot\W2\Schema\SchemaLoader;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\CoPilotW2Supervisor;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrieverAdapter;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\IntakeExtractorAdapter;
+use OpenEMR\ClinicalCoPilot\W2\Synthesis\CoPilotSynthesizerAdapter;
 use OpenEMR\ClinicalCoPilot\W2\Worker\IntakeExtractor;
 use OpenEMR\Common\Acl\AclMain;
 use OpenEMR\Common\Crypto\CryptoGen;
@@ -1689,16 +1698,56 @@ try {
                 /** @var array<string, mixed> $payload */
                 $payload = $extractObs->trace(
                     'w2.ajax.attach_and_extract',
-                    static function () use ($logger, $documentId, $pid, $docType, $apiKey, $llmModel, $llmBaseUrl): array {
+                    static function () use ($logger, $documentId, $pid, $docType, $apiKey, $llmModel, $llmBaseUrl, $extractObs): array {
                         $locator   = new PatientDocumentLocator();
                         $extractor = new IntakeExtractor(
-                            anthropic:   new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
+                            anthropic:    new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
                             schemaLoader: new SchemaLoader(dirname(__DIR__, 3) . '/schemas'),
-                            validator:   new JsonSchemaValidator(),
-                            cache:       new ExtractionCache($logger),
-                            logger:      $logger,
+                            validator:    new JsonSchemaValidator(),
+                            cache:        new ExtractionCache($logger),
+                            logger:       $logger,
                         );
-                        $service = new AttachAndExtractService($locator, $extractor, $logger);
+
+                        // Build the W2 supervisor with all four nodes:
+                        //   1. IntakeExtractor (extraction → cache-or-LLM)
+                        //   2. EvidenceRetrieverWorker (BM25 + Haiku rerank)
+                        //   3. CoPilotSynthesizerAdapter (LLM synthesis from facts)
+                        //   4. CriticAdapter (deterministic PostGenerationValidator)
+                        //
+                        // Haiku is used for the rerank pass; the primary model ($llmModel)
+                        // is used for extraction and synthesis. A separate AnthropicClient
+                        // instance with 'claude-haiku-4-5' is wired into HaikuReranker so
+                        // the D16 cap accounting remains accurate (Haiku ≠ primary model slot).
+                        $haikuClient = new AnthropicRerankerClientAdapter(
+                            new AnthropicClient($apiKey, $logger, 'claude-haiku-4-5', $llmBaseUrl)
+                        );
+                        $retrieverWorker = new EvidenceRetrieverWorker(
+                            bm25:     new BM25Retriever([]),
+                            reranker: new HaikuReranker($haikuClient, $logger),
+                            logger:   $logger,
+                        );
+                        $supervisor = new CoPilotW2Supervisor(
+                            extractor:     new IntakeExtractorAdapter($extractor),
+                            retriever:     new EvidenceRetrieverAdapter($retrieverWorker),
+                            synthesizer:   new CoPilotSynthesizerAdapter(
+                                new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
+                                $logger,
+                            ),
+                            observability: $extractObs,
+                            logger:        $logger,
+                            clock:         new class implements ClockInterface {
+                                public function now(): \DateTimeImmutable
+                                {
+                                    return new \DateTimeImmutable();
+                                }
+                            },
+                            critic:        new CriticAdapter(
+                                new PostGenerationValidator($logger),
+                                $logger,
+                            ),
+                        );
+
+                        $service = new AttachAndExtractService($locator, $extractor, $logger, $supervisor);
                         return $service->run($documentId, $pid, $docType);
                     },
                     [
