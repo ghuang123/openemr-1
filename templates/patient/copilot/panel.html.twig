@@ -3159,14 +3159,23 @@
         if (CP._voiceSessionMaxTimer) { clearTimeout(CP._voiceSessionMaxTimer); CP._voiceSessionMaxTimer = null; }
         if (CP.$insightRailPoll) { CP.$insightRailPoll.text(''); }
 
+        console.log('[copilot voice-scribe] Stop: sessionId=%s voiceScribeEnabled=%s', stoppingSessionId, !!CP._voiceScribeEnabled);
         if (stoppingSessionId && CP._voiceScribeEnabled) {
             /* Delay the generate by ~2.5s so the in-flight final chunk —    */
             /* MediaRecorder.stop() above triggers an async ondataavailable  */
             /* + Whisper roundtrip — has time to land in the transcript      */
             /* before the LLM reads it. Then load again so the rail          */
             /* repopulates without a refresh.                                */
-            setTimeout(function () { CP._voiceGenerateInsights(stoppingSessionId); }, 2500);
-            setTimeout(function () { CP._voiceLoadInsights(stoppingSessionId); }, 6500);
+            setTimeout(function () {
+                console.log('[copilot voice-scribe] firing _voiceGenerateInsights for sessionId=%s', stoppingSessionId);
+                CP._voiceGenerateInsights(stoppingSessionId);
+            }, 2500);
+            setTimeout(function () {
+                console.log('[copilot voice-scribe] firing _voiceLoadInsights for sessionId=%s', stoppingSessionId);
+                CP._voiceLoadInsights(stoppingSessionId);
+            }, 6500);
+        } else {
+            console.warn('[copilot voice-scribe] Stop: SKIPPING insight pass — sessionId=%s enabled=%s', stoppingSessionId, !!CP._voiceScribeEnabled);
         }
     };
 
@@ -3236,6 +3245,7 @@
             return;
         }
 
+        console.log('[copilot transcript-edit] saving correction sessionId=%s len=%d', sessionIdAtSave, corrected.length);
         $.post(CP.ajaxUrl, {
             csrf_token_form:  CP.csrf,
             action:           'session_record_event',
@@ -3244,8 +3254,10 @@
             event_type:       'transcript_correction',
             content:          corrected,
             source_timestamp: new Date().toISOString()
-        }).fail(function () {
-            console.warn('[copilot transcript-edit] failed to persist transcript correction');
+        }).done(function (resp) {
+            console.log('[copilot transcript-edit] save →', resp);
+        }).fail(function (xhr) {
+            console.warn('[copilot transcript-edit] failed to persist transcript correction', xhr.status, xhr.responseText && xhr.responseText.slice(0, 200));
             /* Show a non-blocking warning near the edit button */
             var $errFlash = $('<span class="cp-transcript-edit-status cp-transcript-edit-status--err">').text('Save failed — correction kept locally');
             CP.$transcriptEditBtn.after($errFlash);
@@ -3276,7 +3288,10 @@
     };
 
     CP._voiceGenerateInsights = function (sessionId) {
-        if (CP._voiceInsightInFlight) { return; }
+        if (CP._voiceInsightInFlight) {
+            console.warn('[copilot voice-scribe] generate_insights skipped — already in flight');
+            return;
+        }
         CP._voiceInsightInFlight = true;
         $.post(CP.ajaxUrl, {
             csrf_token_form: CP.csrf,
@@ -3284,10 +3299,12 @@
             pid:             CP.pid,
             session_id:      sessionId,
             workflow_session_id: CP._getWorkflowSessionId()
+        }).done(function (resp) {
+            console.log('[copilot voice-scribe] generate_insights →', resp);
         }).always(function () {
             CP._voiceInsightInFlight = false;
-        }).fail(function () {
-            console.warn('[copilot voice-scribe] generate_insights failed');
+        }).fail(function (xhr) {
+            console.warn('[copilot voice-scribe] generate_insights failed', xhr.status, xhr.responseText && xhr.responseText.slice(0, 200));
         });
     };
 
@@ -3298,6 +3315,8 @@
             pid:             CP.pid,
             session_id:      sessionId
         }).done(function (resp) {
+            console.log('[copilot voice-scribe] load → ok=%s insights=%d transcript_events=%d',
+                resp && resp.ok, (resp && resp.insights || []).length, (resp && resp.transcript_events || []).length);
             if (!resp || !resp.ok || !Array.isArray(resp.insights)) { return; }
             CP._renderInsights(resp.insights);
             if (Array.isArray(resp.live_queries)) {
