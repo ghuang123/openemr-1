@@ -90,7 +90,6 @@ use OpenEMR\Common\Acl\AclMain;
 use OpenEMR\Common\Crypto\CryptoGen;
 use OpenEMR\Common\Csrf\CsrfInvalidException;
 use OpenEMR\Common\Csrf\CsrfUtils;
-use OpenEMR\Common\Session\PatientSessionUtil;
 use OpenEMR\Common\Session\SessionWrapperFactory;
 use Psr\Clock\ClockInterface;
 
@@ -1604,7 +1603,8 @@ try {
                 copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
             }
 
-            $sessionPid = PatientSessionUtil::getPid();
+            $rawSessionPid = $session->get('pid');
+            $sessionPid = is_numeric($rawSessionPid) ? (int) $rawSessionPid : 0;
             if ($sessionPid !== $pid) {
                 $logger->warning('W2: list_sources patient mismatch', [
                     'pid_hash'         => SourceListService::pidHash($pid),
@@ -1670,7 +1670,8 @@ try {
                 copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
             }
 
-            $sessionPid = PatientSessionUtil::getPid();
+            $rawSessionPid = $session->get('pid');
+            $sessionPid = is_numeric($rawSessionPid) ? (int) $rawSessionPid : 0;
             if ($sessionPid !== $pid) {
                 $logger->warning('W2: attach_and_extract patient mismatch', [
                     'pid_hash'         => SourceListService::pidHash($pid),
