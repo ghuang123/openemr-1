@@ -491,10 +491,33 @@ final class VoiceScribeService
     /**
      * Returns the persisted transcript text for a session, concatenated in
      * the order the events were recorded. Used to feed InsightGenerator.
+     *
+     * If the doctor saved a `transcript_correction` event via the ✏ Edit
+     * textarea, the latest one supersedes the audio-chunk stream. The
+     * textarea pre-fills with the current _sessionText, so saving means
+     * "this is the corrected full transcript" — not a delta. Concatenating
+     * with chunk content would double-count.
+     *
+     * Mirrors PostVisitSummaryAgent's transcript-source rules so in-visit
+     * insights and post-visit summaries see the same text. Also unblocks
+     * the "paste a script via Edit → Stop → insights" test flow.
      */
     public function getConcatenatedTranscript(string $sessionId): string
     {
         try {
+            // Latest transcript_correction wins, if any.
+            $correction = QueryUtils::fetchSingleValue(
+                'SELECT content FROM copilot_transcript_event'
+                . " WHERE session_id = ? AND event_type = 'transcript_correction'"
+                . ' ORDER BY id DESC LIMIT 1',
+                'content',
+                [$sessionId],
+            );
+            if (is_string($correction) && trim($correction) !== '') {
+                return $correction;
+            }
+
+            // No correction — concatenate the chunk stream as before.
             $rows = QueryUtils::fetchRecords(
                 'SELECT content FROM copilot_transcript_event'
                 . ' WHERE session_id = ?'
