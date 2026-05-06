@@ -672,17 +672,25 @@ final class AnthropicClient implements DocumentExtractorClient
         }
 
         if ($httpCode === 400 || $httpCode === 401 || $httpCode === 403) {
+            // Log the API's error body so we can diagnose. The Anthropic
+            // API returns JSON like {"type":"error","error":{"type":"...","message":"..."}}.
+            // Capping at 1000 chars to keep logs readable; that's enough for
+            // any normal Anthropic error envelope.
+            $errorBody = is_string($rawBody) ? mb_substr($rawBody, 0, 1000) : '';
             $this->logger->error('ClinicalCoPilot: LLM API returned non-retriable error', [
-                'model'     => $this->resolvedModel,
-                'http_code' => $httpCode,
+                'model'      => $this->resolvedModel,
+                'http_code'  => $httpCode,
+                'error_body' => $errorBody,
             ]);
             throw new CoPilotException('LLM API returned HTTP ' . $httpCode);
         }
 
         if ($httpCode !== 200) {
+            $errorBody = is_string($rawBody) ? mb_substr($rawBody, 0, 1000) : '';
             $this->logger->error('ClinicalCoPilot: LLM API returned non-200', [
-                'model'     => $this->resolvedModel,
-                'http_code' => $httpCode,
+                'model'      => $this->resolvedModel,
+                'http_code'  => $httpCode,
+                'error_body' => $errorBody,
             ]);
             throw new CoPilotException('LLM API returned HTTP ' . $httpCode);
         }
