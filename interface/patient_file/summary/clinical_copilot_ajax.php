@@ -112,7 +112,8 @@ function copilot_error(int $code, string $errorCode, string $message, bool $retr
 
 function copilot_check_csrf(): void
 {
-    CsrfUtils::checkCsrfInput(INPUT_POST);
+    $inputType = ($_SERVER['REQUEST_METHOD'] ?? 'POST') === 'GET' ? INPUT_GET : INPUT_POST;
+    CsrfUtils::checkCsrfInput($inputType);
 }
 
 function copilot_normalize_workflow_session_id(?string $workflowSessionId): string
@@ -154,7 +155,10 @@ if (($_POST['action'] ?? '') === 'langfuse_health') {
     }
     try {
         $healthLogger = new Logger('clinical_copilot');
-        $healthLogger->pushHandler(new StreamHandler('php://stderr', Logger::WARNING));
+        $healthLevel = in_array(strtolower((string) getenv('COPILOT_DEBUG_OBSERVABILITY')), ['1', 'true', 'yes', 'on'], true)
+            ? Logger::DEBUG
+            : Logger::WARNING;
+        $healthLogger->pushHandler(new StreamHandler('php://stderr', $healthLevel));
         echo json_encode((new LangfuseObservabilityFactory())->healthProbe($healthLogger));
     } catch (\Throwable) {
         // Defensive: never 500 from this endpoint.
@@ -169,7 +173,7 @@ if (!AclMain::aclCheckCore('patients', 'demo') && !AclMain::aclCheckCore('patien
 
 // Validate patient-level access (IDOR prevention via squad-based authorization).
 // First extract pid early for authorization check before any patient data access.
-$pidForAuth = isset($_POST['pid']) && is_numeric($_POST['pid']) ? (int) $_POST['pid'] : 0;
+$pidForAuth = isset($_REQUEST['pid']) && is_numeric($_REQUEST['pid']) ? (int) $_REQUEST['pid'] : 0;
 if ($pidForAuth > 0) {
     $patientData = getPatientData($pidForAuth, 'squad');
     if (!empty($patientData['squad']) && !AclMain::aclCheckCore('squads', $patientData['squad'])) {
@@ -187,8 +191,19 @@ if ($loggingError !== null) {
     copilot_error(503, 'ERR_LOGGING_UNSAFE', $loggingError);
 }
 
-$action = is_string($_POST['action'] ?? null) ? $_POST['action'] : '';
-$pid    = isset($_POST['pid']) && is_numeric($_POST['pid']) ? (int) $_POST['pid'] : 0;
+$action = is_string($_REQUEST['action'] ?? null) ? $_REQUEST['action'] : '';
+$pid    = isset($_REQUEST['pid']) && is_numeric($_REQUEST['pid']) ? (int) $_REQUEST['pid'] : 0;
+
+// Plumb workflow_session_id through Langfuse so all events for one encounter
+// (briefing + clarify + voice + post-visit) group under one session card in
+// the dashboard. Read once here and stash on the factory before any
+// observability service is built; per-action handlers below already pull
+// the same value into their own attributes.
+LangfuseObservabilityFactory::setCurrentSessionId(
+    is_string($_REQUEST['workflow_session_id'] ?? null) && trim($_REQUEST['workflow_session_id']) !== ''
+        ? trim($_REQUEST['workflow_session_id'])
+        : null
+);
 
 if ($pid <= 0) {
     copilot_error(400, 'ERR_INVALID_PID', 'A positive integer pid is required');
@@ -203,7 +218,10 @@ $clock = new class implements ClockInterface {
 };
 
 $logger    = new Logger('clinical_copilot');
-$logger->pushHandler(new StreamHandler('php://stderr', Logger::WARNING));
+$loggerLevel = in_array(strtolower((string) getenv('COPILOT_DEBUG_OBSERVABILITY')), ['1', 'true', 'yes', 'on'], true)
+    ? Logger::INFO
+    : Logger::WARNING;
+$logger->pushHandler(new StreamHandler('php://stderr', $loggerLevel));
 
 $llmBaseUrl = (string) getenv('COPILOT_LLM_BASE_URL');
 $llmModel   = (string) (getenv('COPILOT_MODEL') ?: '');
@@ -324,7 +342,17 @@ try {
                     ['max_question_chars' => COPILOT_MAX_CLARIFY_QUESTION_CHARS]
                 );
             }
-            echo json_encode($service->clarify($token, $userId, $pid, $question)->toArray());
+            $questionTypeAllowList = [
+                'meds_adherence',
+                'lab_trend',
+                'top_risk',
+                'prescribing_refusal',
+                'out_of_scope',
+                'free_text',
+            ];
+            $rawQuestionType = is_string($_POST['question_type'] ?? null) ? $_POST['question_type'] : '';
+            $questionType    = in_array($rawQuestionType, $questionTypeAllowList, true) ? $rawQuestionType : '';
+            echo json_encode($service->clarify($token, $userId, $pid, $question, $questionType)->toArray());
             break;
 
         // ── Session recording persistence ─────────────────────────────────
@@ -580,6 +608,45 @@ try {
                 }
 
                 $voiceScribe = new VoiceScribeService($logger, new CryptoGen());
+
+                // Drop Whisper hallucinations on silent / near-silent audio
+                // BEFORE persisting. Without this, "Thank you for watching"
+                // and similar YouTube outros leak into the live transcript
+                // drawer (CP._sessionText) and the post-visit insight prompt.
+                // Two independent guards: canonical-phrase exact-match, and
+                // a sub-three-words-on-quiet-audio heuristic.
+                $filterReason = null;
+                if (VoiceScribeService::isWhisperHallucination($sttResult->text)) {
+                    $filterReason = 'hallucination';
+                } elseif (VoiceScribeService::isLikelySilentChunk($sttResult->text, $audioSize)) {
+                    $filterReason = 'silent';
+                }
+
+                if ($filterReason !== null) {
+                    $logger->debug('Copilot voice-scribe chunk dropped', [
+                        'session_id' => $sessionIdIn,
+                        'chunk_seq'  => $chunkSeq,
+                        'reason'     => $filterReason,
+                        'text'       => $sttResult->text,
+                        'audio_size' => $audioSize,
+                    ]);
+                    $sttObs->setCurrentSpanAttributes([
+                        'openemr.copilot.chunk_filtered'        => true,
+                        'openemr.copilot.chunk_filter_reason'   => $filterReason,
+                        'openemr.copilot.chunk_filtered_text'   => $sttResult->text,
+                    ]);
+                    echo json_encode([
+                        'ok' => true,
+                        'event_id' => null,
+                        'text' => '',
+                        'filtered' => true,
+                        'reason' => $filterReason,
+                        'model_id' => $sttResult->modelId,
+                        'latency_ms' => round($sttResult->latencyMs, 1),
+                    ]);
+                    break;
+                }
+
                 $eventId = $voiceScribe->recordTranscribedChunk(
                     $sessionIdIn,
                     $sttResult->text,
@@ -1528,7 +1595,7 @@ try {
                 copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
             }
 
-            $sessionPid = PatientSessionUtil::getPid();
+            $sessionPid = isset($_SESSION['pid']) && is_numeric($_SESSION['pid']) ? (int) $_SESSION['pid'] : 0;
             if ($sessionPid !== $pid) {
                 $logger->warning('W2: list_sources patient mismatch', [
                     'pid_hash'         => SourceListService::pidHash($pid),
@@ -1594,7 +1661,7 @@ try {
                 copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
             }
 
-            $sessionPid = PatientSessionUtil::getPid();
+            $sessionPid = isset($_SESSION['pid']) && is_numeric($_SESSION['pid']) ? (int) $_SESSION['pid'] : 0;
             if ($sessionPid !== $pid) {
                 $logger->warning('W2: attach_and_extract patient mismatch', [
                     'pid_hash'         => SourceListService::pidHash($pid),

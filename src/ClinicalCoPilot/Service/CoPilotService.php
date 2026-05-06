@@ -32,8 +32,8 @@ use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceFactory;
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceInterface;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
-use OpenEMR\ClinicalCoPilot\Llm\LlmResponse;
 use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
+use OpenEMR\ClinicalCoPilot\Llm\LlmResponse;
 use OpenEMR\ClinicalCoPilot\Llm\PromptRegistry;
 use OpenEMR\ClinicalCoPilot\Observability\ObservabilityServiceInterface;
 use OpenEMR\ClinicalCoPilot\Render\BriefingTemplate;
@@ -654,11 +654,11 @@ final class CoPilotService
      * @throws \OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException on bad/expired/mismatched token.
      * @throws CoPilotException on LLM or assembly failure.
      */
-    public function clarify(string $token, int $userId, int $pid, string $question): ClarifyResponse
+    public function clarify(string $token, int $userId, int $pid, string $question, string $questionType = ''): ClarifyResponse
     {
         return $this->observability->trace(
             'clinical_copilot.clarify',
-            function () use ($token, $userId, $pid, $question): ClarifyResponse {
+            function () use ($token, $userId, $pid, $question, $questionType): ClarifyResponse {
                 $requestId = $this->newRequestId();
                 $workflowSessionId = $this->buildWorkflowSessionId($token, $userId, $pid);
                 $this->observability->setCurrentSpanAttributes([
@@ -685,7 +685,7 @@ final class CoPilotService
                 );
 
                 $questions = $bundle->suggestedPatientQuestions();
-                $this->setSafeCurrentSpanAttributes([
+                $clarifyAttrs = [
                     'openemr.copilot.trace_schema_version' => self::TRACE_SCHEMA_VERSION,
                     'openemr.copilot.request_id' => $requestId,
                     'openemr.copilot.workflow_session_id' => $workflowSessionId,
@@ -699,7 +699,11 @@ final class CoPilotService
                     // Same workflow_session_id as the briefing for this token+pid;
                     // groups the multi-turn visit into one Langfuse session.
                     'langfuse.session.id' => $workflowSessionId,
-                ]);
+                ];
+                if ($questionType !== '') {
+                    $clarifyAttrs['openemr.copilot.question_type'] = $questionType;
+                }
+                $this->setSafeCurrentSpanAttributes($clarifyAttrs);
 
                 if ($bundle->status === VerificationStatus::CannotAnswer) {
                     $fallbackAnswer = 'The chart does not contain sufficient evidence to answer this question. '

@@ -367,17 +367,17 @@ final class EvidenceAssemblerPhase1Test extends TestCase
 
             public function fetchRecentVitals(int $pid): ?array { return null; }
 
-            protected function fetchClinicalReminders(int $pid): array { return []; }
+            public function fetchClinicalReminders(int $pid): array { return []; }
 
             public function fetchRecentLabs(int $pid): array { return []; }
 
             public function fetchImmunizations(int $pid): array { return []; }
 
-            protected function fetchFamilyHistory(int $pid): array { return []; }
+            public function fetchFamilyHistory(int $pid): array { return []; }
 
-            protected function fetchSocialHistory(int $pid): ?array { return null; }
+            public function fetchSocialHistory(int $pid): ?array { return null; }
 
-            protected function fetchProcedures(int $pid): array { return []; }
+            public function fetchProcedures(int $pid): array { return []; }
         };
 
         $bundle = $assembler->assembleForPatient(3);

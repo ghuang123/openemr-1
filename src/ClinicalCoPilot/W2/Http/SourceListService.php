@@ -154,10 +154,11 @@ final class SourceListService
         $cached = $this->cacheLookup($hash, $docTypeGuess);
         if ($cached !== null) {
             return $base + [
-                'status'      => 'retrieved',
-                'fact_count'  => $cached->factCount,
+                'status'       => 'retrieved',
+                'fact_count'   => $cached->factCount,
+                'facts'        => self::flattenPayloadToFacts($cached->payload, $docTypeGuess, (string) $descriptor->documentId),
                 'extracted_at' => $cached->extractedAt->format(\DateTimeInterface::ATOM),
-                'available'   => true,
+                'available'    => true,
             ];
         }
 
@@ -175,6 +176,7 @@ final class SourceListService
                 'doc_type_guess' => $alternate,
                 'status'         => 'retrieved',
                 'fact_count'     => $cachedAlternate->factCount,
+                'facts'          => self::flattenPayloadToFacts($cachedAlternate->payload, $alternate, (string) $descriptor->documentId),
                 'extracted_at'   => $cachedAlternate->extractedAt->format(\DateTimeInterface::ATOM),
                 'available'      => true,
             ]);
@@ -217,5 +219,104 @@ final class SourceListService
             return null;
         }
         return $hash === false ? null : $hash;
+    }
+
+    /**
+     * Flatten a schema-validated extraction payload into a uniform facts list
+     * for the V9 chips renderer. Each fact has the shape consumed by
+     * copilot-sources.js _buildChip(): {test_name, value, unit, abnormal_flag, citation}.
+     *
+     * lab_pdf  → tests[]
+     * intake_form → active_problems[] + current_medications[] + allergies[]
+     *
+     * @param array<string, mixed> $payload
+     * @return list<array<string, mixed>>
+     */
+    private static function flattenPayloadToFacts(array $payload, string $docType, string $documentIdStr): array
+    {
+        $facts = [];
+
+        if ($docType === ExtractedFacts::DOC_TYPE_LAB_PDF) {
+            $tests = is_array($payload['tests'] ?? null) ? $payload['tests'] : [];
+            foreach ($tests as $t) {
+                if (!is_array($t)) {
+                    continue;
+                }
+                $facts[] = [
+                    'test_name'     => (string) ($t['test_name'] ?? ''),
+                    'value'         => $t['value'] ?? '',
+                    'unit'          => (string) ($t['unit'] ?? ''),
+                    'abnormal_flag' => (string) ($t['abnormal_flag'] ?? 'N'),
+                    'citation'      => self::normalizeCitation($t['citation'] ?? null, $docType, $documentIdStr),
+                ];
+            }
+            return $facts;
+        }
+
+        if ($docType === ExtractedFacts::DOC_TYPE_INTAKE_FORM) {
+            $problems = is_array($payload['active_problems'] ?? null) ? $payload['active_problems'] : [];
+            foreach ($problems as $p) {
+                if (!is_array($p)) {
+                    continue;
+                }
+                $facts[] = [
+                    'test_name'     => (string) ($p['condition'] ?? 'Problem'),
+                    'value'         => (string) ($p['status'] ?? ''),
+                    'unit'          => '',
+                    'abnormal_flag' => 'N',
+                    'citation'      => self::normalizeCitation($p['citation'] ?? null, $docType, $documentIdStr),
+                ];
+            }
+            $meds = is_array($payload['current_medications'] ?? null) ? $payload['current_medications'] : [];
+            foreach ($meds as $m) {
+                if (!is_array($m)) {
+                    continue;
+                }
+                $dose = trim((string) ($m['dose'] ?? '') . ' ' . (string) ($m['route_frequency'] ?? ''));
+                $facts[] = [
+                    'test_name'     => (string) ($m['name'] ?? 'Med'),
+                    'value'         => $dose,
+                    'unit'          => '',
+                    'abnormal_flag' => 'N',
+                    'citation'      => self::normalizeCitation($m['citation'] ?? null, $docType, $documentIdStr),
+                ];
+            }
+            $allergies = is_array($payload['allergies'] ?? null) ? $payload['allergies'] : [];
+            foreach ($allergies as $a) {
+                if (!is_array($a)) {
+                    continue;
+                }
+                $facts[] = [
+                    'test_name'     => (string) ($a['substance'] ?? 'Allergy'),
+                    'value'         => (string) ($a['reaction'] ?? ''),
+                    'unit'          => (string) ($a['severity'] ?? ''),
+                    'abnormal_flag' => 'A',
+                    'citation'      => self::normalizeCitation($a['citation'] ?? null, $docType, $documentIdStr),
+                ];
+            }
+            return $facts;
+        }
+
+        return $facts;
+    }
+
+    /**
+     * Normalize the citation block to the 5-field contract used by V8i's
+     * pdf-citation-modal.js. Missing fields collapse to empty strings;
+     * source_type and source_id default to the source's doc_type / document_id.
+     *
+     * @param mixed $raw
+     * @return array<string, string>
+     */
+    private static function normalizeCitation($raw, string $docType, string $documentIdStr): array
+    {
+        $c = is_array($raw) ? $raw : [];
+        return [
+            'source_type'        => (string) ($c['source_type'] ?? $docType),
+            'source_id'          => (string) ($c['source_id'] ?? $documentIdStr),
+            'page_or_section'    => (string) ($c['page_or_section'] ?? ($c['page'] ?? '')),
+            'field_or_chunk_id'  => (string) ($c['field_or_chunk_id'] ?? ($c['field'] ?? '')),
+            'quote_or_value'     => (string) ($c['quote_or_value'] ?? ($c['quote'] ?? '')),
+        ];
     }
 }

@@ -29,7 +29,7 @@
         "npi": { "type": ["string", "null"], "pattern": "^[0-9]{10}$", "description": "National Provider Identifier (10 digits)" },
         "practice": { "type": ["string", "null"] },
         "indication_text": { "type": ["string", "null"], "description": "e.g., 'Hyperlipidemia f/u; HTN; T2DM'" },
-        "icd10_codes": { "type": "array", "items": { "type": "string", "pattern": "^[A-Z][0-9]{2}(\\.[A-Z0-9]{1,4})?$" } }
+        "icd10_codes": { "type": ["array", "null"], "items": { "type": "string", "pattern": "^[A-Z][0-9]{2}(\\.[A-Z0-9]{1,4})?$" } }
       }
     },
     "panel": {
@@ -81,7 +81,7 @@
             "description": "N=normal, H=high, L=low, HH=critical high, LL=critical low, A=abnormal-unspecified, B=borderline"
           },
           "method": { "type": ["string", "null"], "description": "e.g., 'Hexokinase', 'Friedewald', 'Spectrophotometric'" },
-          "extraction_confidence": { "type": "number", "minimum": 0, "maximum": 1, "description": "Optional self-reported confidence from the VLM" },
+          "extraction_confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "Optional self-reported confidence from the VLM" },
           "citation": { "$ref": "#/$defs/citation" }
         }
       }

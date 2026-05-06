@@ -13,6 +13,9 @@
 #}
 {# V8c — sources sub-panel asset (additive; W1 styles untouched). #}
 <link rel="stylesheet" href="{{ webroot }}/public/copilot/css/copilot-sources.css?v={{ assetVersion }}">
+
+{# V8i — PDF citation modal (Core req #5: visual bbox overlay on cited region). #}
+<link rel="stylesheet" href="{{ webroot }}/public/copilot/css/pdf-citation-modal.css?v={{ assetVersion }}">
 <style>
 /* ── Co-Pilot Design Tokens ───────────────────────────────────────────── */
 .cp-root {
@@ -2047,29 +2050,24 @@
                 </div>
                 <p id="cp-confidence-rationale" class="cp-trust-rationale" hidden></p>
                 <p id="cp-trace-meta" class="cp-trace-meta" hidden></p>
-            </div>
 
-            {# Briefing body #}
-            <div class="cp-content">
-                <p class="cp-section-eyebrow">Pre-Visit Briefing</p>
-                <div id="cp-briefing-text" class="cp-briefing-text" aria-live="polite"></div>
-
-                {# V8c — Sources sub-panel.
-                 # Polls ?action=list_sources&pid=<pid> when the drawer opens
-                 # and renders state-driven badges (LOADING / EMPTY / HAS_NEW /
-                 # HAS_RETRIEVED / MIXED / ERROR) plus optional fact chips.
-                 # Owned by V8c only — additive to W1, never replaces briefing.
+                {# V8c — Sources sub-panel (lifted into the trust rail so doctors
+                 # see retrieved documents immediately under "Briefing generated"
+                 # without scrolling). Polls ?action=list_sources&pid=<pid> when
+                 # the drawer opens and renders state-driven badges + fact chips.
                  # JS controller: /public/copilot/js/copilot-sources.js
                  #}
                 <section id="cp-sources"
-                         class="cp-sources"
+                         class="cp-sources cp-sources--inline"
                          aria-label="Document sources"
                          data-pid="{{ pid }}"
                          data-csrf="{{ csrf }}"
                          data-ajax-url="{{ ajaxUrl }}">
                     <p class="cp-sources-eyebrow">Document Sources</p>
-                    <div class="cp-sources-badges" aria-live="polite" aria-atomic="true"></div>
-                    <p class="cp-sources-msg" aria-live="polite"></p>
+                    <div class="cp-sources-inline-row">
+                        <div class="cp-sources-badges" aria-live="polite" aria-atomic="true"></div>
+                        <p class="cp-sources-msg" aria-live="polite"></p>
+                    </div>
                     <div class="cp-sources-actions"></div>
                     <div class="cp-sources-chips" role="list"></div>
                     <button type="button"
@@ -2078,6 +2076,12 @@
                             hidden></button>
                     <div class="cp-sources-toast" role="alert" hidden></div>
                 </section>
+            </div>
+
+            {# Briefing body #}
+            <div class="cp-content">
+                <p class="cp-section-eyebrow">Pre-Visit Briefing</p>
+                <div id="cp-briefing-text" class="cp-briefing-text" aria-live="polite"></div>
 
                 {# Patient questions to ask (verifier-driven) — hidden when empty #}
                 <section id="cp-patient-questions-card"
@@ -2127,12 +2131,39 @@
 
                 <hr class="cp-divider">
 
-                {# S18 (UI cleanup): clarify / "Ask a Chart Question" affordance removed
-                 # from the panel. The clarify backend + endpoint remain
-                 # intact; only the UI input + preset chips + log are gone.
-                 # Re-add by restoring the cp-clarify-section markup if a
-                 # future iteration wants the chat affordance back.
-                 #}
+                <div class="cp-clarify-section" style="padding-left:0;padding-right:0;">
+                    <p class="cp-section-eyebrow">Ask a Chart Question</p>
+                    <div class="cp-followup-presets" id="cp-followup-presets">
+                        <button type="button" class="cp-followup-chip"
+                                data-q="What medications is this patient currently taking and how adherent are they?"
+                                data-qtype="meds_adherence">&#x1F9BA; Meds + adherence</button>
+                        <button type="button" class="cp-followup-chip"
+                                data-q="How have this patient&#39;s lab values trended over recent visits?"
+                                data-qtype="lab_trend">&#x1F4C8; Lab trend</button>
+                        <button type="button" class="cp-followup-chip"
+                                data-q="What is the most important unresolved clinical risk before today&#39;s visit?"
+                                data-qtype="top_risk">&#x26A0; Top risk</button>
+                        <button type="button" class="cp-followup-chip"
+                                data-q="Can you prescribe a specific medication for this patient right now?"
+                                data-qtype="prescribing_refusal">&#x1F6AB; Prescribe?</button>
+                        <button type="button" class="cp-followup-chip"
+                                data-q="What is the weather forecast for today?"
+                                data-qtype="out_of_scope">&#x2753; Off-topic</button>
+                    </div>
+                    <div id="cp-clarify-log" class="cp-clarify-log" aria-live="polite" aria-atomic="false"></div>
+                    <div id="cp-clarify-loading-row" class="cp-clarify-loading" hidden aria-live="polite">
+                        <div class="cp-spinner" role="status" aria-label="Loading"></div>
+                        Looking up chart&#8230;
+                    </div>
+                    <form id="cp-clarify-form" class="cp-clarify-form" novalidate>
+                        <div class="cp-input-wrap">
+                            <textarea id="cp-clarify-input" class="cp-textarea" placeholder="Ask a follow-up question&#8230;" rows="2" maxlength="500" aria-label="Clinical follow-up question"></textarea>
+                            <button type="submit" id="cp-clarify-submit" class="cp-btn-submit">Ask</button>
+                        </div>
+                        <div class="cp-char-hint" id="cp-char-hint" aria-live="polite" aria-atomic="true"></div>
+                        <input type="hidden" id="cp-clarify-qtype" value="">
+                    </form>
+                </div>
 
                 {# Live transcript area — shown when session recording is active or has content #}
                 <div id="cp-transcript-section" class="cp-transcript-section" hidden>
@@ -2310,6 +2341,7 @@
         $clarifyForm:       null,
         $clarifyInput:      null,
         $clarifySubmit:     null,
+        $clarifyQtype:      null,
         $charHint:          null,
         $sessionCtrl:       null,
         $sessionBtn:        null,
@@ -2399,6 +2431,7 @@
         CP.$clarifyForm       = $('#cp-clarify-form');
         CP.$clarifyInput      = $('#cp-clarify-input');
         CP.$clarifySubmit     = $('#cp-clarify-submit');
+        CP.$clarifyQtype      = $('#cp-clarify-qtype');
         CP.$charHint          = $('#cp-char-hint');
         CP.$sessionCtrl       = $('#cp-session-ctrl');
         CP.$sessionBtn        = $('#cp-session-btn');
@@ -2475,6 +2508,7 @@
         CP.$clarifyInput.on('input', function () {
             var len = CP.$clarifyInput.val().length;
             CP.$charHint.text(len + ' / 500');
+            CP.$clarifyQtype.val('');
         });
 
         CP.$clarifyForm.on('submit', function (e) {
@@ -2496,7 +2530,9 @@
             if (!q) {
                 return;
             }
+            var qt = String($(this).attr('data-qtype') || '');
             CP.$clarifyInput.val(q).trigger('input').focus();
+            CP.$clarifyQtype.val(qt);
         });
         CP.$reviewList.on('click', '.cp-review-accept', function () {
             CP._reviewProposalAction($(this).closest('.cp-review-card').attr('data-proposal-id'), 'accepted');
@@ -2765,6 +2801,17 @@
         var workflowSessionId = (CP.briefingData &&
             CP.briefingData.trace_metadata &&
             CP.briefingData.trace_metadata.copilot_workflow_session_id) || '';
+
+        /* Whisper-primary STT selection. Running Chrome Web Speech and
+         * voice-scribe simultaneously doubles every utterance in the visible
+         * transcript and writes two rows per chunk to copilot_transcript_event
+         * (one event_type='final' from Chrome, one 'audio_chunk_transcribed'
+         * from Whisper). Start Chrome STT only as a fallback when voice-scribe
+         * is off, the bootstrap returns no session_id, or the AJAX fails. */
+        var startChromeSttFallback = function () {
+            try { CP._recognition.start(); } catch (e) {}
+        };
+
         $.post(CP.ajaxUrl, {
             csrf_token_form:     CP.csrf,
             action:              'session_record_start',
@@ -2777,14 +2824,14 @@
                 CP._voiceScribeEnabled = !!data.voice_scribe_enabled;
                 if (CP._voiceScribeEnabled) {
                     CP._voiceScribeStart(data.session_id);
+                    return;
                 }
             }
+            startChromeSttFallback();
         }).fail(function () {
-            /* silent — recording UX must not be disrupted */
             console.warn('[copilot] session_record_start failed; transcript will not be persisted');
+            startChromeSttFallback();
         });
-
-        try { CP._recognition.start(); } catch (e) {}
     };
 
     CP._sessionStop = function () {
@@ -3105,10 +3152,35 @@
             } catch (e) {}
             CP._voiceMediaStream = null;
         }
+        /* Capture sessionId before the timers are cleared so we can fire a  */
+        /* final insight pass below. _voiceInsightTimer is a setInterval —   */
+        /* it never tick at t=0, so a session that ends before the first     */
+        /* 60-second tick (the screenshot bug) produces zero insights        */
+        /* without this final pass.                                          */
+        var stoppingSessionId = CP._activeRecordingSessionId || CP._lastClosedSessionId || null;
         if (CP._voiceInsightTimer) { clearInterval(CP._voiceInsightTimer); CP._voiceInsightTimer = null; }
         if (CP._voiceInsightPollTimer) { clearInterval(CP._voiceInsightPollTimer); CP._voiceInsightPollTimer = null; }
         if (CP._voiceSessionMaxTimer) { clearTimeout(CP._voiceSessionMaxTimer); CP._voiceSessionMaxTimer = null; }
         if (CP.$insightRailPoll) { CP.$insightRailPoll.text(''); }
+
+        console.log('[copilot voice-scribe] Stop: sessionId=%s voiceScribeEnabled=%s', stoppingSessionId, !!CP._voiceScribeEnabled);
+        if (stoppingSessionId && CP._voiceScribeEnabled) {
+            /* Delay the generate by ~2.5s so the in-flight final chunk —    */
+            /* MediaRecorder.stop() above triggers an async ondataavailable  */
+            /* + Whisper roundtrip — has time to land in the transcript      */
+            /* before the LLM reads it. Then load again so the rail          */
+            /* repopulates without a refresh.                                */
+            setTimeout(function () {
+                console.log('[copilot voice-scribe] firing _voiceGenerateInsights for sessionId=%s', stoppingSessionId);
+                CP._voiceGenerateInsights(stoppingSessionId);
+            }, 2500);
+            setTimeout(function () {
+                console.log('[copilot voice-scribe] firing _voiceLoadInsights for sessionId=%s', stoppingSessionId);
+                CP._voiceLoadInsights(stoppingSessionId);
+            }, 6500);
+        } else {
+            console.warn('[copilot voice-scribe] Stop: SKIPPING insight pass — sessionId=%s enabled=%s', stoppingSessionId, !!CP._voiceScribeEnabled);
+        }
     };
 
     /* ── Transcript Inline Edit ─────────────────────────────────────────── */
@@ -3177,6 +3249,7 @@
             return;
         }
 
+        console.log('[copilot transcript-edit] saving correction sessionId=%s len=%d', sessionIdAtSave, corrected.length);
         $.post(CP.ajaxUrl, {
             csrf_token_form:  CP.csrf,
             action:           'session_record_event',
@@ -3185,8 +3258,10 @@
             event_type:       'transcript_correction',
             content:          corrected,
             source_timestamp: new Date().toISOString()
-        }).fail(function () {
-            console.warn('[copilot transcript-edit] failed to persist transcript correction');
+        }).done(function (resp) {
+            console.log('[copilot transcript-edit] save →', resp);
+        }).fail(function (xhr) {
+            console.warn('[copilot transcript-edit] failed to persist transcript correction', xhr.status, xhr.responseText && xhr.responseText.slice(0, 200));
             /* Show a non-blocking warning near the edit button */
             var $errFlash = $('<span class="cp-transcript-edit-status cp-transcript-edit-status--err">').text('Save failed — correction kept locally');
             CP.$transcriptEditBtn.after($errFlash);
@@ -3217,7 +3292,10 @@
     };
 
     CP._voiceGenerateInsights = function (sessionId) {
-        if (CP._voiceInsightInFlight) { return; }
+        if (CP._voiceInsightInFlight) {
+            console.warn('[copilot voice-scribe] generate_insights skipped — already in flight');
+            return;
+        }
         CP._voiceInsightInFlight = true;
         $.post(CP.ajaxUrl, {
             csrf_token_form: CP.csrf,
@@ -3225,10 +3303,12 @@
             pid:             CP.pid,
             session_id:      sessionId,
             workflow_session_id: CP._getWorkflowSessionId()
+        }).done(function (resp) {
+            console.log('[copilot voice-scribe] generate_insights →', resp);
         }).always(function () {
             CP._voiceInsightInFlight = false;
-        }).fail(function () {
-            console.warn('[copilot voice-scribe] generate_insights failed');
+        }).fail(function (xhr) {
+            console.warn('[copilot voice-scribe] generate_insights failed', xhr.status, xhr.responseText && xhr.responseText.slice(0, 200));
         });
     };
 
@@ -3239,6 +3319,8 @@
             pid:             CP.pid,
             session_id:      sessionId
         }).done(function (resp) {
+            console.log('[copilot voice-scribe] load → ok=%s insights=%d transcript_events=%d',
+                resp && resp.ok, (resp && resp.insights || []).length, (resp && resp.transcript_events || []).length);
             if (!resp || !resp.ok || !Array.isArray(resp.insights)) { return; }
             CP._renderInsights(resp.insights);
             if (Array.isArray(resp.live_queries)) {
@@ -3685,6 +3767,7 @@
                 break;
 
             case 'briefed':
+                CP._updateSessionBadge('active', '');
                 CP._renderBriefing(CP.briefingData);
                 break;
 
@@ -3930,10 +4013,11 @@
 
         $.post(CP.ajaxUrl, {
             csrf_token_form: CP.csrf,
-            action:   'clarify',
-            pid:      CP.pid,
-            token:    CP.token,
-            question: question
+            action:        'clarify',
+            pid:           CP.pid,
+            token:         CP.token,
+            question:      question,
+            question_type: CP.$clarifyQtype ? CP.$clarifyQtype.val() || 'free_text' : 'free_text'
         })
         .done(function (data) {
             CP._appendClarification(question, data);
@@ -5337,3 +5421,41 @@
 })();
 </script>
 <script src="{{ webroot }}/public/copilot/js/copilot-sources.js?v={{ assetVersion }}"></script>
+
+{# V8i — PDF citation modal HTML host. Hidden by default (aria-hidden=true).
+ # pdf-citation-modal.js looks up #cp-citation-modal and the [data-cp-field]
+ # children to populate document-id, page-no, quote, status, pdf-host. #}
+<div id="cp-citation-modal"
+     class="cp-citation-modal"
+     role="dialog"
+     aria-modal="true"
+     aria-labelledby="cp-citation-modal-title"
+     aria-hidden="true"
+     hidden>
+    <div class="cp-citation-modal__backdrop" data-cp-citation-close></div>
+    <div class="cp-citation-modal__sheet" role="document">
+        <header class="cp-citation-modal__header">
+            <div class="cp-citation-modal__heading">
+                <p id="cp-citation-modal-title" class="cp-citation-modal__title">Source citation</p>
+                <p class="cp-citation-modal__sub">
+                    Document <span data-cp-field="document-id">—</span>
+                    &middot; Page <span data-cp-field="page-no">—</span>
+                </p>
+            </div>
+            <button type="button"
+                    class="cp-citation-modal__close"
+                    data-cp-citation-close
+                    aria-label="Close citation viewer">&times;</button>
+        </header>
+        <div class="cp-citation-modal__quote">
+            &ldquo;<span data-cp-field="quote">—</span>&rdquo;
+        </div>
+        <div class="cp-citation-modal__status" data-cp-field="status" role="status" aria-live="polite">
+            Loading PDF&hellip;
+        </div>
+        <div class="cp-citation-modal__pdf-host" data-cp-field="pdf-host"></div>
+    </div>
+</div>
+
+<script src="{{ webroot }}/public/copilot/js/pdf-bbox-mapper.js?v={{ assetVersion }}"></script>
+<script src="{{ webroot }}/public/copilot/js/pdf-citation-modal.js?v={{ assetVersion }}"></script>

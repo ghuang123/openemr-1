@@ -123,6 +123,8 @@
                 if (panel.classList.contains('cp-open') && !SourcesController._opened) {
                     SourcesController._opened = true;
                     SourcesController.load();
+                } else if (!panel.classList.contains('cp-open')) {
+                    SourcesController._opened = false;
                 }
             });
             observer.observe(panel, { attributes: true, attributeFilter: ['class'] });
@@ -164,7 +166,8 @@
             return new Promise(function (resolve, reject) {
                 var xhr = new XMLHttpRequest();
                 var url = SourcesController.ajaxUrl + (SourcesController.ajaxUrl.indexOf('?') >= 0 ? '&' : '?')
-                    + 'action=list_sources&pid=' + encodeURIComponent(SourcesController.pid);
+                    + 'action=list_sources&pid=' + encodeURIComponent(SourcesController.pid)
+                    + '&csrf_token_form=' + encodeURIComponent(SourcesController.csrf || '');
                 try {
                     xhr.open('GET', url, true);
                     xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
@@ -243,17 +246,20 @@
             /* Compose message + actions. */
             var msgParts = [];
             var newSources = sources.filter(function (s) { return s && s.status === 'new'; });
+            var retrievedSources = sources.filter(function (s) { return s && s.status === 'retrieved'; });
+            var pid = SourcesController.pid || '';
             if (newSources.length > 0) {
                 var first = newSources[0];
-                msgParts.push('New: <span class="cp-sources-filename">'
-                    + SourcesController._escapeHtml(first.filename || ('document #' + first.document_id))
-                    + '</span>');
+                msgParts.push('New: ' + SourcesController._buildSourceLink(first, pid));
                 if (newSources.length > 1) {
                     msgParts.push('+' + (newSources.length - 1) + ' more');
                 }
             }
-            if (retrievedCount > 0) {
-                msgParts.push(retrievedCount + ' fact source' + (retrievedCount === 1 ? '' : 's') + ' available below.');
+            if (retrievedSources.length > 0) {
+                var retrievedLinks = retrievedSources.map(function (s) {
+                    return SourcesController._buildSourceLink(s, pid);
+                });
+                msgParts.push('Retrieved: ' + retrievedLinks.join(', '));
             }
             SourcesController._setMsg(msgParts.join(' &middot; '), false);
 
@@ -352,7 +358,11 @@
             var citation = (fact && fact.citation) || {};
             var chip = document.createElement('button');
             chip.type = 'button';
-            chip.className = 'cp-sources-chip';
+            /* `cp-fact-chip` is the selector V8i's pdf-citation-modal.js listens
+             * for — clicking the chip opens the modal with PDF.js + bbox
+             * highlight on the cited region. `cp-sources-chip` carries our
+             * styling. Both classes are additive. */
+            chip.className = 'cp-sources-chip cp-fact-chip';
 
             var flag = (fact && fact.abnormal_flag) ? String(fact.abnormal_flag) : 'N';
             if (flag === 'H' || flag === 'L' || flag === 'A' || flag === 'B') {
@@ -361,9 +371,11 @@
                 chip.classList.add('cp-sources-chip--critical');
             }
 
-            /* Data attributes — so V8i's pdf-citation-modal.js can hook in. */
+            /* Data attributes — V8i's pdf-citation-modal.js reads these. */
             chip.setAttribute('data-source-type', String(citation.source_type || source.doc_type_guess || ''));
             chip.setAttribute('data-source-id', String(citation.source_id || source.document_id || ''));
+            chip.setAttribute('data-document-id', String(source.document_id || citation.source_id || ''));
+            chip.setAttribute('data-patient-id', String(SourcesController.pid || ''));
             chip.setAttribute('data-page', String(citation.page_or_section || ''));
             chip.setAttribute('data-region', String(citation.field_or_chunk_id || ''));
             chip.setAttribute('data-quote', String(citation.quote_or_value || ''));
@@ -626,6 +638,28 @@
                 .replace(/>/g, '&gt;')
                 .replace(/"/g, '&quot;')
                 .replace(/'/g, '&#39;');
+        },
+
+        /* Render a source filename as a clickable link that opens the PDF in a
+         * new tab via OpenEMR's existing document controller. ACL is enforced
+         * server-side; we just build the URL.  Includes V8i data-* attributes
+         * so pdf-citation-modal.js can intercept and open the in-page modal
+         * instead of the new-tab fallback when wired. */
+        _buildSourceLink: function (source, pid) {
+            var label = SourcesController._escapeHtml(source.filename || ('document #' + source.document_id));
+            var docId = SourcesController._escapeHtml(String(source.document_id || ''));
+            var safePid = SourcesController._escapeHtml(String(pid || ''));
+            var docType = SourcesController._escapeHtml(String(source.doc_type_guess || 'lab_pdf'));
+            var href = '../../../controller.php?document&retrieve'
+                + '&patient_id=' + encodeURIComponent(pid || '')
+                + '&document_id=' + encodeURIComponent(source.document_id || '')
+                + '&as_file=false';
+            return '<a class="cp-sources-filename cp-source-link" href="' + href + '" target="_blank" rel="noopener"'
+                + ' data-document-id="' + docId + '"'
+                + ' data-patient-id="' + safePid + '"'
+                + ' data-source-type="' + docType + '"'
+                + ' data-source-id="' + docId + '"'
+                + '>' + label + '</a>';
         }
     };
 

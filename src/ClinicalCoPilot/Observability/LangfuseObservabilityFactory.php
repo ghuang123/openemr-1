@@ -39,6 +39,44 @@ final class LangfuseObservabilityFactory
     private ?TracerProvider $tracerProvider = null;
     private string $resolvedExporterClass = '';
 
+    /**
+     * Process-static singletons so all factory calls within one PHP request
+     * share the same trace tree. Without this, each of the ~14 factory calls
+     * in clinical_copilot_ajax.php would create its own trace_id and the
+     * Langfuse dashboard would see one logical request as 14 disjoint traces.
+     */
+    private static ?LangfuseIngestionEmitter $sharedEmitter = null;
+    private static ?DirectObservabilityService $sharedDirectService = null;
+    private static ?string $currentSessionId = null;
+    private static bool $shutdownHookRegistered = false;
+
+    /**
+     * Set by the AJAX entry point to associate this request with a workflow
+     * session id. Subsequent factory calls plumb it through to Langfuse as
+     * the trace's sessionId so the dashboard groups all events for one
+     * encounter (briefing + clarify + voice + post-visit) into one card.
+     */
+    public static function setCurrentSessionId(?string $sessionId): void
+    {
+        self::$currentSessionId = ($sessionId !== null && $sessionId !== '')
+            ? $sessionId
+            : null;
+    }
+
+    /**
+     * Test/long-running-process hook to drop the per-request singletons.
+     * In PHP-FPM each request gets a fresh process (or at minimum a request
+     * boundary that resets globals), so production code rarely needs this,
+     * but it keeps isolated tests independent.
+     */
+    public static function resetSharedState(): void
+    {
+        self::$sharedEmitter = null;
+        self::$sharedDirectService = null;
+        self::$currentSessionId = null;
+        self::$shutdownHookRegistered = false;
+    }
+
     public static function createFromEnvironment(LoggerInterface $logger): ObservabilityServiceInterface
     {
         return (new self())->build($logger);
@@ -67,6 +105,15 @@ final class LangfuseObservabilityFactory
             );
 
             return new NullObservabilityService();
+        }
+
+        // Backend selection. Default = direct REST to /api/public/ingestion
+        // (the path Langfuse's own SDKs use). Set COPILOT_OBSERVABILITY_BACKEND=otel
+        // to fall back to the OTLP exporter — kept available for W3C tracecontext
+        // interop or for comparing failure modes.
+        $backend = strtolower(trim(self::readEnv('COPILOT_OBSERVABILITY_BACKEND')));
+        if ($backend === '' || $backend === 'direct') {
+            return $this->buildDirect($logger, $publicKey, $secretKey);
         }
 
         try {
@@ -98,6 +145,13 @@ final class LangfuseObservabilityFactory
             );
             $exporter = new SpanExporter($transport);
             $this->resolvedExporterClass = $exporter::class;
+            $logger->warning('ClinicalCoPilot: OTel exporter wired', [
+                'exporter_class'  => $exporter::class,
+                'transport_class' => is_object($transport) ? $transport::class : 'unknown',
+                'endpoint'        => $endpoint,
+                'content_type'    => 'json',
+                'timeout_seconds' => self::resolveTimeoutSeconds(),
+            ]);
             $resource = self::buildResource();
             $processor = self::buildSpanProcessor($exporter, $logger);
             $provider = TracerProvider::builder()
@@ -112,8 +166,14 @@ final class LangfuseObservabilityFactory
             // trace shells. The shutdown flush is what converts batch buffering
             // from a leak into a controlled batch.
             register_shutdown_function(function () use ($logger): void {
+                $logger->warning('ClinicalCoPilot: OTel shutdown hook firing', [
+                    'tracer_provider_present' => $this->tracerProvider !== null,
+                ]);
                 try {
-                    $this->forceFlush(3000);
+                    $flushed = $this->forceFlush(3000);
+                    $logger->warning('ClinicalCoPilot: OTel shutdown flush result', [
+                        'flush_succeeded' => $flushed,
+                    ]);
                     $this->tracerProvider?->shutdown();
                 } catch (\Throwable $e) {
                     $logger->warning('ClinicalCoPilot: shutdown flush failed', [
@@ -159,6 +219,106 @@ final class LangfuseObservabilityFactory
 
             return new NullObservabilityService();
         }
+    }
+
+    /**
+     * Direct REST path: build (or reuse) the request-shared LangfuseIngestionEmitter
+     * and DirectObservabilityService. All factory calls in one request return the
+     * same service so spans, events, and scores land in the same Langfuse trace.
+     */
+    private function buildDirect(LoggerInterface $logger, string $publicKey, string $secretKey): ObservabilityServiceInterface
+    {
+        if (self::$sharedDirectService !== null) {
+            return self::$sharedDirectService;
+        }
+
+        $ingestionEndpoint = self::resolveIngestionEndpoint();
+
+        try {
+            self::$sharedEmitter = new LangfuseIngestionEmitter(
+                $ingestionEndpoint,
+                $publicKey,
+                $secretKey,
+                self::resolveTimeoutSeconds(),
+                $logger,
+            );
+
+            self::$sharedDirectService = new DirectObservabilityService(
+                self::$sharedEmitter,
+                self::$currentSessionId,
+                self::buildResourceAttributes(),
+            );
+
+            // One shutdown hook per request, regardless of how many factory
+            // calls happen. The hook flushes the in-memory event batch via a
+            // single POST. Because PHP-FPM tears down the worker after the
+            // response is sent, this is the only safe place to flush.
+            if (!self::$shutdownHookRegistered) {
+                $emitter = self::$sharedEmitter;
+                register_shutdown_function(static function () use ($emitter, $logger): void {
+                    $pending = $emitter->pendingCount();
+                    if ($pending === 0) {
+                        return;
+                    }
+                    $ok = $emitter->flush();
+                    $logger->info('ClinicalCoPilot: Langfuse ingestion flushed', [
+                        'event_count' => $pending,
+                        'ok'          => $ok,
+                    ]);
+                });
+                self::$shutdownHookRegistered = true;
+            }
+
+            $this->resolvedExporterClass = LangfuseIngestionEmitter::class;
+
+            $logger->info('ClinicalCoPilot: Langfuse direct ingestion wired', [
+                'endpoint'        => $ingestionEndpoint,
+                'service'         => self::readEnv('COPILOT_OBSERVABILITY_SERVICE_NAME') ?: self::DEFAULT_SERVICE_NAME,
+                'env'             => self::readEnv('COPILOT_OBSERVABILITY_ENVIRONMENT') ?: '<none>',
+                'session_id_set'  => self::$currentSessionId !== null,
+            ]);
+
+            return self::$sharedDirectService;
+        } catch (\Throwable $exception) {
+            $logger->warning('ClinicalCoPilot: Langfuse direct ingestion init failed', [
+                'error' => $exception->getMessage(),
+            ]);
+            return new NullObservabilityService();
+        }
+    }
+
+    /**
+     * @return array<string, scalar>
+     */
+    private static function buildResourceAttributes(): array
+    {
+        $service = self::readEnv('COPILOT_OBSERVABILITY_SERVICE_NAME') ?: self::DEFAULT_SERVICE_NAME;
+        $env     = self::readEnv('COPILOT_OBSERVABILITY_ENVIRONMENT');
+
+        $attrs = [
+            'service.name'      => $service,
+            'service.namespace' => 'openemr',
+        ];
+        if ($env !== '') {
+            $attrs['deployment.environment.name'] = $env;
+        }
+        return $attrs;
+    }
+
+    private static function resolveIngestionEndpoint(): string
+    {
+        $explicit = self::readEnv('LANGFUSE_INGESTION_ENDPOINT');
+        if ($explicit !== '') {
+            return $explicit;
+        }
+        $host = self::readEnv('LANGFUSE_HOST');
+        if ($host === '') {
+            $host = self::readEnv('LANGFUSE_BASE_URL');
+        }
+        if ($host === '') {
+            $host = self::DEFAULT_LANGFUSE_HOST;
+        }
+        return rtrim($host, '/') . '/api/public/ingestion';
     }
 
     /**
@@ -218,7 +378,13 @@ final class LangfuseObservabilityFactory
                 },
             );
 
-            $flushed = $this->forceFlush(3000);
+            // Direct backend: flush the in-memory ingestion batch synchronously
+            // so the probe response reflects whether the POST actually landed,
+            // not just whether the SDK queued it. OTel backend: defer to
+            // forceFlush() which drives the TracerProvider.
+            $flushed = self::$sharedEmitter !== null
+                ? self::$sharedEmitter->flush()
+                : $this->forceFlush(3000);
             $elapsedMs = (int) round((microtime(true) - $start) * 1000);
 
             return [
