@@ -567,6 +567,133 @@ final class CoPilotW2SupervisorTest extends TestCase
     }
 
     /**
+     * Task 4 — GENERATION observations for Langfuse cost tracking.
+     *
+     * Whenever a worker span wraps an actual LLM call, the supervisor MUST emit
+     * a generation-type observation (via observability.emitGeneration()) with:
+     *   - a non-empty model ID
+     *   - inputTokens + outputTokens > 0
+     *   - a label matching the worker (w2.extractor.llm, w2.retriever.llm, w2.synthesis.llm)
+     *
+     * This test uses Path B (abnormal labs → extractor + retriever + synthesis)
+     * so all three GENERATION events fire in one run. It asserts:
+     *   1. Three generation records were emitted.
+     *   2. Each carries a non-empty model + positive token counts.
+     *   3. Each is nested under the expected worker span (parentName matches
+     *      the enclosing trace() span active when emitGeneration() was called).
+     */
+    public function testLlmCallsEmitGenerationObservationsWithModelAndTokens(): void
+    {
+        $extractor = new FakeIntakeExtractor([$this->normalLabFacts()]);
+        $retriever = new FakeEvidenceRetriever([
+            ['id' => 'ada-1', 'chunk_text' => '...', 'source' => 'ADA-2024', 'score' => 0.92],
+        ]);
+        $synth     = new FakeBriefingSynthesizer();
+        $observer  = new SpyObservabilityService();
+        $critic    = new FakeCritic(passed: true);
+
+        $supervisor = $this->makeSupervisor($extractor, $retriever, $synth, $observer, $critic);
+        $supervisor->run(new SupervisorContext(
+            pid: 42,
+            doctorQuestion: null,
+            justUploadedDocId: 9001,
+            unextractedDocuments: [
+                new DocumentToExtract('/tmp/p01-lipid.pdf', ExtractedFacts::DOC_TYPE_LAB_PDF, 9001),
+            ],
+            hasAbnormalChartLabs: true,
+        ));
+
+        $generations = $observer->generations();
+
+        // With abnormal labs: extractor fires (1 LLM) + retriever fires (1 LLM) +
+        // synthesis (1 LLM) = 3 GENERATION events. Critic does not emit one.
+        self::assertCount(3, $generations, '3 LLM-consuming workers must each emit one GENERATION observation');
+
+        // Verify each generation carries non-empty model + positive token counts.
+        foreach ($generations as $gen) {
+            self::assertNotEmpty($gen['model'], 'GENERATION model must be non-empty');
+            self::assertGreaterThan(0, $gen['inputTokens'], 'GENERATION inputTokens must be > 0');
+            self::assertGreaterThan(0, $gen['outputTokens'], 'GENERATION outputTokens must be > 0');
+        }
+
+        // Verify generation names and parent spans.
+        $nameToParent = [];
+        foreach ($generations as $gen) {
+            $nameToParent[$gen['name']] = $gen['parentName'];
+        }
+
+        // w2.extractor.llm must be emitted inside the w2.extractor span.
+        self::assertArrayHasKey('w2.extractor.llm', $nameToParent, 'Extractor generation must be emitted');
+        self::assertSame('w2.extractor', $nameToParent['w2.extractor.llm'], 'Extractor generation parentName must be w2.extractor');
+
+        // w2.retriever.llm must be emitted inside the w2.retriever span.
+        self::assertArrayHasKey('w2.retriever.llm', $nameToParent, 'Retriever generation must be emitted');
+        self::assertSame('w2.retriever', $nameToParent['w2.retriever.llm'], 'Retriever generation parentName must be w2.retriever');
+
+        // w2.synthesis.llm must be emitted inside the w2.synthesis span.
+        self::assertArrayHasKey('w2.synthesis.llm', $nameToParent, 'Synthesis generation must be emitted');
+        self::assertSame('w2.synthesis', $nameToParent['w2.synthesis.llm'], 'Synthesis generation parentName must be w2.synthesis');
+    }
+
+    /**
+     * Task 4 — cost guard: cached extractions do NOT emit a GENERATION observation.
+     *
+     * When all extracted facts are cache hits (cacheHit=true), no LLM was called
+     * for extraction so no GENERATION should be emitted for the extractor span.
+     * The retriever and synthesis still fire (and emit their generations).
+     */
+    public function testCacheHitExtraction_NoGenerationEmittedForExtractor(): void
+    {
+        // Create a cache-hit ExtractedFacts (same shape but cacheHit=true).
+        $cachedFacts = new ExtractedFacts(
+            docType:       ExtractedFacts::DOC_TYPE_LAB_PDF,
+            sourceDocHash: str_repeat('d', 64),
+            documentId:    9001,
+            payload:       ['tests' => [['test_name' => 'LDL', 'value' => 110, 'unit' => 'mg/dL']]],
+            promptVersion: 'v1.1',
+            modelId:       'fake-sonnet-4-6',
+            extractedAt:   new \DateTimeImmutable('2026-05-04T18:00:00+00:00'),
+            cacheHit:      true,   // Cache hit — no LLM was called for extraction.
+            inputTokens:   0,
+            outputTokens:  0,
+            latencyMs:     5.0,
+            costUsd:       0.0,
+            factCount:     1,
+            hasAmbiguity:  false,
+        );
+
+        $extractor = new FakeIntakeExtractor([$cachedFacts]);
+        $retriever = new FakeEvidenceRetriever([
+            ['id' => 'chunk-1', 'chunk_text' => '...', 'source' => 'USPSTF', 'score' => 0.80],
+        ]);
+        $synth     = new FakeBriefingSynthesizer();
+        $observer  = new SpyObservabilityService();
+
+        $supervisor = $this->makeSupervisor($extractor, $retriever, $synth, $observer);
+        $supervisor->run(new SupervisorContext(
+            pid: 42,
+            doctorQuestion: null,
+            justUploadedDocId: 9001,
+            unextractedDocuments: [
+                new DocumentToExtract('/tmp/p01-lipid.pdf', ExtractedFacts::DOC_TYPE_LAB_PDF, 9001),
+            ],
+            hasAbnormalChartLabs: true,
+        ));
+
+        $generationNames = array_column($observer->generations(), 'name');
+
+        // Extractor returned a cache hit (zero tokens, zero cost) → no GENERATION
+        // event for the extractor. Retriever + synthesis still emit theirs.
+        self::assertNotContains(
+            'w2.extractor.llm',
+            $generationNames,
+            'Cache-hit extraction must NOT emit a GENERATION observation (no LLM was called)',
+        );
+        self::assertContains('w2.retriever.llm', $generationNames, 'Retriever must still emit GENERATION');
+        self::assertContains('w2.synthesis.llm', $generationNames, 'Synthesis must still emit GENERATION');
+    }
+
+    /**
      * Task 1 — explicit parent-child linkage.
      *
      * Every worker span produced by the supervisor (w2.extractor, w2.retriever,

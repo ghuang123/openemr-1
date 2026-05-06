@@ -77,4 +77,39 @@ interface ObservabilityServiceInterface
         ?string $traceId = null,
         ?string $discriminator = null,
     ): void;
+
+    /**
+     * Emits a GENERATION observation nested under the current active span.
+     *
+     * Langfuse only computes per-call cost and token usage for observations
+     * of type `generation-create` (not `span-create`). Callers emit one of
+     * these per Anthropic call, passing the model ID and token counts returned
+     * by the API response. Langfuse then infers USD cost from the model name +
+     * token counts via its built-in pricing table.
+     *
+     * PHI safety (D12): only metadata fields are allowed — model name, token
+     * counts, latency, and computed cost. Raw prompt text and completion text
+     * must NEVER be passed here.
+     *
+     * @param string $name      Human-readable label shown in the Langfuse UI
+     *                          (e.g. "w2.extractor.llm", "w2.synthesis.llm").
+     * @param string $model     Model ID exactly as returned by the Anthropic API
+     *                          (e.g. "claude-sonnet-4-6", "claude-haiku-4-5").
+     * @param int    $inputTokens  Token count from `usage.input_tokens` in the
+     *                          Anthropic response.
+     * @param int    $outputTokens Token count from `usage.output_tokens`.
+     * @param float  $latencyMs   Wall-clock duration of the LLM call in milliseconds.
+     * @param float  $costUsd     Computed USD cost (input × rate + output × rate).
+     *                          Optional — Langfuse will infer from model + tokens
+     *                          if this is 0.0, but passing it avoids the pricing
+     *                          table lookup and is more accurate for custom models.
+     */
+    public function emitGeneration(
+        string $name,
+        string $model,
+        int $inputTokens,
+        int $outputTokens,
+        float $latencyMs,
+        float $costUsd,
+    ): void;
 }

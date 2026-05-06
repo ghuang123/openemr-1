@@ -193,6 +193,16 @@ final class HybridRecordingObservability implements ObservabilityServiceInterfac
         ?string $discriminator = null,
     ): void {
     }
+
+    public function emitGeneration(
+        string $name,
+        string $model,
+        int $inputTokens,
+        int $outputTokens,
+        float $latencyMs,
+        float $costUsd,
+    ): void {
+    }
 }
 
 final class HybridEvidenceSourceTest extends TestCase

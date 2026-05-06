@@ -145,6 +145,31 @@ final class OpenTelemetryObservabilityService implements ObservabilityServiceInt
         );
     }
 
+    #[\Override]
+    public function emitGeneration(
+        string $name,
+        string $model,
+        int $inputTokens,
+        int $outputTokens,
+        float $latencyMs,
+        float $costUsd,
+    ): void {
+        // OTel has no native GENERATION concept; record as a span event with
+        // token-count attributes so cost metadata is preserved in the OTel
+        // pipeline. The Langfuse OTel receiver may map this to a generation
+        // observation depending on the receiver version.
+        if (!$this->isEnabled()) {
+            return;
+        }
+        $this->addEvent($name, [
+            'gen.model'         => $model,
+            'gen.input_tokens'  => $inputTokens,
+            'gen.output_tokens' => $outputTokens,
+            'gen.latency_ms'    => round($latencyMs, 2),
+            'gen.cost_usd'      => round($costUsd, 8),
+        ]);
+    }
+
     /**
      * @param array<string, mixed> $attributes
      * @return array<string, bool|int|float|string|array|null>
