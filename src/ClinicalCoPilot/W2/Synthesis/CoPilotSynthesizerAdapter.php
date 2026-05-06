@@ -32,6 +32,11 @@
  * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
  */
 
+// TODO(post-MVP): add tests/Tests/Isolated/.../W2/Synthesis/CoPilotSynthesizerAdapterTest.php
+// covering (a) prompt assembly with extracted facts + retrieved chunks,
+// (b) Anthropic call mocked via FakeLlmClient, (c) synthesis result projection.
+// Deferred from feature/w2-supervisor-wired due to time pressure (2026-05-06).
+
 declare(strict_types=1);
 
 namespace OpenEMR\ClinicalCoPilot\W2\Synthesis;
