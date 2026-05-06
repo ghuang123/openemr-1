@@ -354,6 +354,7 @@ final class CoPilotW2SupervisorTest extends TestCase
         FakeEvidenceRetriever $retriever,
         FakeBriefingSynthesizer $synth,
         SpyObservabilityService $observer,
+        ?FakeCritic $critic = null,
     ): CoPilotW2Supervisor {
         return new CoPilotW2Supervisor(
             extractor: $extractor,
@@ -362,6 +363,9 @@ final class CoPilotW2SupervisorTest extends TestCase
             observability: $observer,
             logger: new NullLogger(),
             clock: new FrozenClock(),
+            // Default to a no-op passing critic so existing routing tests are
+            // unaffected. Pass a configured FakeCritic to test critic branching.
+            critic: $critic ?? new FakeCritic(),
         );
     }
 

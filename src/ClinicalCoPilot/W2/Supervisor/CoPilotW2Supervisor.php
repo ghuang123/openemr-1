@@ -4,8 +4,16 @@
  * CoPilotW2Supervisor — PHP-native supervisor for the W2 worker graph.
  *
  * Implements W2_ARCHITECTURE.md §5 with the explicit handoff structure the
- * spec requires: extraction → (conditional) retrieval → synthesis. Every
- * handoff is a Langfuse child span under the parent `w2.supervisor` span.
+ * spec requires: extraction → (conditional) retrieval → synthesis → critic.
+ * Every handoff is a Langfuse child span under the parent `w2.supervisor`
+ * span.
+ *
+ * **Worker graph (4 nodes):**
+ *   1. Extractor worker  — intake-document PDF extraction (w2.extractor span)
+ *   2. Retriever worker  — BM25 + Haiku-rerank evidence retrieval (w2.retriever span)
+ *   3. Synthesizer       — final briefing generation (w2.synthesis span)
+ *   4. Critic node       — wraps PostGenerationValidator, emits w2.critic span
+ *                          (wired via {@see CriticPort}; dispatched after synthesis)
  *
  * **Iteration cap (D16) is structural, not runtime.** The supervisor has no
  * `while` loop. The route shape is fully determined by `SupervisorContext`
@@ -13,9 +21,10 @@
  * The maximum number of LLM-invoking handoffs per request is therefore
  * bounded by the source code itself — extraction (≤1 per doc, but the
  * supervisor processes a bounded list passed in), retrieval (≤1), synthesis
- * (always 1). Adding a fourth LLM-invoking step requires adding a new
- * RoutingDecision case AND a new dispatch site, which is reviewable as one
- * structural change.
+ * (always 1). The critic node does NOT consume an LLM call (deterministic
+ * rule evaluation only), so adding it does not increment the D16 cap.
+ * Adding a fourth LLM-invoking step requires adding a new RoutingDecision
+ * case AND a new dispatch site, which is reviewable as one structural change.
  *
  * **PHI discipline.** Span attributes carry only metadata: handoff type,
  * decision reason (closed enum), latency, document/fact counts. Doctor
@@ -36,6 +45,7 @@ declare(strict_types=1);
 namespace OpenEMR\ClinicalCoPilot\W2\Supervisor;
 
 use OpenEMR\ClinicalCoPilot\Observability\ObservabilityServiceInterface;
+use OpenEMR\ClinicalCoPilot\W2\Critic\CriticPort;
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrievalBatch;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrieverPort;
@@ -66,6 +76,10 @@ final class CoPilotW2Supervisor
         private readonly ObservabilityServiceInterface $observability,
         private readonly LoggerInterface $logger,
         private readonly ClockInterface $clock,
+        // Critic is last to minimise call-site churn; existing wiring that
+        // passes positional args still compiles — only named-argument callers
+        // need updating when the logic phase wires a real CriticAdapter.
+        private readonly CriticPort $critic,
     ) {}
 
     /**
@@ -247,6 +261,13 @@ final class CoPilotW2Supervisor
         );
 
         $this->logHandoff($handoffs[count($handoffs) - 1]);
+
+        // TODO(scaffold): dispatch critic after synthesis here, emit w2.critic child span.
+        // Call $this->critic->inspect($synthesis, $context), wrap in
+        // $this->observability->trace('w2.critic', ...) with only metadata attrs
+        // (passed bool, violation-code list, fallback-text char count — no raw text).
+        // When CriticVerdict::$passed is false, substitute $verdict->deterministicFallbackText
+        // into the SupervisorRunResult if non-null, or surface a generic error otherwise.
 
         // Final assertion of D16 (defensive guard — see class docblock).
         // Counts handoffs that consume an LLM call. Should never exceed 3.

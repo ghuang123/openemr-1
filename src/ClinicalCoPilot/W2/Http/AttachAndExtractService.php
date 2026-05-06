@@ -18,6 +18,14 @@
  * via the locator. Callers should map ownership exceptions to HTTP 403 with
  * a generic body.
  *
+ * **Future supervisor wiring (scaffolded — not yet active):**
+ * When `$supervisor` is non-null, `run()` will delegate to
+ * {@see CoPilotW2Supervisor::run()} rather than calling the extractor
+ * directly. This routes the full supervisor graph (extraction → retrieval →
+ * synthesis → critic) for a single uploaded document. The nullable+default-null
+ * signature is an explicit transitional state: existing call sites are
+ * unaffected; the supervisor is opt-in until the logic phase wires it.
+ *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
  * @author    Grace Huang <gracexiyuan@gmail.com>
@@ -30,6 +38,7 @@ declare(strict_types=1);
 namespace OpenEMR\ClinicalCoPilot\W2\Http;
 
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\CoPilotW2Supervisor;
 use OpenEMR\ClinicalCoPilot\W2\Worker\IntakeExtractor;
 use Psr\Log\LoggerInterface;
 
@@ -44,6 +53,9 @@ final class AttachAndExtractService
         private readonly PatientDocumentLocator $locator,
         private readonly IntakeExtractor $extractor,
         private readonly LoggerInterface $logger,
+        // Nullable + default null = explicit transitional state. Existing call
+        // sites pass no supervisor; new wiring passes a real CoPilotW2Supervisor.
+        private readonly ?CoPilotW2Supervisor $supervisor = null,
     ) {
     }
 
@@ -71,6 +83,12 @@ final class AttachAndExtractService
 
         $descriptor = $this->locator->loadDescriptorForExtraction($documentId, $pid);
 
+        // TODO(scaffold): when $this->supervisor is non-null, route through
+        // supervisor.run() instead. Build a SupervisorContext from ($pid,
+        // $documentId, $docType, $descriptor) and call $this->supervisor->run($context).
+        // The supervisor graph (extraction → retrieval → synthesis → critic) will then
+        // own the full pipeline, replacing the direct $this->extractor->extract() call
+        // below. Return shape may need to be extended (e.g. add synthesis output).
         $facts = $this->extractor->extract(
             filePath:   $descriptor->absolutePath,
             docType:    $docType,
