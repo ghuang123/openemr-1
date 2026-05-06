@@ -78,6 +78,11 @@ COPY interface/patient_file/summary/clinical_copilot_ajax.php \
      /var/www/localhost/htdocs/openemr/interface/patient_file/summary/clinical_copilot_ajax.php
 COPY library/ajax/track_events.php \
      /var/www/localhost/htdocs/openemr/library/ajax/track_events.php
+# Overlay upload.php so document upload uses the new CsrfUtils API correctly
+# and verifies CSRF against a properly-bootstrapped session. See file header
+# for root-cause notes.
+COPY library/ajax/upload.php \
+     /var/www/localhost/htdocs/openemr/library/ajax/upload.php
 
 # ── Patient finder parity with local ─────────────────────────────────────────
 COPY interface/main/finder/dynamic_finder.php \
