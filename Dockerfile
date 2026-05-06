@@ -56,6 +56,12 @@ COPY src/Services/PatientService.php \
 COPY src/Common/Csrf/CsrfUtils.php \
      /var/www/localhost/htdocs/openemr/src/Common/Csrf/CsrfUtils.php
 
+# NOTE: SessionWrapperFactory.php is intentionally NOT COPYed — master's version
+# removed `getWrapper()` which the base image's `interface/globals.php:237` still
+# calls, and shipping the new one fatals every page load. Instead, W2 code that
+# needs the session pid reads `$_SESSION['pid']` directly inline (see
+# clinical_copilot_ajax.php case 'list_sources').
+
 # NOTE: CryptoGen.php is intentionally NOT COPYed — master's signature changed
 # (encryptStandard now takes KeySource enum instead of customPassword + string),
 # which is incompatible with the base image's CryptoInterface and causes a
@@ -88,6 +94,10 @@ COPY public/copilot/js/ \
 # ── Co-Pilot CSS (referenced from panel.html.twig line 15; without this the sources panel renders unstyled) ─
 COPY public/copilot/css/ \
      /var/www/localhost/htdocs/openemr/public/copilot/css/
+
+# ── W2 JSON Schemas (IntakeExtractor + SchemaLoader load these from /schemas/<doc_type>.json) ─
+COPY schemas/ \
+     /var/www/localhost/htdocs/openemr/schemas/
 
 # ── Demo fixture PDFs (six personas; copied to OpenEMR documents dir at boot) ─
 # SourcesService computes SHA-256 from disk; without these the available:false
