@@ -1595,7 +1595,7 @@ try {
                 copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
             }
 
-            $sessionPid = isset($_SESSION['pid']) && is_numeric($_SESSION['pid']) ? (int) $_SESSION['pid'] : 0;
+            $sessionPid = PatientSessionUtil::getPid();
             if ($sessionPid !== $pid) {
                 $logger->warning('W2: list_sources patient mismatch', [
                     'pid_hash'         => SourceListService::pidHash($pid),
@@ -1661,7 +1661,7 @@ try {
                 copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
             }
 
-            $sessionPid = isset($_SESSION['pid']) && is_numeric($_SESSION['pid']) ? (int) $_SESSION['pid'] : 0;
+            $sessionPid = PatientSessionUtil::getPid();
             if ($sessionPid !== $pid) {
                 $logger->warning('W2: attach_and_extract patient mismatch', [
                     'pid_hash'         => SourceListService::pidHash($pid),
