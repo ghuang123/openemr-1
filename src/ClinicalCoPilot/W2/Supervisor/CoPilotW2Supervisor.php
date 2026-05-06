@@ -46,6 +46,7 @@ namespace OpenEMR\ClinicalCoPilot\W2\Supervisor;
 
 use OpenEMR\ClinicalCoPilot\Observability\ObservabilityServiceInterface;
 use OpenEMR\ClinicalCoPilot\W2\Critic\CriticPort;
+use OpenEMR\ClinicalCoPilot\W2\Critic\CriticVerdict;
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrievalBatch;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrieverPort;
@@ -262,15 +263,78 @@ final class CoPilotW2Supervisor
 
         $this->logHandoff($handoffs[count($handoffs) - 1]);
 
-        // TODO(scaffold): dispatch critic after synthesis here, emit w2.critic child span.
-        // Call $this->critic->inspect($synthesis, $context), wrap in
-        // $this->observability->trace('w2.critic', ...) with only metadata attrs
-        // (passed bool, violation-code list, fallback-text char count — no raw text).
-        // When CriticVerdict::$passed is false, substitute $verdict->deterministicFallbackText
-        // into the SupervisorRunResult if non-null, or surface a generic error otherwise.
+        // ------------------------------------------------------------------
+        // Step 4: critic handoff (always — deterministic, no LLM call).
+        // ------------------------------------------------------------------
+        $criticDecision = RoutingDecision::CRITIC_RAN;
+        $criticStart    = $this->nowMs();
+
+        /** @var CriticVerdict $verdict */
+        $verdict = $this->observability->trace(
+            $criticDecision->childSpanName(),
+            function () use ($synthesis, $context, $criticStart): CriticVerdict {
+                $v = $this->critic->inspect($synthesis, $context);
+
+                // Emit PHI-safe metadata attributes on the w2.critic span while
+                // the span is still active (inside the trace callback). D12:
+                // metadata only — no synthesis text, no fallback text, no
+                // extracted values. Violation codes are closed-enum strings.
+                $criticInnerLatency = $this->nowMs() - $criticStart;
+                $this->observability->setCurrentSpanAttributes([
+                    'openemr.copilot.critic.passed'          => $v->passed,
+                    'openemr.copilot.critic.rules_run'       => true,
+                    'openemr.copilot.critic.violations'      => count($v->violationCodes),
+                    'openemr.copilot.critic.violation_codes' => implode(',', $v->violationCodes),
+                    'openemr.copilot.critic.latency_ms'      => round($criticInnerLatency, 3),
+                ]);
+
+                return $v;
+            },
+            [
+                // PHI-safe: only metadata — no synthesis text, no fallback text,
+                // no extracted values. Violation codes are closed-enum strings.
+                'openemr.copilot.w2.handoff_type'    => $criticDecision->targetWorker(),
+                'openemr.copilot.w2.decision_reason' => $criticDecision->value,
+            ],
+        );
+        assert($verdict instanceof CriticVerdict);
+
+        $criticLatency = $this->nowMs() - $criticStart;
+
+        $handoffs[] = new HandoffEvent(
+            parentSpanName: self::PARENT_SPAN_NAME,
+            childSpanName: $criticDecision->childSpanName(),
+            decision: $criticDecision,
+            latencyMs: $criticLatency,
+            downstreamSpanId: $this->observability->currentTraceId(),
+            documentsProcessed: 0,
+            factsProduced: 0,
+        );
+
+        $this->logHandoff($handoffs[count($handoffs) - 1]);
+
+        // If the critic blocked the output, substitute the deterministic
+        // fallback. Create a new SynthesisResult (readonly DTO) carrying the
+        // safe text. If the critic provided no fallback text (null), use a
+        // generic error briefing so the clinician sees something safe.
+        if (!$verdict->passed) {
+            $fallbackText = $verdict->deterministicFallbackText
+                ?? 'Pre-visit briefing unavailable. Review chart data directly and document findings after the visit.';
+
+            $synthesis = new SynthesisResult(
+                briefingText: $fallbackText,
+                modelId:      $synthesis->modelId,
+                latencyMs:    $synthesis->latencyMs,
+                inputTokens:  $synthesis->inputTokens,
+                outputTokens: $synthesis->outputTokens,
+                costUsd:      $synthesis->costUsd,
+                usedFallback: true,
+            );
+        }
 
         // Final assertion of D16 (defensive guard — see class docblock).
         // Counts handoffs that consume an LLM call. Should never exceed 3.
+        // Critic does NOT consume an LLM call (consumesLlmCall() returns false).
         $llmCalls = $this->countLlmCalls($handoffs);
         $this->observability->setCurrentSpanAttributes([
             'openemr.copilot.w2.llm_call_count' => $llmCalls,

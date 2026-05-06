@@ -60,16 +60,25 @@ enum RoutingDecision: string
     case RETRIEVAL_SKIPPED = 'retrieval.skipped';
 
     /**
-     * Synthesis handoff — always fires last. The W1 CoPilotService receives
-     * extracted facts and (optionally) the retrieval result and produces the
-     * final BriefingResponse.
+     * Synthesis handoff — always fires before the critic. The W1 CoPilotService
+     * receives extracted facts and (optionally) the retrieval result and produces
+     * the final BriefingResponse.
      */
     case SYNTHESIS_READY_TO_ANSWER = 'synthesis.ready_to_answer';
 
     /**
+     * Critic handoff — always fires after synthesis. The CriticAdapter wraps
+     * PostGenerationValidator (deterministic rule evaluation only — no LLM call).
+     * When the critic returns passed=false the supervisor substitutes the
+     * deterministic fallback text before returning the final SupervisorRunResult.
+     */
+    case CRITIC_RAN = 'critic.ran';
+
+    /**
      * Returns the worker target this decision routes work to. Used to populate
      * the `target_worker` span attribute and to drive the parent→child span
-     * naming convention (`w2.extractor` / `w2.retriever` / `w2.synthesis`).
+     * naming convention (`w2.extractor` / `w2.retriever` / `w2.synthesis` /
+     * `w2.critic`).
      */
     public function targetWorker(): string
     {
@@ -80,6 +89,7 @@ enum RoutingDecision: string
             self::RETRIEVAL_DOCTOR_QUESTION,
             self::RETRIEVAL_SKIPPED           => 'retriever',
             self::SYNTHESIS_READY_TO_ANSWER   => 'synthesis',
+            self::CRITIC_RAN                  => 'critic',
         };
     }
 
@@ -97,6 +107,7 @@ enum RoutingDecision: string
      * True if this decision corresponds to an LLM-invoking step. Used by the
      * iteration-cap accounting: extractor + retriever + synthesis = 3 calls
      * max. A skipped retrieval is logged but does NOT count against the cap.
+     * The critic node is deterministic (no LLM call) so CRITIC_RAN is false.
      */
     public function consumesLlmCall(): bool
     {
@@ -106,7 +117,8 @@ enum RoutingDecision: string
             self::RETRIEVAL_DOCTOR_QUESTION,
             self::SYNTHESIS_READY_TO_ANSWER => true,
             self::EXTRACTION_ALL_CACHED,
-            self::RETRIEVAL_SKIPPED         => false,
+            self::RETRIEVAL_SKIPPED,
+            self::CRITIC_RAN                => false,
         };
     }
 }

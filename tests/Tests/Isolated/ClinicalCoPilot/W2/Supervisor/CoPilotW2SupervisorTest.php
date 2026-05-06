@@ -66,14 +66,16 @@ final class CoPilotW2SupervisorTest extends TestCase
         self::assertSame(1, $synth->getCallCount(), 'Synthesis always runs');
 
         // LLM-call accounting per the iteration cap.
+        // Critic does NOT consume an LLM call, so count remains 2 for this path.
         self::assertSame(2, $result->llmCallCount(), 'Path A consumes exactly 2 LLM calls');
 
-        // Decision path order is fixed.
+        // Decision path order is fixed (critic always appended last).
         self::assertSame(
             [
                 RoutingDecision::EXTRACTION_DOCS_PENDING,
                 RoutingDecision::RETRIEVAL_SKIPPED,
                 RoutingDecision::SYNTHESIS_READY_TO_ANSWER,
+                RoutingDecision::CRITIC_RAN,
             ],
             $result->decisionPath(),
         );
@@ -118,6 +120,7 @@ final class CoPilotW2SupervisorTest extends TestCase
                 RoutingDecision::EXTRACTION_DOCS_PENDING,
                 RoutingDecision::RETRIEVAL_ABNORMAL_VALUES,
                 RoutingDecision::SYNTHESIS_READY_TO_ANSWER,
+                RoutingDecision::CRITIC_RAN,
             ],
             $result->decisionPath(),
         );
@@ -160,6 +163,7 @@ final class CoPilotW2SupervisorTest extends TestCase
                 RoutingDecision::EXTRACTION_DOCS_PENDING,
                 RoutingDecision::RETRIEVAL_DOCTOR_QUESTION,
                 RoutingDecision::SYNTHESIS_READY_TO_ANSWER,
+                RoutingDecision::CRITIC_RAN,
             ],
             $result->decisionPath(),
         );
@@ -221,19 +225,21 @@ final class CoPilotW2SupervisorTest extends TestCase
             );
         }
 
-        // The cap equals the number of distinct worker types the supervisor
-        // dispatches to (extractor, retriever, synthesis). This couples the
-        // constant to the worker graph rather than to a magic number — if a
-        // 4th worker is added, the rubric forces the cap to be raised and a
-        // new structural step added to dispatch().
-        $distinctWorkers = [];
+        // The cap equals the number of distinct LLM-consuming worker types in
+        // the supervisor graph (extractor, retriever, synthesis). Non-LLM steps
+        // (CRITIC_RAN, RETRIEVAL_SKIPPED, EXTRACTION_ALL_CACHED) do not count
+        // toward the cap. If a 4th LLM-invoking step is ever added, this check
+        // forces the cap constant to be raised explicitly.
+        $distinctLlmWorkers = [];
         foreach (RoutingDecision::cases() as $case) {
-            $distinctWorkers[$case->targetWorker()] = true;
+            if ($case->consumesLlmCall()) {
+                $distinctLlmWorkers[$case->targetWorker()] = true;
+            }
         }
         self::assertSame(
-            count($distinctWorkers),
+            count($distinctLlmWorkers),
             CoPilotW2Supervisor::MAX_LLM_CALLS_PER_REQUEST,
-            'D16: MAX_LLM_CALLS_PER_REQUEST must equal the number of distinct workers in the graph',
+            'D16: MAX_LLM_CALLS_PER_REQUEST must equal the number of distinct LLM-invoking workers in the graph',
         );
     }
 
@@ -269,13 +275,14 @@ final class CoPilotW2SupervisorTest extends TestCase
         self::assertCount(1, $parents, 'Exactly one w2.supervisor parent span per run');
         self::assertNull($parents[0]->parentName, 'Parent span has no parent of its own');
 
-        // Children: exactly w2.extractor, w2.retriever, w2.synthesis under it.
+        // Children: exactly w2.extractor, w2.retriever, w2.synthesis, w2.critic
+        // under the parent span — in that order.
         $children = $observer->childrenOf(CoPilotW2Supervisor::PARENT_SPAN_NAME);
         $childNames = array_map(static fn (SpyObservedSpan $s): string => $s->name, $children);
         self::assertSame(
-            ['w2.extractor', 'w2.retriever', 'w2.synthesis'],
+            ['w2.extractor', 'w2.retriever', 'w2.synthesis', 'w2.critic'],
             $childNames,
-            'Three handoff children in extraction → retrieval → synthesis order',
+            'Four handoff children in extraction → retrieval → synthesis → critic order',
         );
 
         // Each child carries a decision_reason matching the enum value.
@@ -288,18 +295,21 @@ final class CoPilotW2SupervisorTest extends TestCase
                 RoutingDecision::EXTRACTION_DOCS_PENDING->value,
                 RoutingDecision::RETRIEVAL_ABNORMAL_VALUES->value,
                 RoutingDecision::SYNTHESIS_READY_TO_ANSWER->value,
+                RoutingDecision::CRITIC_RAN->value,
             ],
             $reasons,
             'Each child span carries the decision_reason attribute',
         );
 
         // Parent span got the LLM-call-count attribute set inside the dispatch.
+        // Critic does NOT consume an LLM call, so count remains 3.
         self::assertSame(
             3,
             $parents[0]->attributes['openemr.copilot.w2.llm_call_count'] ?? null,
         );
+        // Handoff count is now 4 (extractor + retriever + synthesis + critic).
         self::assertSame(
-            3,
+            4,
             $parents[0]->attributes['openemr.copilot.w2.handoff_count'] ?? null,
         );
         // Doctor question flag is on the parent, but only as a boolean — the
@@ -313,6 +323,188 @@ final class CoPilotW2SupervisorTest extends TestCase
             $questionHash,
             'Question hash MUST NOT be the raw question text',
         );
+    }
+
+    /**
+     * Task-4 test 1 — Happy path critic dispatch.
+     *
+     * When the critic passes (FakeCritic default = passed), the supervisor
+     * returns the original synthesis text unchanged. The handoff trail
+     * contains 4 steps; the w2.critic child span exists; LLM count = 3.
+     */
+    public function testCriticDispatch_HappyPath_SynthesisTextPreserved(): void
+    {
+        $extractor = new FakeIntakeExtractor([$this->normalLabFacts()]);
+        $retriever = new FakeEvidenceRetriever([
+            ['id' => 'chunk-1', 'chunk_text' => '...', 'source' => 'USPSTF', 'score' => 0.80],
+        ]);
+        $synth     = new FakeBriefingSynthesizer(briefingText: 'Original synthesis text — clean.');
+        $observer  = new SpyObservabilityService();
+        $critic    = new FakeCritic(passed: true);
+
+        $supervisor = $this->makeSupervisor($extractor, $retriever, $synth, $observer, $critic);
+        $result = $supervisor->run(new SupervisorContext(
+            pid: 42,
+            doctorQuestion: 'Should statin intensity change?',
+            justUploadedDocId: null,
+            unextractedDocuments: [
+                new DocumentToExtract('/tmp/p.pdf', ExtractedFacts::DOC_TYPE_LAB_PDF, 9001),
+            ],
+            hasAbnormalChartLabs: false,
+        ));
+
+        // Critic was called exactly once.
+        self::assertSame(1, $critic->getCallCount(), 'Critic must be dispatched after synthesis');
+
+        // Synthesis text preserved (critic passed).
+        self::assertSame(
+            'Original synthesis text — clean.',
+            $result->synthesis->briefingText,
+            'Passing critic must not replace synthesis text',
+        );
+        self::assertFalse($result->synthesis->usedFallback, 'usedFallback must be false on critic pass');
+
+        // 4-step handoff trail.
+        self::assertSame(4, count($result->handoffs), 'Handoff trail must have 4 steps (extractor, retriever, synthesis, critic)');
+        self::assertSame(3, $result->llmCallCount(), 'Critic does not count toward LLM cap');
+
+        // w2.critic child span emitted under w2.supervisor.
+        $criticSpans = $observer->spansByName('w2.critic');
+        self::assertCount(1, $criticSpans, 'Exactly one w2.critic span per run');
+        self::assertSame('w2.supervisor', $criticSpans[0]->parentName);
+    }
+
+    /**
+     * Task-4 test 2 — Critic blocks: supervisor substitutes fallback text.
+     *
+     * When the critic returns passed=false with violation codes and a
+     * deterministic fallback, the SupervisorRunResult carries the fallback
+     * text and usedFallback=true.
+     */
+    public function testCriticDispatch_CriticBlocks_FallbackSubstituted(): void
+    {
+        $extractor  = new FakeIntakeExtractor([$this->normalLabFacts()]);
+        $retriever  = new FakeEvidenceRetriever();
+        $synth      = new FakeBriefingSynthesizer(briefingText: 'Bad synthesis containing 120/80 fabricated.');
+        $observer   = new SpyObservabilityService();
+        $critic     = new FakeCritic(
+            passed: false,
+            violationCodes: ['fabricated_vital_or_lab'],
+            fallbackText: 'Safe deterministic fallback — no LLM output used.',
+        );
+
+        $supervisor = $this->makeSupervisor($extractor, $retriever, $synth, $observer, $critic);
+        $result = $supervisor->run(new SupervisorContext(
+            pid: 42,
+            doctorQuestion: null,
+            justUploadedDocId: null,
+            unextractedDocuments: [
+                new DocumentToExtract('/tmp/p.pdf', ExtractedFacts::DOC_TYPE_LAB_PDF, 9001),
+            ],
+            hasAbnormalChartLabs: false,
+        ));
+
+        // Synthesis text replaced with fallback.
+        self::assertSame(
+            'Safe deterministic fallback — no LLM output used.',
+            $result->synthesis->briefingText,
+            'Critic block must substitute fallback text into synthesis',
+        );
+        self::assertTrue($result->synthesis->usedFallback, 'usedFallback must be true on critic block');
+
+        // LLM cap unaffected.
+        self::assertSame(2, $result->llmCallCount(), 'Critic does not consume LLM call');
+    }
+
+    /**
+     * Task-4 test 3 — PHI safety: SpyObservabilityService confirms no synthesis
+     * text in w2.critic span attributes.
+     */
+    public function testCriticSpan_ContainsNoSynthesisTextInAttributes(): void
+    {
+        $sensitiveText  = 'Patient BP is 145/90 and A1c is 8.2%.';
+        $extractor      = new FakeIntakeExtractor([$this->normalLabFacts()]);
+        $retriever      = new FakeEvidenceRetriever();
+        $synth          = new FakeBriefingSynthesizer(briefingText: $sensitiveText);
+        $observer       = new SpyObservabilityService();
+        $critic         = new FakeCritic(passed: true);
+
+        $supervisor = $this->makeSupervisor($extractor, $retriever, $synth, $observer, $critic);
+        $supervisor->run(new SupervisorContext(
+            pid: 42,
+            doctorQuestion: null,
+            justUploadedDocId: null,
+            unextractedDocuments: [
+                new DocumentToExtract('/tmp/p.pdf', ExtractedFacts::DOC_TYPE_LAB_PDF, 9001),
+            ],
+            hasAbnormalChartLabs: false,
+        ));
+
+        $criticSpans = $observer->spansByName('w2.critic');
+        self::assertCount(1, $criticSpans);
+
+        // Inspect all attribute values for the synthesis text — none should contain it.
+        $attributesJson = json_encode($criticSpans[0]->attributes) ?: '';
+        self::assertStringNotContainsString(
+            $sensitiveText,
+            $attributesJson,
+            'Synthesis text must never appear in w2.critic span attributes (D12 PHI discipline)',
+        );
+        self::assertStringNotContainsString(
+            '145/90',
+            $attributesJson,
+            'Blood pressure value must not appear in critic span attributes',
+        );
+    }
+
+    /**
+     * Task-4 test 4 — D16 cap: critic does not increment the LLM call count.
+     * Exhausts all 4 input combinations; asserts that adding the critic
+     * (CRITIC_RAN) never pushes any path past the MAX_LLM_CALLS_PER_REQUEST cap.
+     */
+    public function testCriticDoesNotIncrementD16LlmCallCap(): void
+    {
+        $combinations = [
+            [false, false, 1, 'no-docs / no-abnormal / no-question'],
+            [true,  false, 2, 'docs / no-abnormal / no-question'],
+            [false, true,  2, 'no-docs / abnormal'],
+            [true,  true,  3, 'docs / abnormal'],
+        ];
+
+        foreach ($combinations as [$hasDocs, $hasAbnormal, $expectedLlm, $label]) {
+            $facts      = $hasDocs ? [$this->normalLabFacts()] : [];
+            $docs       = $hasDocs
+                ? [new DocumentToExtract('/tmp/x.pdf', ExtractedFacts::DOC_TYPE_LAB_PDF, 7001)]
+                : [];
+            $extractor  = new FakeIntakeExtractor($facts);
+            $retriever  = new FakeEvidenceRetriever();
+            $synth      = new FakeBriefingSynthesizer();
+            $observer   = new SpyObservabilityService();
+            // FakeCritic defaults to passed=true (non-blocking).
+            $critic     = new FakeCritic(passed: true);
+
+            $supervisor = $this->makeSupervisor($extractor, $retriever, $synth, $observer, $critic);
+            $result     = $supervisor->run(new SupervisorContext(
+                pid: 42,
+                doctorQuestion: null,
+                justUploadedDocId: null,
+                unextractedDocuments: $docs,
+                hasAbnormalChartLabs: $hasAbnormal,
+            ));
+
+            self::assertSame(
+                $expectedLlm,
+                $result->llmCallCount(),
+                "Critic must not change LLM count for [{$label}] — expected {$expectedLlm}",
+            );
+            self::assertLessThanOrEqual(
+                CoPilotW2Supervisor::MAX_LLM_CALLS_PER_REQUEST,
+                $result->llmCallCount(),
+                "D16 invariant violated for [{$label}] after adding critic",
+            );
+            // Critic still ran exactly once.
+            self::assertSame(1, $critic->getCallCount(), "Critic must always run once [{$label}]");
+        }
     }
 
     /**
