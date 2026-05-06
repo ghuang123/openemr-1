@@ -194,6 +194,17 @@ if ($loggingError !== null) {
 $action = is_string($_REQUEST['action'] ?? null) ? $_REQUEST['action'] : '';
 $pid    = isset($_REQUEST['pid']) && is_numeric($_REQUEST['pid']) ? (int) $_REQUEST['pid'] : 0;
 
+// Plumb workflow_session_id through Langfuse so all events for one encounter
+// (briefing + clarify + voice + post-visit) group under one session card in
+// the dashboard. Read once here and stash on the factory before any
+// observability service is built; per-action handlers below already pull
+// the same value into their own attributes.
+LangfuseObservabilityFactory::setCurrentSessionId(
+    is_string($_REQUEST['workflow_session_id'] ?? null) && trim($_REQUEST['workflow_session_id']) !== ''
+        ? trim($_REQUEST['workflow_session_id'])
+        : null
+);
+
 if ($pid <= 0) {
     copilot_error(400, 'ERR_INVALID_PID', 'A positive integer pid is required');
 }
