@@ -91,6 +91,12 @@ final readonly class SupervisorContext
      * §5: abnormal values OR explicit doctor question. Centralising it here
      * keeps the supervisor's `if`/`match` shape minimal and lets the test
      * suite assert the predicate independent of the supervisor wiring.
+     *
+     * Note: the supervisor also triggers retrieval for newly extracted facts
+     * (RoutingDecision::RETRIEVAL_NEW_EXTRACTION). That path cannot be evaluated
+     * from the context alone because it depends on the extraction result, so it
+     * is handled directly in CoPilotW2Supervisor::dispatch(). This predicate
+     * covers the two context-only triggering conditions.
      */
     public function requiresGuidelineRetrieval(): bool
     {

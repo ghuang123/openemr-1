@@ -53,9 +53,26 @@ enum RoutingDecision: string
     case RETRIEVAL_DOCTOR_QUESTION = 'retrieval.doctor_question';
 
     /**
-     * Retrieval is skipped: no abnormal values AND no doctor question. The
-     * synthesis path proceeds with chart context only. This is the cheapest
-     * path through the graph (2 LLM calls).
+     * Retrieval handoff fires because the supervisor just extracted new facts
+     * from a document in this turn. Semantically: "we just learned something
+     * new — fetch related clinical guidelines so synthesis has evidence context
+     * even when the chart has no known abnormal values and no doctor question."
+     *
+     * This fires whenever extraction was non-trivial (at least one ExtractedFacts
+     * with factCount > 0 was produced), even on extraction-only flows such as
+     * `attach_and_extract`. Together with RETRIEVAL_ABNORMAL_VALUES and
+     * RETRIEVAL_DOCTOR_QUESTION it ensures the retriever always runs when there
+     * is something meaningful to retrieve against.
+     *
+     * LLM cost: consumes one Haiku rerank call (same as RETRIEVAL_ABNORMAL_VALUES).
+     */
+    case RETRIEVAL_NEW_EXTRACTION = 'retrieval.new_extraction';
+
+    /**
+     * Retrieval is skipped: no abnormal values AND no doctor question AND no
+     * new facts were extracted in this turn. The synthesis path proceeds with
+     * chart context only. This is the cheapest path through the graph (at most
+     * 2 LLM calls: synthesis only, or 1 synthesis if extraction was also cached).
      */
     case RETRIEVAL_SKIPPED = 'retrieval.skipped';
 
@@ -84,12 +101,13 @@ enum RoutingDecision: string
     {
         return match ($this) {
             self::EXTRACTION_DOCS_PENDING,
-            self::EXTRACTION_ALL_CACHED       => 'extractor',
+            self::EXTRACTION_ALL_CACHED         => 'extractor',
             self::RETRIEVAL_ABNORMAL_VALUES,
             self::RETRIEVAL_DOCTOR_QUESTION,
-            self::RETRIEVAL_SKIPPED           => 'retriever',
-            self::SYNTHESIS_READY_TO_ANSWER   => 'synthesis',
-            self::CRITIC_RAN                  => 'critic',
+            self::RETRIEVAL_NEW_EXTRACTION,
+            self::RETRIEVAL_SKIPPED             => 'retriever',
+            self::SYNTHESIS_READY_TO_ANSWER     => 'synthesis',
+            self::CRITIC_RAN                    => 'critic',
         };
     }
 
@@ -115,6 +133,7 @@ enum RoutingDecision: string
             self::EXTRACTION_DOCS_PENDING,
             self::RETRIEVAL_ABNORMAL_VALUES,
             self::RETRIEVAL_DOCTOR_QUESTION,
+            self::RETRIEVAL_NEW_EXTRACTION,
             self::SYNTHESIS_READY_TO_ANSWER => true,
             self::EXTRACTION_ALL_CACHED,
             self::RETRIEVAL_SKIPPED,

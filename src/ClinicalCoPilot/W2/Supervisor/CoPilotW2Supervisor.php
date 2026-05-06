@@ -190,10 +190,21 @@ final class CoPilotW2Supervisor
 
         // ------------------------------------------------------------------
         // Step 2: retrieval handoff (conditional, but always logged)
+        //
+        // Priority order (highest to lowest):
+        //   1. RETRIEVAL_ABNORMAL_VALUES — chart contains flagged lab abnormalities.
+        //   2. RETRIEVAL_DOCTOR_QUESTION — physician typed an explicit question.
+        //   3. RETRIEVAL_NEW_EXTRACTION  — new facts were just extracted in this
+        //      turn (factCount > 0), so we fetch guidelines to give synthesis
+        //      clinical evidence context even on extraction-only flows.
+        //   4. RETRIEVAL_SKIPPED         — nothing to retrieve against (no new
+        //      facts, no abnormal chart labs, no doctor question).
         // ------------------------------------------------------------------
+        $hasNewFacts      = $this->totalFactCount($extractedFacts) > 0;
         $retrievalDecision = match (true) {
             $context->hasAbnormalChartLabs    => RoutingDecision::RETRIEVAL_ABNORMAL_VALUES,
             $context->hasDoctorQuestion()     => RoutingDecision::RETRIEVAL_DOCTOR_QUESTION,
+            $hasNewFacts                       => RoutingDecision::RETRIEVAL_NEW_EXTRACTION,
             default                            => RoutingDecision::RETRIEVAL_SKIPPED,
         };
 

@@ -37,14 +37,21 @@ use Psr\Log\NullLogger;
 final class CoPilotW2SupervisorTest extends TestCase
 {
     /**
-     * Path A: a clean pre-visit briefing with no abnormal labs and no
-     * doctor question. The supervisor MUST run extractor + synthesis only.
-     * Retrieval is logged as `RETRIEVAL_SKIPPED` but does NOT consume an LLM.
+     * Path A: a clean pre-visit briefing with no abnormal labs and no doctor
+     * question, but WITH newly extracted facts. The supervisor MUST run
+     * extractor + retriever (RETRIEVAL_NEW_EXTRACTION) + synthesis.
+     *
+     * Rationale: when new facts are extracted we always want guideline context
+     * for synthesis — even on a routine `attach_and_extract` call without a
+     * doctor question. RETRIEVAL_NEW_EXTRACTION fires whenever factCount > 0
+     * after extraction. This keeps the LLM cap at 3 (extract + retrieve + synth).
      */
-    public function testPathA_NoAbnormalNoQuestion_RunsExtractorThenSynthesis(): void
+    public function testPathA_NoAbnormalNoQuestion_WithNewFacts_RunsExtractorRetrieverSynthesis(): void
     {
         $extractor   = new FakeIntakeExtractor([$this->normalLabFacts()]);
-        $retriever   = new FakeEvidenceRetriever();
+        $retriever   = new FakeEvidenceRetriever([
+            ['id' => 'generic-1', 'chunk_text' => '...', 'source' => 'USPSTF', 'score' => 0.70],
+        ]);
         $synth       = new FakeBriefingSynthesizer();
         $observer    = new SpyObservabilityService();
 
@@ -60,19 +67,59 @@ final class CoPilotW2SupervisorTest extends TestCase
             hasAbnormalChartLabs: false,
         ));
 
-        // Behavioural counts.
+        // Behavioural counts — retriever fires because new facts were extracted.
         self::assertSame(1, $extractor->getCallCount(), 'Extractor invoked once for the one pending doc');
-        self::assertSame(0, $retriever->getCallCount(), 'Retriever skipped on Path A');
+        self::assertSame(1, $retriever->getCallCount(), 'Retriever fires on RETRIEVAL_NEW_EXTRACTION path');
         self::assertSame(1, $synth->getCallCount(), 'Synthesis always runs');
 
-        // LLM-call accounting per the iteration cap.
-        // Critic does NOT consume an LLM call, so count remains 2 for this path.
-        self::assertSame(2, $result->llmCallCount(), 'Path A consumes exactly 2 LLM calls');
+        // LLM-call accounting: extract + retrieve + synth = 3 (at the D16 cap).
+        self::assertSame(3, $result->llmCallCount(), 'Path A with new facts consumes exactly 3 LLM calls');
 
-        // Decision path order is fixed (critic always appended last).
+        // Decision path now includes RETRIEVAL_NEW_EXTRACTION.
         self::assertSame(
             [
                 RoutingDecision::EXTRACTION_DOCS_PENDING,
+                RoutingDecision::RETRIEVAL_NEW_EXTRACTION,
+                RoutingDecision::SYNTHESIS_READY_TO_ANSWER,
+                RoutingDecision::CRITIC_RAN,
+            ],
+            $result->decisionPath(),
+        );
+
+        // Synthesizer received the retrieval result.
+        self::assertNotNull($synth->observedRetrieval(), 'Path A with new extraction passes retrieval to synthesis');
+    }
+
+    /**
+     * Path A (skipped retrieval variant): when there are no pending docs and
+     * no abnormal labs and no doctor question, retrieval is still SKIPPED.
+     * The supervisor runs synthesis only (1 LLM call).
+     */
+    public function testPathA_NoDocsNoAbnormalNoQuestion_RetrievalStillSkipped(): void
+    {
+        $extractor   = new FakeIntakeExtractor([]);
+        $retriever   = new FakeEvidenceRetriever();
+        $synth       = new FakeBriefingSynthesizer();
+        $observer    = new SpyObservabilityService();
+
+        $supervisor = $this->makeSupervisor($extractor, $retriever, $synth, $observer);
+
+        $result = $supervisor->run(new SupervisorContext(
+            pid: 42,
+            doctorQuestion: null,
+            justUploadedDocId: null,
+            unextractedDocuments: [],
+            hasAbnormalChartLabs: false,
+        ));
+
+        self::assertSame(0, $extractor->getCallCount(), 'Extractor not invoked when no docs');
+        self::assertSame(0, $retriever->getCallCount(), 'Retriever skipped — no new facts to retrieve against');
+        self::assertSame(1, $synth->getCallCount(), 'Synthesis always runs');
+        self::assertSame(1, $result->llmCallCount(), 'No-docs path consumes exactly 1 LLM call');
+
+        self::assertSame(
+            [
+                RoutingDecision::EXTRACTION_ALL_CACHED,
                 RoutingDecision::RETRIEVAL_SKIPPED,
                 RoutingDecision::SYNTHESIS_READY_TO_ANSWER,
                 RoutingDecision::CRITIC_RAN,
@@ -80,8 +127,7 @@ final class CoPilotW2SupervisorTest extends TestCase
             $result->decisionPath(),
         );
 
-        // Synthesizer received NO retrieval result.
-        self::assertNull($synth->observedRetrieval(), 'Path A passes null retrieval to synthesis');
+        self::assertNull($synth->observedRetrieval(), 'No-docs path passes null retrieval to synthesis');
     }
 
     /**
@@ -179,17 +225,22 @@ final class CoPilotW2SupervisorTest extends TestCase
      * Path D — iteration cap. No combination of inputs may produce more
      * than 3 LLM-consuming handoffs. We exhaust the input space:
      *  - extractor handoff CAN be skipped (no docs) → 0 or 1 LLM
-     *  - retriever handoff CAN be skipped (no abnormal, no question) → 0 or 1 LLM
+     *  - retriever handoff fires when: abnormal OR doctor question OR new facts → 0 or 1 LLM
      *  - synthesis ALWAYS runs → 1 LLM
      * Maximum is 1 + 1 + 1 = 3. Test all 4 combinations to guarantee no
      * code path yields >3.
+     *
+     * Note: 'docs / no-abnormal / no-question' now yields 3 LLM calls because
+     * RETRIEVAL_NEW_EXTRACTION fires whenever factCount > 0 after extraction.
+     * This is the intended W2 design (attach_and_extract always fetches guidelines
+     * so synthesis has clinical context), and it exactly hits (not exceeds) D16.
      */
     public function testIterationCapNeverExceedsThreeLlmCalls(): void
     {
         $combinations = [
             // [docs?, abnormal?, expectedLlm, label]
             [false, false, 1, 'no-docs / no-abnormal / no-question'],
-            [true,  false, 2, 'docs / no-abnormal / no-question'],
+            [true,  false, 3, 'docs / no-abnormal / no-question (RETRIEVAL_NEW_EXTRACTION fires)'],
             [false, true,  2, 'no-docs / abnormal'],
             [true,  true,  3, 'docs / abnormal'],
         ];
@@ -380,6 +431,9 @@ final class CoPilotW2SupervisorTest extends TestCase
      * When the critic returns passed=false with violation codes and a
      * deterministic fallback, the SupervisorRunResult carries the fallback
      * text and usedFallback=true.
+     *
+     * Note: LLM call count is 3 because RETRIEVAL_NEW_EXTRACTION fires when
+     * new facts are extracted (even with no doctor question / abnormal labs).
      */
     public function testCriticDispatch_CriticBlocks_FallbackSubstituted(): void
     {
@@ -412,8 +466,9 @@ final class CoPilotW2SupervisorTest extends TestCase
         );
         self::assertTrue($result->synthesis->usedFallback, 'usedFallback must be true on critic block');
 
-        // LLM cap unaffected.
-        self::assertSame(2, $result->llmCallCount(), 'Critic does not consume LLM call');
+        // LLM cap: extract(1) + retrieve-new-extraction(1) + synthesis(1) = 3.
+        // Critic does not consume an LLM call — count stays at 3.
+        self::assertSame(3, $result->llmCallCount(), 'Critic does not consume LLM call');
     }
 
     /**
@@ -461,12 +516,16 @@ final class CoPilotW2SupervisorTest extends TestCase
      * Task-4 test 4 — D16 cap: critic does not increment the LLM call count.
      * Exhausts all 4 input combinations; asserts that adding the critic
      * (CRITIC_RAN) never pushes any path past the MAX_LLM_CALLS_PER_REQUEST cap.
+     *
+     * Note: 'docs / no-abnormal / no-question' yields 3 LLM calls because
+     * RETRIEVAL_NEW_EXTRACTION fires when new facts are extracted, which is
+     * the intended W2 behaviour (see testIterationCapNeverExceedsThreeLlmCalls).
      */
     public function testCriticDoesNotIncrementD16LlmCallCap(): void
     {
         $combinations = [
             [false, false, 1, 'no-docs / no-abnormal / no-question'],
-            [true,  false, 2, 'docs / no-abnormal / no-question'],
+            [true,  false, 3, 'docs / no-abnormal / no-question (RETRIEVAL_NEW_EXTRACTION fires)'],
             [false, true,  2, 'no-docs / abnormal'],
             [true,  true,  3, 'docs / abnormal'],
         ];
