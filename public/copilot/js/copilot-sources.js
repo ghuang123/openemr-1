@@ -246,17 +246,20 @@
             /* Compose message + actions. */
             var msgParts = [];
             var newSources = sources.filter(function (s) { return s && s.status === 'new'; });
+            var retrievedSources = sources.filter(function (s) { return s && s.status === 'retrieved'; });
+            var pid = SourcesController.pid || '';
             if (newSources.length > 0) {
                 var first = newSources[0];
-                msgParts.push('New: <span class="cp-sources-filename">'
-                    + SourcesController._escapeHtml(first.filename || ('document #' + first.document_id))
-                    + '</span>');
+                msgParts.push('New: ' + SourcesController._buildSourceLink(first, pid));
                 if (newSources.length > 1) {
                     msgParts.push('+' + (newSources.length - 1) + ' more');
                 }
             }
-            if (retrievedCount > 0) {
-                msgParts.push(retrievedCount + ' fact source' + (retrievedCount === 1 ? '' : 's') + ' available below.');
+            if (retrievedSources.length > 0) {
+                var retrievedLinks = retrievedSources.map(function (s) {
+                    return SourcesController._buildSourceLink(s, pid);
+                });
+                msgParts.push('Retrieved: ' + retrievedLinks.join(', '));
             }
             SourcesController._setMsg(msgParts.join(' &middot; '), false);
 
@@ -629,6 +632,28 @@
                 .replace(/>/g, '&gt;')
                 .replace(/"/g, '&quot;')
                 .replace(/'/g, '&#39;');
+        },
+
+        /* Render a source filename as a clickable link that opens the PDF in a
+         * new tab via OpenEMR's existing document controller. ACL is enforced
+         * server-side; we just build the URL.  Includes V8i data-* attributes
+         * so pdf-citation-modal.js can intercept and open the in-page modal
+         * instead of the new-tab fallback when wired. */
+        _buildSourceLink: function (source, pid) {
+            var label = SourcesController._escapeHtml(source.filename || ('document #' + source.document_id));
+            var docId = SourcesController._escapeHtml(String(source.document_id || ''));
+            var safePid = SourcesController._escapeHtml(String(pid || ''));
+            var docType = SourcesController._escapeHtml(String(source.doc_type_guess || 'lab_pdf'));
+            var href = '../../../controller.php?document&retrieve'
+                + '&patient_id=' + encodeURIComponent(pid || '')
+                + '&document_id=' + encodeURIComponent(source.document_id || '')
+                + '&as_file=false';
+            return '<a class="cp-sources-filename cp-source-link" href="' + href + '" target="_blank" rel="noopener"'
+                + ' data-document-id="' + docId + '"'
+                + ' data-patient-id="' + safePid + '"'
+                + ' data-source-type="' + docType + '"'
+                + ' data-source-id="' + docId + '"'
+                + '>' + label + '</a>';
         }
     };
 
