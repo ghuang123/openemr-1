@@ -31,7 +31,15 @@ function ajax_handleRequest(): void
     $input_json = file_get_contents('php://input');
     $data = json_decode($input_json, true);
 
-    $session = SessionWrapperFactory::getInstance()->getActiveSession();
+    // Defensive method resolution: the OpenEMR base image's
+    // SessionWrapperFactory exposes getWrapper(); the fork's modified version
+    // adds getActiveSession(). Use whichever is present. Mirrors the pattern
+    // in clinical_copilot_ajax.php and library/ajax/upload.php.
+    $sessionFactory = SessionWrapperFactory::getInstance();
+    $session = method_exists($sessionFactory, 'getActiveSession')
+        ? $sessionFactory->getActiveSession()
+        : $sessionFactory->getWrapper();
+
     // Verify CSRF token.
     if (!isset($data["csrf_token_form"]) || !CsrfUtils::verifyCsrfToken($data["csrf_token_form"], $session)) {
         CsrfUtils::csrfNotVerified();

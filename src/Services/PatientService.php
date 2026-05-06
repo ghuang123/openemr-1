@@ -167,7 +167,13 @@ class PatientService extends BaseService
      */
     public function databaseInsert($data)
     {
-        $session = SessionWrapperFactory::getInstance()->getActiveSession();
+        // Defensive method resolution: base image's SessionWrapperFactory
+        // exposes getWrapper(); fork adds getActiveSession(). Use whichever
+        // is present so this works on either image.
+        $sessionFactory = SessionWrapperFactory::getInstance();
+        $session = method_exists($sessionFactory, 'getActiveSession')
+            ? $sessionFactory->getActiveSession()
+            : $sessionFactory->getWrapper();
         $freshPid = $this->getFreshPid();
         $data['pid'] = $freshPid;
         $data['uuid'] = (new UuidRegistry(['table_name' => 'patient_data']))->createUuid();
@@ -250,7 +256,13 @@ class PatientService extends BaseService
      */
     public function databaseUpdate($data)
     {
-        $session = SessionWrapperFactory::getInstance()->getActiveSession();
+        // Defensive method resolution: base image's SessionWrapperFactory
+        // exposes getWrapper(); fork adds getActiveSession(). Use whichever
+        // is present so this works on either image.
+        $sessionFactory = SessionWrapperFactory::getInstance();
+        $session = method_exists($sessionFactory, 'getActiveSession')
+            ? $sessionFactory->getActiveSession()
+            : $sessionFactory->getWrapper();
         // Get the data before update to send to the event listener
         /** @var int $pid */
         $pid = $data['pid'];
