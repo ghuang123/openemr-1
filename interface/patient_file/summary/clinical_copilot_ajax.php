@@ -591,6 +591,45 @@ try {
                 }
 
                 $voiceScribe = new VoiceScribeService($logger, new CryptoGen());
+
+                // Drop Whisper hallucinations on silent / near-silent audio
+                // BEFORE persisting. Without this, "Thank you for watching"
+                // and similar YouTube outros leak into the live transcript
+                // drawer (CP._sessionText) and the post-visit insight prompt.
+                // Two independent guards: canonical-phrase exact-match, and
+                // a sub-three-words-on-quiet-audio heuristic.
+                $filterReason = null;
+                if (VoiceScribeService::isWhisperHallucination($sttResult->text)) {
+                    $filterReason = 'hallucination';
+                } elseif (VoiceScribeService::isLikelySilentChunk($sttResult->text, $audioSize)) {
+                    $filterReason = 'silent';
+                }
+
+                if ($filterReason !== null) {
+                    $logger->debug('Copilot voice-scribe chunk dropped', [
+                        'session_id' => $sessionIdIn,
+                        'chunk_seq'  => $chunkSeq,
+                        'reason'     => $filterReason,
+                        'text'       => $sttResult->text,
+                        'audio_size' => $audioSize,
+                    ]);
+                    $sttObs->setCurrentSpanAttributes([
+                        'openemr.copilot.chunk_filtered'        => true,
+                        'openemr.copilot.chunk_filter_reason'   => $filterReason,
+                        'openemr.copilot.chunk_filtered_text'   => $sttResult->text,
+                    ]);
+                    echo json_encode([
+                        'ok' => true,
+                        'event_id' => null,
+                        'text' => '',
+                        'filtered' => true,
+                        'reason' => $filterReason,
+                        'model_id' => $sttResult->modelId,
+                        'latency_ms' => round($sttResult->latencyMs, 1),
+                    ]);
+                    break;
+                }
+
                 $eventId = $voiceScribe->recordTranscribedChunk(
                     $sessionIdIn,
                     $sttResult->text,

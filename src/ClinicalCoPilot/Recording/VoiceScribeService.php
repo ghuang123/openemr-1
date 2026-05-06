@@ -36,6 +36,63 @@ final class VoiceScribeService
 {
     public const VALID_REVIEW_STATUSES = ['pending', 'accepted', 'edited', 'dismissed'];
 
+    /**
+     * Whole-text phrases Whisper emits on silent / near-silent audio chunks.
+     * Stored pre-normalised (lowercase, trimmed, single-spaced) so the
+     * matcher only normalises the input side.
+     *
+     * Substring matches are NOT filtered — a clinical sentence that
+     * happens to contain "thanks" must pass. Only an exact match against
+     * the entire trimmed-lowercased-collapsed chunk text is dropped.
+     *
+     * Source: empirical observation of Whisper transcribing silent webm
+     * frames against its YouTube training corpus, plus widely reported
+     * outros from openai/whisper#928.
+     */
+    public const WHISPER_HALLUCINATION_PHRASES = [
+        'thank you for watching',
+        'thank you for watching!',
+        'thank you for watching.',
+        'thanks for watching',
+        'thanks for watching!',
+        'thanks for watching.',
+        'thank you for watching this video',
+        'thank you for watching this video.',
+        'please subscribe',
+        'please subscribe.',
+        'subscribe to my channel',
+        'subscribe to my channel.',
+        'like and subscribe',
+        'like and subscribe.',
+        'see you next time',
+        'see you next time.',
+        'see you in the next video',
+        'see you in the next video.',
+        'thank you',
+        'thank you.',
+        'thank you!',
+        'thanks',
+        'thanks.',
+        'thanks!',
+        'bye',
+        'bye.',
+        'bye!',
+        'you',
+        '.',
+    ];
+
+    /**
+     * Audio-byte threshold below which a sub-three-word chunk is treated
+     * as silent and dropped. Calibrated for 5-second webm/opus uploads
+     * (CP._VOICE_CHUNK_MS in panel.html.twig); a real spoken word in
+     * that container weighs in at >10 KB, while a silent chunk is
+     * typically 3–6 KB of header + framing.
+     *
+     * Tunable: surface a real silent chunk's byte size in the langfuse
+     * trace (chunk_seq + audio_bytes attributes) and adjust if needed.
+     */
+    public const SILENT_CHUNK_AUDIO_BYTES_THRESHOLD = 8000;
+
     private const MAX_EDITED_TEXT_CHARS = 2000;
     private const MAX_TRANSCRIPT_CHARS  = 5000;
 
@@ -43,6 +100,60 @@ final class VoiceScribeService
         private readonly LoggerInterface $logger,
         private readonly ?CryptoInterface $crypto = null,
     ) {}
+
+    /**
+     * Returns true when the trimmed, lowercased, internal-whitespace-collapsed
+     * text exactly matches one of the canonical Whisper hallucination
+     * phrases. Substring matches are deliberately NOT flagged — see the
+     * WHISPER_HALLUCINATION_PHRASES docblock.
+     */
+    public static function isWhisperHallucination(string $text): bool
+    {
+        $normalised = self::normaliseForMatch($text);
+        if ($normalised === '') {
+            return false;
+        }
+        return in_array($normalised, self::WHISPER_HALLUCINATION_PHRASES, true);
+    }
+
+    /**
+     * Returns true when the chunk is most likely Whisper output for a
+     * silent audio frame: fewer than 3 words AND the original audio
+     * payload was below the calibrated byte threshold. Both conditions
+     * must hold — a long sentence on a quiet chunk still passes (we
+     * trust Whisper to refuse to invent that much) and a short reply on
+     * a loud chunk still passes (legitimate "Yes." answers).
+     */
+    public static function isLikelySilentChunk(string $text, int $audioByteSize): bool
+    {
+        if ($audioByteSize >= self::SILENT_CHUNK_AUDIO_BYTES_THRESHOLD) {
+            return false;
+        }
+        $trimmed = trim($text);
+        if ($trimmed === '') {
+            return true;
+        }
+        $words = preg_split('/\s+/', $trimmed);
+        if ($words === false) {
+            return false;
+        }
+        return count($words) < 3;
+    }
+
+    /**
+     * Lowercase + trim + collapse runs of internal whitespace down to
+     * a single space. Used by isWhisperHallucination to canonicalise
+     * the input before comparing against WHISPER_HALLUCINATION_PHRASES.
+     */
+    private static function normaliseForMatch(string $text): string
+    {
+        $lower = strtolower($text);
+        $collapsed = preg_replace('/\s+/', ' ', $lower);
+        if (!is_string($collapsed)) {
+            return '';
+        }
+        return trim($collapsed);
+    }
 
     /**
      * Persists a transcribed audio chunk as a copilot_transcript_event row.
