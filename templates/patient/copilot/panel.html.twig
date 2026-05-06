@@ -16,6 +16,12 @@
 
 {# V8i — PDF citation modal (Core req #5: visual bbox overlay on cited region). #}
 <link rel="stylesheet" href="{{ webroot }}/public/copilot/css/pdf-citation-modal.css?v={{ assetVersion }}">
+
+{# Drawer redesign — indigo design system (overlays the existing tokens). #}
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ webroot }}/public/copilot/css/copilot-indigo.css?v={{ assetVersion }}">
 <style>
 /* ── Co-Pilot Design Tokens ───────────────────────────────────────────── */
 .cp-root {
@@ -2033,6 +2039,28 @@
         {# State: briefed — only visible when a briefing has been generated #}
         <div id="cp-state-briefed" hidden>
 
+            {# Drawer redesign: Ask / Briefing tabstrip.
+             # Both tabpanels exist as siblings; only the active one is visible.
+             # Existing surfaces inside cp-state-briefed will be moved into
+             # tabpanels in subsequent tasks (T3: Ask, T4: Briefing) without
+             # any markup or behavior change beyond reposition. The default
+             # tab is Ask so a doctor opening the drawer for the second time
+             # lands on the chat surface, not the briefing card stack. #}
+            <div role="tablist" aria-label="Co-Pilot views" class="cp-tablist">
+                <button type="button" role="tab"
+                        id="cp-tab-btn-ask"
+                        data-tab="ask"
+                        aria-selected="true"
+                        aria-controls="cp-tab-ask"
+                        class="cp-tab cp-tab--active">Ask</button>
+                <button type="button" role="tab"
+                        id="cp-tab-btn-briefing"
+                        data-tab="briefing"
+                        aria-selected="false"
+                        aria-controls="cp-tab-briefing"
+                        class="cp-tab">Briefing</button>
+            </div>
+
             {# Trust rail —
              # S18 (UI cleanup): "Deterministic fallback" + "Supported with
              # uncertainty" badges removed from the doctor-facing rail. They
@@ -2479,6 +2507,27 @@
         CP._initSpeech();
     };
 
+    /* ── Drawer redesign — Ask / Briefing tab state ─────────────────────── */
+    CP._activeTab = 'ask';
+
+    /**
+     * Toggle visibility of the Ask vs. Briefing tabpanels and the
+     * aria-selected / cp-tab--active class on their tab buttons. Forward-
+     * compatible: silently skips when the tabpanels are not yet present
+     * (e.g. partial template render in isolated tests).
+     */
+    CP._setActiveTab = function (name) {
+        if (name !== 'ask' && name !== 'briefing') { return; }
+        CP._activeTab = name;
+        $('.cp-tab').each(function () {
+            var match = $(this).attr('data-tab') === name;
+            $(this).attr('aria-selected', match ? 'true' : 'false')
+                   .toggleClass('cp-tab--active', match);
+        });
+        $('#cp-tab-ask').prop('hidden', name !== 'ask');
+        $('#cp-tab-briefing').prop('hidden', name !== 'briefing');
+    };
+
     /* ── Button Placement ───────────────────────────────────────────────── */
     CP._placeButton = function () {
         /* Try to inject into the page heading nav (right side of the header bar) */
@@ -2520,6 +2569,16 @@
         /* Keyboard support */
         $(document).on('keydown.copilot', function (e) {
             if (e.key === 'Escape' && CP.phase !== 'idle') { CP.close(); }
+        });
+
+        /* Drawer redesign — Ask / Briefing tab toggle. The tabpanels themselves
+         * (#cp-tab-ask, #cp-tab-briefing) wrap existing surfaces in later tasks;
+         * this handler is forward-compatible and a no-op when the panels are
+         * absent. */
+        $(document).on('click.copilot', '.cp-tab', function () {
+            var name = $(this).attr('data-tab');
+            if (name !== 'ask' && name !== 'briefing') { return; }
+            CP._setActiveTab(name);
         });
 
         /* Session recording button */

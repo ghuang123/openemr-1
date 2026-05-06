@@ -1,0 +1,91 @@
+/**
+ * Co-Pilot indigo design system — additive overlay on copilot-sources.css.
+ *
+ * Mirrors the indigo palette and typography from the design canvas
+ * (Patient Dashboard Port.html v2 Co-Pilot artboards).
+ *
+ * Existing token names from copilot-sources.css are NOT renamed; they are
+ * overridden inside .cp-root so unrelated styles continue to resolve.
+ *
+ * @package   OpenEMR
+ * @link      https://www.open-emr.org
+ * @author    Grace Huang <gracexiyuan@gmail.com>
+ * @copyright Copyright (c) 2026 OpenEMR Foundation, Inc.
+ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ */
+
+.cp-root {
+    /* Indigo system tokens — port from Patient Dashboard Port.html v2 */
+    --cp-navy:        #122056;
+    --cp-indigo:      #5B65DC;
+    --cp-indigo-soft: #EEEFFD;
+    --cp-bg:          #FAFAFD;
+    --cp-white:       #FFFFFF;
+    --cp-ink:         #122056;
+    --cp-ink-2:       #1F2A5C;
+    --cp-ink-3:       #5B6285;
+    --cp-ink-4:       #9098B8;
+    --cp-rule:        #E0E2F0;
+
+    /* Semantic colors (preserved from existing system, retuned to indigo neutrals) */
+    --cp-crit:        #C2410C;
+    --cp-crit-soft:   #FEE7D6;
+    --cp-unc:         #A16207;
+    --cp-unc-soft:    #FEF3C7;
+    --cp-sup:         #15803D;
+    --cp-sup-soft:    #DCFCE7;
+
+    /* Override legacy teal token so existing rules pick up the indigo accent */
+    --cp-teal:        #5B65DC;
+    --cp-teal-hover:  #4750C7;
+    --cp-teal-light:  #EEEFFD;
+
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+.cp-root .display {
+    font-family: 'Space Grotesk', sans-serif;
+    letter-spacing: -0.01em;
+}
+
+.cp-root .mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* ── Tablist (Ask / Briefing) ─────────────────────────────────────────── */
+.cp-root .cp-tablist {
+    display: flex;
+    gap: 4px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--cp-rule);
+    background: var(--cp-white);
+    margin-bottom: 12px;
+}
+
+.cp-root .cp-tab {
+    background: transparent;
+    border: none;
+    padding: 12px 14px 10px;
+    font-family: 'Inter', sans-serif;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--cp-ink-3);
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    transition: color 120ms, border-color 120ms;
+}
+
+.cp-root .cp-tab:hover:not(.cp-tab--active) {
+    color: var(--cp-ink-2);
+}
+
+.cp-root .cp-tab--active {
+    color: var(--cp-indigo);
+    border-bottom-color: var(--cp-indigo);
+    font-weight: 600;
+}
+
+.cp-root [role="tabpanel"][hidden] {
+    display: none;
+}
