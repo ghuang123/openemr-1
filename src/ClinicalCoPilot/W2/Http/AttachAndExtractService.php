@@ -39,6 +39,8 @@ namespace OpenEMR\ClinicalCoPilot\W2\Http;
 
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\CoPilotW2Supervisor;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\DocumentToExtract;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\SupervisorContext;
 use OpenEMR\ClinicalCoPilot\W2\Worker\IntakeExtractor;
 use Psr\Log\LoggerInterface;
 
@@ -83,12 +85,80 @@ final class AttachAndExtractService
 
         $descriptor = $this->locator->loadDescriptorForExtraction($documentId, $pid);
 
-        // TODO(scaffold): when $this->supervisor is non-null, route through
-        // supervisor.run() instead. Build a SupervisorContext from ($pid,
-        // $documentId, $docType, $descriptor) and call $this->supervisor->run($context).
-        // The supervisor graph (extraction → retrieval → synthesis → critic) will then
-        // own the full pipeline, replacing the direct $this->extractor->extract() call
-        // below. Return shape may need to be extended (e.g. add synthesis output).
+        // When the supervisor is wired, route the full pipeline through it
+        // (extraction → retrieval → synthesis → critic). The supervisor returns
+        // a SupervisorRunResult; we project the first extracted-facts entry
+        // into the AJAX response shape for backwards compatibility.
+        //
+        // When supervisor is absent (null), fall back to the direct extractor
+        // path so existing call sites remain functional.
+        if ($this->supervisor !== null) {
+            try {
+                $context = new SupervisorContext(
+                    pid: $pid,
+                    doctorQuestion: null,
+                    justUploadedDocId: $documentId,
+                    unextractedDocuments: [
+                        new DocumentToExtract(
+                            filePath:   $descriptor->absolutePath,
+                            docType:    $docType,
+                            documentId: $descriptor->documentId,
+                        ),
+                    ],
+                    hasAbnormalChartLabs: false,
+                    // VerifiedBundle not available at attach-time; critic will
+                    // log a WARNING and pass through. The full W1 briefing path
+                    // runs the validator with a real bundle.
+                    verifiedBundle: null,
+                );
+
+                $supervisorResult = $this->supervisor->run($context);
+
+                // Project extracted facts to the AJAX response shape.
+                // If extraction returned facts (normal path), use the first entry.
+                // If no facts were produced (all cached with empty list), use safe defaults.
+                $firstFacts = $supervisorResult->extractedFacts[0] ?? null;
+                $factCount  = $firstFacts !== null ? $firstFacts->factCount : 0;
+                $cacheHit   = $firstFacts !== null ? $firstFacts->cacheHit : false;
+                $hasAmbig   = $firstFacts !== null ? $firstFacts->hasAmbiguity : false;
+
+                $this->logger->info('W2: attach_and_extract.supervisor.completed', [
+                    'pid_hash'    => SourceListService::pidHash($pid),
+                    'doc_id'      => $documentId,
+                    'doc_type'    => $docType,
+                    'cache_hit'   => $cacheHit,
+                    'fact_count'  => $factCount,
+                    'used_fallback' => $supervisorResult->synthesis->usedFallback,
+                    'llm_calls'   => $supervisorResult->llmCallCount(),
+                ]);
+
+                return [
+                    'ok'            => true,
+                    'fact_count'    => $factCount,
+                    'cache_hit'     => $cacheHit,
+                    'document_id'   => $descriptor->documentId,
+                    'doc_type'      => $docType,
+                    'has_ambiguity' => $hasAmbig,
+                ];
+            } catch (PatientDocumentNotFoundException | PatientDocumentOwnershipException $e) {
+                // Let ownership/not-found exceptions propagate unchanged so the
+                // AJAX layer can map them to the correct 403 shape.
+                throw $e;
+            } catch (\Throwable $e) {
+                // Any other supervisor failure collapses to a generic error so
+                // the PHI in the pipeline (synthesis text, extracted values)
+                // never appears in the error body.
+                $this->logger->error('W2: attach_and_extract supervisor failure', [
+                    'pid_hash' => SourceListService::pidHash($pid),
+                    'doc_id'   => $documentId,
+                    'doc_type' => $docType,
+                    'exception' => $e,
+                ]);
+                throw new \RuntimeException('Supervisor pipeline failed. Please retry.', 0, $e);
+            }
+        }
+
+        // Direct path (no supervisor) — backwards-compatible.
         $facts = $this->extractor->extract(
             filePath:   $descriptor->absolutePath,
             docType:    $docType,
