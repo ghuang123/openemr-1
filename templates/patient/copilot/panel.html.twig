@@ -2047,29 +2047,24 @@
                 </div>
                 <p id="cp-confidence-rationale" class="cp-trust-rationale" hidden></p>
                 <p id="cp-trace-meta" class="cp-trace-meta" hidden></p>
-            </div>
 
-            {# Briefing body #}
-            <div class="cp-content">
-                <p class="cp-section-eyebrow">Pre-Visit Briefing</p>
-                <div id="cp-briefing-text" class="cp-briefing-text" aria-live="polite"></div>
-
-                {# V8c — Sources sub-panel.
-                 # Polls ?action=list_sources&pid=<pid> when the drawer opens
-                 # and renders state-driven badges (LOADING / EMPTY / HAS_NEW /
-                 # HAS_RETRIEVED / MIXED / ERROR) plus optional fact chips.
-                 # Owned by V8c only — additive to W1, never replaces briefing.
+                {# V8c — Sources sub-panel (lifted into the trust rail so doctors
+                 # see retrieved documents immediately under "Briefing generated"
+                 # without scrolling). Polls ?action=list_sources&pid=<pid> when
+                 # the drawer opens and renders state-driven badges + fact chips.
                  # JS controller: /public/copilot/js/copilot-sources.js
                  #}
                 <section id="cp-sources"
-                         class="cp-sources"
+                         class="cp-sources cp-sources--inline"
                          aria-label="Document sources"
                          data-pid="{{ pid }}"
                          data-csrf="{{ csrf }}"
                          data-ajax-url="{{ ajaxUrl }}">
                     <p class="cp-sources-eyebrow">Document Sources</p>
-                    <div class="cp-sources-badges" aria-live="polite" aria-atomic="true"></div>
-                    <p class="cp-sources-msg" aria-live="polite"></p>
+                    <div class="cp-sources-inline-row">
+                        <div class="cp-sources-badges" aria-live="polite" aria-atomic="true"></div>
+                        <p class="cp-sources-msg" aria-live="polite"></p>
+                    </div>
                     <div class="cp-sources-actions"></div>
                     <div class="cp-sources-chips" role="list"></div>
                     <button type="button"
@@ -2078,6 +2073,12 @@
                             hidden></button>
                     <div class="cp-sources-toast" role="alert" hidden></div>
                 </section>
+            </div>
+
+            {# Briefing body #}
+            <div class="cp-content">
+                <p class="cp-section-eyebrow">Pre-Visit Briefing</p>
+                <div id="cp-briefing-text" class="cp-briefing-text" aria-live="polite"></div>
 
                 {# Patient questions to ask (verifier-driven) — hidden when empty #}
                 <section id="cp-patient-questions-card"

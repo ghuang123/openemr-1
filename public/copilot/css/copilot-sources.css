@@ -23,6 +23,44 @@
   line-height: 1.45;
 }
 
+/*
+ * Inline variant — used when the sources sub-panel is hoisted into the trust
+ * rail (under "Briefing generated"). Strips the card chrome and lays the
+ * badge and "Retrieved: …" message out on a single row so doctors can see
+ * which documents were retrieved at a glance, without scrolling.
+ */
+.cp-sources--inline {
+  margin: 6px 0 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
+.cp-sources--inline .cp-sources-eyebrow {
+  /* Badge already says "✅ N sources retrieved" — eyebrow would be redundant. */
+  display: none;
+}
+
+.cp-sources-inline-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 22px;
+}
+
+.cp-sources--inline .cp-sources-badges {
+  margin: 0;
+}
+
+.cp-sources--inline .cp-sources-msg {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #475569;
+}
+
 .cp-sources-eyebrow {
   margin: 0 0 8px;
   font-size: 11px;

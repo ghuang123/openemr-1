@@ -164,14 +164,19 @@ class CoPilotSourcesPanelTest extends PantherTestCase
         );
         $this->assertTrue($w1Present, 'W1 briefing markup must remain present.');
 
-        // Sub-panel must render under the briefing — DOM order is part of the contract.
+        // Sub-panel must render inside the trust rail, above the briefing prose,
+        // so retrieved documents are visible immediately under "Briefing generated"
+        // without scrolling. DOM order is part of the contract.
         $orderOk = $this->execBoolScript(
-            'var briefing = document.getElementById("cp-briefing-text");'
+            'var freshness = document.getElementById("cp-freshness-badge");'
             . 'var sources = document.getElementById("cp-sources");'
-            . 'if (!briefing || !sources) return false;'
-            . 'return (briefing.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;'
+            . 'var briefing = document.getElementById("cp-briefing-text");'
+            . 'if (!freshness || !sources || !briefing) return false;'
+            . 'var afterFreshness = (freshness.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;'
+            . 'var beforeBriefing = (sources.compareDocumentPosition(briefing) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;'
+            . 'return afterFreshness && beforeBriefing;'
         );
-        $this->assertTrue($orderOk, 'cp-sources must come AFTER cp-briefing-text in DOM order.');
+        $this->assertTrue($orderOk, 'cp-sources must sit between cp-freshness-badge and cp-briefing-text in DOM order.');
 
         fwrite(STDERR, "[METRIC] v8c_w1_still_works=true\n");
     }
