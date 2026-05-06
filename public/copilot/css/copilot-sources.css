@@ -193,27 +193,35 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 6px;
+  margin-top: 8px;
 }
 
+/* Chip styling harmonized with .cp-followup-chip (panel.html.twig) — pill
+   shape, soft-blue background, navy text — so the fact chips visually belong
+   alongside the patient-question chips. Abnormal/critical states keep their
+   semantic color treatment. */
 .cp-sources-chip {
+  appearance: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  background: #fff;
-  border: 1px solid #cbd5e0;
-  color: #1a202c;
-  font-size: 11.5px;
-  line-height: 1.3;
-  padding: 4px 8px;
-  border-radius: 6px;
+  gap: 5px;
+  background: #f7faff;
+  border: 1px solid #c8d6ea;
+  color: var(--cp-navy, #1e3a5f);
+  font-size: 11px;
+  line-height: 1;
+  padding: 7px 10px;
+  border-radius: 999px;
   cursor: pointer;
   max-width: 100%;
+  transition: all 120ms ease;
 }
 
-.cp-sources-chip:hover {
-  background: #edf2f7;
-  border-color: #94a3b8;
+.cp-sources-chip:hover,
+.cp-sources-chip:focus-visible {
+  background: #eaf2ff;
+  border-color: #aac0e4;
+  outline: none;
 }
 
 .cp-sources-chip-name {
@@ -222,6 +230,14 @@
 
 .cp-sources-chip-value {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 500;
+}
+
+.cp-sources-chip-flag {
+  font-size: 10px;
+  font-weight: 700;
+  margin-left: 2px;
+  opacity: 0.85;
 }
 
 .cp-sources-chip--abnormal {
@@ -230,10 +246,22 @@
   color: #78350f;
 }
 
+.cp-sources-chip--abnormal:hover,
+.cp-sources-chip--abnormal:focus-visible {
+  background: #fde68a;
+  border-color: #f59e0b;
+}
+
 .cp-sources-chip--critical {
   background: #fee2e2;
   border-color: #fca5a5;
   color: #7f1d1d;
+}
+
+.cp-sources-chip--critical:hover,
+.cp-sources-chip--critical:focus-visible {
+  background: #fecaca;
+  border-color: #ef4444;
 }
 
 .cp-sources-toggle {
