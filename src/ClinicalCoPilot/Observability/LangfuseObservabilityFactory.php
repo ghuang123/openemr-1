@@ -98,6 +98,13 @@ final class LangfuseObservabilityFactory
             );
             $exporter = new SpanExporter($transport);
             $this->resolvedExporterClass = $exporter::class;
+            $logger->warning('ClinicalCoPilot: OTel exporter wired', [
+                'exporter_class'  => $exporter::class,
+                'transport_class' => is_object($transport) ? $transport::class : 'unknown',
+                'endpoint'        => $endpoint,
+                'content_type'    => 'json',
+                'timeout_seconds' => self::resolveTimeoutSeconds(),
+            ]);
             $resource = self::buildResource();
             $processor = self::buildSpanProcessor($exporter, $logger);
             $provider = TracerProvider::builder()
@@ -112,8 +119,14 @@ final class LangfuseObservabilityFactory
             // trace shells. The shutdown flush is what converts batch buffering
             // from a leak into a controlled batch.
             register_shutdown_function(function () use ($logger): void {
+                $logger->warning('ClinicalCoPilot: OTel shutdown hook firing', [
+                    'tracer_provider_present' => $this->tracerProvider !== null,
+                ]);
                 try {
-                    $this->forceFlush(3000);
+                    $flushed = $this->forceFlush(3000);
+                    $logger->warning('ClinicalCoPilot: OTel shutdown flush result', [
+                        'flush_succeeded' => $flushed,
+                    ]);
                     $this->tracerProvider?->shutdown();
                 } catch (\Throwable $e) {
                     $logger->warning('ClinicalCoPilot: shutdown flush failed', [

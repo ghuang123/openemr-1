@@ -155,7 +155,10 @@ if (($_POST['action'] ?? '') === 'langfuse_health') {
     }
     try {
         $healthLogger = new Logger('clinical_copilot');
-        $healthLogger->pushHandler(new StreamHandler('php://stderr', Logger::WARNING));
+        $healthLevel = in_array(strtolower((string) getenv('COPILOT_DEBUG_OBSERVABILITY')), ['1', 'true', 'yes', 'on'], true)
+            ? Logger::DEBUG
+            : Logger::WARNING;
+        $healthLogger->pushHandler(new StreamHandler('php://stderr', $healthLevel));
         echo json_encode((new LangfuseObservabilityFactory())->healthProbe($healthLogger));
     } catch (\Throwable) {
         // Defensive: never 500 from this endpoint.
@@ -204,7 +207,10 @@ $clock = new class implements ClockInterface {
 };
 
 $logger    = new Logger('clinical_copilot');
-$logger->pushHandler(new StreamHandler('php://stderr', Logger::WARNING));
+$loggerLevel = in_array(strtolower((string) getenv('COPILOT_DEBUG_OBSERVABILITY')), ['1', 'true', 'yes', 'on'], true)
+    ? Logger::INFO
+    : Logger::WARNING;
+$logger->pushHandler(new StreamHandler('php://stderr', $loggerLevel));
 
 $llmBaseUrl = (string) getenv('COPILOT_LLM_BASE_URL');
 $llmModel   = (string) (getenv('COPILOT_MODEL') ?: '');
