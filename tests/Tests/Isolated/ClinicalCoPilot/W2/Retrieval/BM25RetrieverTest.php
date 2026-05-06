@@ -143,6 +143,72 @@ final class BM25RetrieverTest extends TestCase
     }
 
     /**
+     * Verifies that the DB row shape (id BIGINT cast to int, chunk_text,
+     * source_doc, page_or_section) that the AJAX wiring produces is accepted
+     * without errors and yields correct retrieval results.
+     *
+     * This mirrors the array_map() projection in clinical_copilot_ajax.php that
+     * loads rows from copilot_guideline_chunks into BM25Retriever.
+     */
+    public function testGuidelineChunkDbRowShapeIsAccepted(): void
+    {
+        // Simulate the projection from QueryUtils::fetchRecords() rows.
+        // DB returns strings for all columns (ADODB surface); the AJAX site
+        // casts id to int and the others to string before passing here.
+        $dbRows = [
+            [
+                'id'              => '1',
+                'chunk_text'      => 'For most adults with type 2 diabetes an HbA1c target below 7 percent is recommended.',
+                'source_doc'      => 'ADA Standards of Care 2024',
+                'page_or_section' => 'p47 §6.2',
+            ],
+            [
+                'id'              => '2',
+                'chunk_text'      => 'GINA recommends as-needed low-dose ICS-formoterol as preferred reliever for asthma.',
+                'source_doc'      => 'GINA Asthma Strategy 2024',
+                'page_or_section' => 'ch3_track1',
+            ],
+        ];
+
+        // Apply the same projection the AJAX wiring uses.
+        $corpus = array_map(
+            static fn (array $row): array => [
+                'id'              => (int) $row['id'],
+                'chunk_text'      => (string) $row['chunk_text'],
+                'source_doc'      => (string) $row['source_doc'],
+                'page_or_section' => (string) $row['page_or_section'],
+            ],
+            $dbRows,
+        );
+
+        $retriever = new BM25Retriever($corpus);
+
+        self::assertSame(2, $retriever->corpusSize(), 'Both DB rows must be indexed');
+
+        $results = $retriever->retrieve('diabetes A1c target', topK: 2);
+
+        self::assertNotEmpty($results, 'BM25 must return results for a matching query');
+        self::assertSame(1, $results[0]->chunkId, 'ADA chunk must rank first for diabetes query');
+        self::assertSame('ADA Standards of Care 2024', $results[0]->sourceDoc);
+    }
+
+    /**
+     * Verifies the defensive branch: when the DB returns no rows the AJAX
+     * wiring logs a warning and passes [] to BM25Retriever. The retriever must
+     * handle this gracefully (same as testEmptyCorpusReturnsEmpty, but here we
+     * assert corpus size and empty retrieval explicitly as a regression guard
+     * for the wiring path).
+     */
+    public function testEmptyCorpusFromDbFallbackIsHandledGracefully(): void
+    {
+        // AJAX wiring sets $bm25Corpus = [] when $guidelineRows is empty.
+        $retriever = new BM25Retriever([]);
+
+        self::assertSame(0, $retriever->corpusSize(), 'Empty corpus must report size 0');
+        self::assertSame([], $retriever->retrieve('diabetes', topK: 5), 'Empty corpus must return []');
+    }
+
+    /**
      * @return list<array{id: int, chunk_text: string, source_doc: string, page_or_section: string}>
      */
     private static function tinyCorpus(): array

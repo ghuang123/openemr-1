@@ -1721,8 +1721,41 @@ try {
                         $haikuClient = new AnthropicRerankerClientAdapter(
                             new AnthropicClient($apiKey, $logger, 'claude-haiku-4-5', $llmBaseUrl)
                         );
+                        // Load the guideline corpus from the database so BM25 has
+                        // real clinical content to score against. The table
+                        // copilot_guideline_chunks is populated by
+                        // sql/seed_copilot_guidelines.sql (run once after migration).
+                        // On a fresh container the table exists but may be empty —
+                        // we warn and fall back to [] so the rest of the pipeline
+                        // still runs (retrieval just returns no chunks).
+                        $guidelineRows = \OpenEMR\Common\Database\QueryUtils::fetchRecords(
+                            'SELECT id, chunk_text, source_doc, page_or_section'
+                            . ' FROM copilot_guideline_chunks',
+                            [],
+                        );
+                        if (!is_array($guidelineRows) || $guidelineRows === []) {
+                            $logger->warning(
+                                'ClinicalCoPilot W2: guideline corpus is empty;'
+                                . ' W2 retrieval will return no chunks.'
+                                . ' Did you run sql/seed_copilot_guidelines.sql?',
+                            );
+                            $bm25Corpus = [];
+                        } else {
+                            // Map DB rows to the shape BM25Retriever expects:
+                            //   ['id' => int, 'chunk_text' => string,
+                            //    'source_doc' => string, 'page_or_section' => string]
+                            $bm25Corpus = array_map(
+                                static fn (array $row): array => [
+                                    'id'              => (int) $row['id'],
+                                    'chunk_text'      => (string) $row['chunk_text'],
+                                    'source_doc'      => (string) $row['source_doc'],
+                                    'page_or_section' => (string) $row['page_or_section'],
+                                ],
+                                $guidelineRows,
+                            );
+                        }
                         $retrieverWorker = new EvidenceRetrieverWorker(
-                            bm25:     new BM25Retriever([]),
+                            bm25:     new BM25Retriever($bm25Corpus),
                             reranker: new HaikuReranker($haikuClient, $logger),
                             logger:   $logger,
                         );
