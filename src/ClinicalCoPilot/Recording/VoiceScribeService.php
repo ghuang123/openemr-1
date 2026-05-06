@@ -174,8 +174,15 @@ final class VoiceScribeService
                 . ' VALUES (?, ?, ?, ?, ?, ?)',
                 [$sessionId, 'audio_chunk_transcribed', $safeText, $sourceTimestampUtc, $chunkSeq, $now],
             );
-            $lastId = QueryUtils::fetchSingleValue('SELECT LAST_INSERT_ID() AS id', 'id', []);
-            return is_numeric($lastId) ? (int) $lastId : null;
+            // Use QueryUtils::getLastInsertId() — NOT a separate
+            // 'SELECT LAST_INSERT_ID()' query. The OpenEMR audit engine
+            // INSERTs into the `log` table after every statement, which
+            // clobbers MySQL's session-level LAST_INSERT_ID() before a
+            // follow-up SELECT can read it. getLastInsertId() reads the
+            // pre-audit value captured by adodb in the OEGlobalsBag
+            // 'lastidado' field.
+            $lastId = QueryUtils::getLastInsertId();
+            return $lastId > 0 ? $lastId : null;
         } catch (\Throwable $e) {
             $this->logger->error('VoiceScribeService: recordTranscribedChunk failed', ['exception' => $e]);
             return null;
@@ -216,11 +223,18 @@ final class VoiceScribeService
                 . ' VALUES (?, ?, ?, ?, ?, ?)',
                 [$sessionId, 'insight_generated', $payload, $sourceTimestampUtc, 0, $now],
             );
-            $lastId = QueryUtils::fetchSingleValue('SELECT LAST_INSERT_ID() AS id', 'id', []);
-            if (!is_numeric($lastId)) {
+            // Use QueryUtils::getLastInsertId() — NOT a separate
+            // 'SELECT LAST_INSERT_ID()' query. The OpenEMR audit engine
+            // INSERTs into the `log` table after every statement, which
+            // clobbers MySQL's session-level LAST_INSERT_ID() before a
+            // follow-up SELECT can read it. getLastInsertId() reads the
+            // pre-audit value captured by adodb in the OEGlobalsBag
+            // 'lastidado' field.
+            $lastId = QueryUtils::getLastInsertId();
+            if ($lastId <= 0) {
                 return null;
             }
-            $eventId = (int) $lastId;
+            $eventId = $lastId;
 
             QueryUtils::sqlStatementThrowException(
                 'INSERT INTO copilot_insight_review (insight_event_id, session_id, review_status)'
@@ -283,8 +297,15 @@ final class VoiceScribeService
                 . ' VALUES (?, ?, ?, ?, ?, ?)',
                 [$sessionId, 'live_query', $payloadJson, $now, 0, $now],
             );
-            $lastId = QueryUtils::fetchSingleValue('SELECT LAST_INSERT_ID() AS id', 'id', []);
-            return is_numeric($lastId) ? (int) $lastId : null;
+            // Use QueryUtils::getLastInsertId() — NOT a separate
+            // 'SELECT LAST_INSERT_ID()' query. The OpenEMR audit engine
+            // INSERTs into the `log` table after every statement, which
+            // clobbers MySQL's session-level LAST_INSERT_ID() before a
+            // follow-up SELECT can read it. getLastInsertId() reads the
+            // pre-audit value captured by adodb in the OEGlobalsBag
+            // 'lastidado' field.
+            $lastId = QueryUtils::getLastInsertId();
+            return $lastId > 0 ? $lastId : null;
         } catch (\Throwable $e) {
             $this->logger->error('VoiceScribeService: recordLiveQuery failed', ['exception' => $e]);
             return null;
