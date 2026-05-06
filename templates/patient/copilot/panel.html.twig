@@ -3148,10 +3148,26 @@
             } catch (e) {}
             CP._voiceMediaStream = null;
         }
+        /* Capture sessionId before the timers are cleared so we can fire a  */
+        /* final insight pass below. _voiceInsightTimer is a setInterval —   */
+        /* it never tick at t=0, so a session that ends before the first     */
+        /* 60-second tick (the screenshot bug) produces zero insights        */
+        /* without this final pass.                                          */
+        var stoppingSessionId = CP._activeRecordingSessionId || CP._lastClosedSessionId || null;
         if (CP._voiceInsightTimer) { clearInterval(CP._voiceInsightTimer); CP._voiceInsightTimer = null; }
         if (CP._voiceInsightPollTimer) { clearInterval(CP._voiceInsightPollTimer); CP._voiceInsightPollTimer = null; }
         if (CP._voiceSessionMaxTimer) { clearTimeout(CP._voiceSessionMaxTimer); CP._voiceSessionMaxTimer = null; }
         if (CP.$insightRailPoll) { CP.$insightRailPoll.text(''); }
+
+        if (stoppingSessionId && CP._voiceScribeEnabled) {
+            /* Delay the generate by ~2.5s so the in-flight final chunk —    */
+            /* MediaRecorder.stop() above triggers an async ondataavailable  */
+            /* + Whisper roundtrip — has time to land in the transcript      */
+            /* before the LLM reads it. Then load again so the rail          */
+            /* repopulates without a refresh.                                */
+            setTimeout(function () { CP._voiceGenerateInsights(stoppingSessionId); }, 2500);
+            setTimeout(function () { CP._voiceLoadInsights(stoppingSessionId); }, 6500);
+        }
     };
 
     /* ── Transcript Inline Edit ─────────────────────────────────────────── */
