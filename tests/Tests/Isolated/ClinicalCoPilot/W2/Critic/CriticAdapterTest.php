@@ -182,7 +182,10 @@ final class CriticAdapterTest extends TestCase
 
     public function test_lint_allows_quoted_recommend_inside_citation(): void
     {
-        $verdict = $this->lintOnlyVerdict('Per [chunk-gl-12], ADA recommends metformin as first-line therapy.');
+        $verdict = $this->lintOnlyVerdict(
+            'Per [chunk-gl-12], ADA recommends metformin as first-line therapy.',
+            ['gl-12'],
+        );
 
         self::assertTrue($verdict->passed);
         self::assertSame([], $verdict->violationCodes);
@@ -231,12 +234,45 @@ final class CriticAdapterTest extends TestCase
 
     public function test_clean_output_passes_lint(): void
     {
-        $verdict = $this->lintOnlyVerdict('Per [chunk-gl-12], ADA describes HbA1c target ranges.');
+        $verdict = $this->lintOnlyVerdict(
+            'Per [chunk-gl-12], ADA describes HbA1c target ranges.',
+            ['gl-12'],
+        );
 
         self::assertTrue($verdict->passed);
         self::assertSame([], $verdict->violationCodes);
         self::assertNull($verdict->deterministicFallbackText);
         self::assertNull($verdict->trustStatus);
+    }
+
+    public function test_critic_flags_citation_id_not_in_retrieval_set(): void
+    {
+        $adapter = new CriticAdapter($this->validator, new NullLogger());
+
+        $verdict = $adapter->inspect(
+            synthesis: $this->makeSynthesis('Per [gl-999], this rule came from retrieval.'),
+            context: $this->makeContext(bundle: null),
+            retrievedCitationIds: ['gl-12'],
+        );
+
+        self::assertFalse($verdict->passed);
+        self::assertContains('citation_not_retrieved', $verdict->violationCodes);
+        self::assertSame('Limited information', $verdict->trustStatus);
+        self::assertNotNull($verdict->deterministicFallbackText);
+    }
+
+    public function test_critic_passes_when_all_citations_match(): void
+    {
+        $adapter = new CriticAdapter($this->validator, new NullLogger());
+
+        $verdict = $adapter->inspect(
+            synthesis: $this->makeSynthesis('Per [gl-12], rule text. From [pf-42-8], patient-history fact.'),
+            context: $this->makeContext(bundle: null),
+            retrievedCitationIds: ['gl-12', 'pf-42-8'],
+        );
+
+        self::assertTrue($verdict->passed);
+        self::assertSame([], $verdict->violationCodes);
     }
 
     // -------------------------------------------------------------------------
@@ -268,11 +304,18 @@ final class CriticAdapterTest extends TestCase
         );
     }
 
-    private function lintOnlyVerdict(string $text): CriticVerdict
+    /**
+     * @param list<string> $retrievedCitationIds
+     */
+    private function lintOnlyVerdict(string $text, array $retrievedCitationIds = []): CriticVerdict
     {
         $adapter = new CriticAdapter($this->validator, new NullLogger());
 
-        return $adapter->inspect($this->makeSynthesis($text), $this->makeContext(bundle: null));
+        return $adapter->inspect(
+            synthesis: $this->makeSynthesis($text),
+            context: $this->makeContext(bundle: null),
+            retrievedCitationIds: $retrievedCitationIds,
+        );
     }
 
     /**

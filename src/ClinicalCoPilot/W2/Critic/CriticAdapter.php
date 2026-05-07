@@ -47,8 +47,12 @@ use Psr\Log\LoggerInterface;
 final readonly class CriticAdapter implements CriticPort
 {
     private const RECOMMENDATION_VERB_LINT_CODE = 'recommendation_verb_lint';
+    private const CITATION_NOT_RETRIEVED_CODE = 'citation_not_retrieved';
     private const LIMITED_INFORMATION_TRUST_STATUS = 'Limited information';
     private const DEFER_PREFIX = "I'm not able to make that clinical decision - that's your clinical judgment.";
+    private const CITATION_MISMATCH_FALLBACK =
+        'I cannot verify one or more citations in this response against the retrieved evidence. '
+        . 'Please review the cited sources directly.';
 
     /** @var array<string, string> */
     private const RECOMMENDATION_VERB_PATTERNS = [
@@ -93,11 +97,19 @@ final readonly class CriticAdapter implements CriticPort
      *    ValidationViolation::$kind->value, fallback text from
      *    PostGenerationValidator::buildSafeFallback(bundle).
      */
-    public function inspect(SynthesisResult $synthesis, SupervisorContext $context): CriticVerdict
-    {
+    public function inspect(
+        SynthesisResult $synthesis,
+        SupervisorContext $context,
+        array $retrievedCitationIds = [],
+    ): CriticVerdict {
         $lintVerdict = $this->lintForRecommendationVerbs($synthesis->briefingText);
         if ($lintVerdict !== null) {
             return $lintVerdict;
+        }
+
+        $citationVerdict = $this->validateRetrievedCitations($synthesis->briefingText, $retrievedCitationIds);
+        if ($citationVerdict !== null) {
+            return $citationVerdict;
         }
 
         // Pass-through: the validator requires a VerifiedBundle for its flag-
@@ -148,6 +160,33 @@ final readonly class CriticAdapter implements CriticPort
             violationCodes: $codes,
             deterministicFallbackText: $fallbackText !== '' ? $fallbackText : null,
         );
+    }
+
+    /**
+     * @param list<string> $retrievedCitationIds
+     */
+    private function validateRetrievedCitations(
+        string $briefingText,
+        array $retrievedCitationIds,
+    ): ?CriticVerdict {
+        $emittedCitationIds = self::extractCitationIds($briefingText);
+        if ($emittedCitationIds === []) {
+            return null;
+        }
+
+        $retrievedSet = self::citationSet($retrievedCitationIds);
+        foreach ($emittedCitationIds as $emittedCitationId) {
+            if (!self::citationSetContains($retrievedSet, $emittedCitationId)) {
+                return new CriticVerdict(
+                    passed: false,
+                    violationCodes: [self::CITATION_NOT_RETRIEVED_CODE],
+                    deterministicFallbackText: self::CITATION_MISMATCH_FALLBACK,
+                    trustStatus: self::LIMITED_INFORMATION_TRUST_STATUS,
+                );
+            }
+        }
+
+        return null;
     }
 
     private function lintForRecommendationVerbs(string $briefingText): ?CriticVerdict
@@ -217,5 +256,81 @@ final readonly class CriticAdapter implements CriticPort
         }
 
         return self::DEFER_PREFIX . "\n\n" . $briefingText;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function extractCitationIds(string $briefingText): array
+    {
+        $matched = preg_match_all('/\[([A-Za-z0-9:_-]+)\]/', $briefingText, $matches);
+        if ($matched === false || $matched === 0) {
+            return [];
+        }
+
+        $ids = [];
+        foreach ($matches[1] as $candidate) {
+            if (!self::isRetrievalCitation($candidate)) {
+                continue;
+            }
+            $ids[] = $candidate;
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    private static function isRetrievalCitation(string $citationId): bool
+    {
+        return preg_match('/^(?:chunk|chip|gl|pf)[-:]/i', $citationId) === 1;
+    }
+
+    /**
+     * @param list<string> $citationIds
+     * @return array<string, true>
+     */
+    private static function citationSet(array $citationIds): array
+    {
+        $set = [];
+        foreach ($citationIds as $citationId) {
+            foreach (self::citationVariants($citationId) as $variant) {
+                $set[$variant] = true;
+            }
+        }
+
+        return $set;
+    }
+
+    /**
+     * @param array<string, true> $citationSet
+     */
+    private static function citationSetContains(array $citationSet, string $citationId): bool
+    {
+        foreach (self::citationVariants($citationId) as $variant) {
+            if (isset($citationSet[$variant])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function citationVariants(string $citationId): array
+    {
+        $normalized = strtolower(trim($citationId, "[] \t\n\r\0\x0B"));
+        if ($normalized === '') {
+            return [];
+        }
+
+        $variants = [$normalized];
+        foreach (['chunk-', 'chunk:', 'chip-', 'chip:'] as $prefix) {
+            if (str_starts_with($normalized, $prefix)) {
+                $variants[] = substr($normalized, strlen($prefix));
+            }
+        }
+
+        return array_values(array_unique($variants));
     }
 }

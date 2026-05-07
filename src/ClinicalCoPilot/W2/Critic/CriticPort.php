@@ -43,9 +43,15 @@ interface CriticPort
      * @param SupervisorContext $context   The supervisor context for the current run,
      *                                     used to supply the VerifiedBundle the
      *                                     PostGenerationValidator requires.
+     * @param list<string>      $retrievedCitationIds Citation IDs from retrieval
+     *                                     results available to the synthesizer.
      *
      * @return CriticVerdict Pass/fail verdict with violation codes and optional
      *                        deterministic fallback text.
      */
-    public function inspect(SynthesisResult $synthesis, SupervisorContext $context): CriticVerdict;
+    public function inspect(
+        SynthesisResult $synthesis,
+        SupervisorContext $context,
+        array $retrievedCitationIds = [],
+    ): CriticVerdict;
 }

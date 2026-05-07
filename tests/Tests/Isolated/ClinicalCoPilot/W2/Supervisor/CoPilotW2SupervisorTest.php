@@ -563,6 +563,40 @@ final class CoPilotW2SupervisorTest extends TestCase
         self::assertSame('w2.supervisor', $criticSpans[0]->parentName);
     }
 
+    public function testCriticReceivesRetrievedCitationIds(): void
+    {
+        $extractor = new FakeIntakeExtractor([]);
+        $retriever = new FakeEvidenceRetriever([[
+            'chunk_id'        => 12,
+            'chunk_text'      => 'ADA guideline text.',
+            'source_doc'      => 'ADA Standards',
+            'page_or_section' => 'gl-12',
+            'score'           => 0.91,
+        ], [
+            'chunk_id'        => 8,
+            'chunk_text'      => 'Patient-history fact.',
+            'source_doc'      => 'patient_fact:30007',
+            'page_or_section' => 'pf-42-8',
+            'score'           => 0.82,
+        ]]);
+        $synth = new FakeBriefingSynthesizer(briefingText: 'Per [gl-12], rule. From [pf-42-8], fact.');
+        $observer = new SpyObservabilityService();
+        $critic = new FakeCritic(passed: true);
+
+        $this->makeSupervisor($extractor, $retriever, $synth, $observer, $critic)->run(
+            new SupervisorContext(
+                pid: 42,
+                doctorQuestion: 'Top risks for this patient?',
+                justUploadedDocId: null,
+                unextractedDocuments: [],
+                hasAbnormalChartLabs: false,
+                questionType: 'top_risk',
+            )
+        );
+
+        self::assertSame(['gl-12', 'pf-42-8'], $critic->observedRetrievedCitationIds());
+    }
+
     /**
      * Task-4 test 2 — Critic blocks: supervisor substitutes fallback text.
      *

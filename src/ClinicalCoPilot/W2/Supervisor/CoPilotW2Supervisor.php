@@ -343,7 +343,12 @@ final class CoPilotW2Supervisor
 
         $this->logHandoff($handoffs[count($handoffs) - 1]);
 
-        $verdict = $this->runCriticHandoff($synthesis, $context, $handoffs);
+        $verdict = $this->runCriticHandoff(
+            synthesis: $synthesis,
+            context: $context,
+            handoffs: $handoffs,
+            retrievedCitationIds: self::retrievedCitationIds($retrievalResult),
+        );
         $synthesis = $this->applyCriticFallback($synthesis, $verdict);
 
         return $this->finalizeSupervisorResult($synthesis, $extractedFacts, $retrievalResult, $handoffs);
@@ -390,11 +395,13 @@ final class CoPilotW2Supervisor
 
     /**
      * @param list<HandoffEvent> $handoffs
+     * @param list<string>       $retrievedCitationIds
      */
     private function runCriticHandoff(
         SynthesisResult $synthesis,
         SupervisorContext $context,
         array &$handoffs,
+        array $retrievedCitationIds = [],
         bool $shortCircuitedRefusal = false,
     ): CriticVerdict {
         $criticDecision = RoutingDecision::CRITIC_RAN;
@@ -403,8 +410,18 @@ final class CoPilotW2Supervisor
         /** @var CriticVerdict $verdict */
         $verdict = $this->observability->trace(
             $criticDecision->childSpanName(),
-            function () use ($synthesis, $context, $criticStart, $shortCircuitedRefusal): CriticVerdict {
-                $v = $this->critic->inspect($synthesis, $context);
+            function () use (
+                $synthesis,
+                $context,
+                $retrievedCitationIds,
+                $criticStart,
+                $shortCircuitedRefusal,
+            ): CriticVerdict {
+                $v = $this->critic->inspect(
+                    synthesis: $synthesis,
+                    context: $context,
+                    retrievedCitationIds: $retrievedCitationIds,
+                );
 
                 $criticInnerLatency = $this->nowMs() - $criticStart;
                 $this->observability->setCurrentSpanAttributes([
@@ -487,6 +504,42 @@ final class CoPilotW2Supervisor
             retrieval: $retrievalResult,
             handoffs: $handoffs,
         );
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function retrievedCitationIds(?EvidenceRetrievalBatch $retrievalResult): array
+    {
+        if ($retrievalResult === null || $retrievalResult->chunkCount() === 0) {
+            return [];
+        }
+
+        $citationIds = [];
+        foreach ($retrievalResult->chunks as $chunk) {
+            $pageOrSection = self::chunkString($chunk, 'page_or_section');
+            if ($pageOrSection !== '') {
+                $citationIds[] = $pageOrSection;
+                continue;
+            }
+
+            $chunkId = $chunk['chunk_id'] ?? $chunk['id'] ?? null;
+            if (is_scalar($chunkId) && (string) $chunkId !== '') {
+                $citationIds[] = (string) $chunkId;
+                $citationIds[] = 'chunk-' . (string) $chunkId;
+            }
+        }
+
+        return array_values(array_unique($citationIds));
+    }
+
+    /**
+     * @param array<string, mixed> $chunk
+     */
+    private static function chunkString(array $chunk, string $key): string
+    {
+        $value = $chunk[$key] ?? '';
+        return is_scalar($value) ? trim((string) $value) : '';
     }
 
     private function determineRetrievalDecision(SupervisorContext $context): RoutingDecision
