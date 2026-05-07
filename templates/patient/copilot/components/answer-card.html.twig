@@ -1,0 +1,19 @@
+{#
+ # AnswerCard DOM template for the Clinical Co-Pilot drawer.
+ #
+ # The briefing response arrives after page render, so panel.html.twig clones
+ # this inert template from JavaScript rather than rendering a static Twig card.
+ #}
+<template id="cp-answer-card-template">
+    <section class="cp-answer-card cp-answer-card--indigo" data-tier="standard">
+        <div class="cp-answer-card__rail" aria-hidden="true"></div>
+        <div class="cp-answer-card__body">
+            <div class="cp-answer-card__topline">
+                <span class="cp-answer-card__index mono"></span>
+                <span class="cp-answer-card__tier mono"></span>
+            </div>
+            <h4 class="cp-answer-card__title"></h4>
+            <div class="cp-answer-card__content"></div>
+        </div>
+    </section>
+</template>

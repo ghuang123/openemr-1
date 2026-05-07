@@ -2368,6 +2368,10 @@
 
 </aside>{# /cp-panel #}
 
+{% include 'patient/copilot/components/answer-card.html.twig' %}
+{% include 'patient/copilot/components/stat.html.twig' %}
+{% include 'patient/copilot/components/source-pills.html.twig' %}
+
 <script>
 (function ($) {
     'use strict';
@@ -4513,10 +4517,11 @@
         /* Briefing text — prefer structured payload (S12) when present;
          * fall back to free-prose section-deriver otherwise. The structured
          * path is byte-identical across runs for the same input, so the
-         * doctor sees the same 3-card layout regardless of LLM success/fail.
+         * doctor sees a deterministic AnswerCard layout across LLM success
+         * and safe-fallback paths.
          */
         if (data.structured && typeof data.structured === 'object') {
-            CP._renderStructuredBriefing(data.structured);
+            CP._renderStructuredBriefing(data.structured, data.trace_metadata || null);
         } else {
             CP._renderBriefingUi(CP._normalizeBriefingText(data.briefing || ''));
         }
@@ -5036,13 +5041,71 @@
     };
 
     CP._renderClarifySourcePills = function ($bubble, sourceNames) {
-        if (!Array.isArray(sourceNames) || sourceNames.length === 0) {
+        CP._renderSourcePills($bubble, sourceNames);
+    };
+
+    CP._renderSourcePills = function ($host, sourceNames) {
+        if (!$host || !$host.length || !Array.isArray(sourceNames) || sourceNames.length === 0) {
             return;
         }
-        var $row = $('<div class="cp-source-pills" aria-label="Answer sources">').appendTo($bubble);
+        var rowTemplate = document.getElementById('cp-source-pills-template');
+        var pillTemplate = document.getElementById('cp-source-pill-template');
+        var $row = rowTemplate && rowTemplate.content && rowTemplate.content.firstElementChild
+            ? $(rowTemplate.content.firstElementChild.cloneNode(true))
+            : $('<div class="cp-source-pills" aria-label="Answer sources">');
+        var seen = {};
+
         sourceNames.forEach(function (name) {
-            $('<span class="cp-source-pill">').text('↗ ' + name).appendTo($row);
+            var label = String(name || '').replace(/^↗\s*/, '').trim();
+            var $pill;
+            if (!label || seen[label]) { return; }
+            seen[label] = true;
+            $pill = pillTemplate && pillTemplate.content && pillTemplate.content.firstElementChild
+                ? $(pillTemplate.content.firstElementChild.cloneNode(true))
+                : $('<button type="button" class="cp-source-pill mono">');
+            $pill
+                .text('↗ ' + label)
+                .attr('data-source-name', label)
+                .attr('aria-label', 'Show source ' + label)
+                .on('click', function () { CP._focusSourcePanelPill(label); });
+            $row.append($pill);
         });
+        if ($row.children().length > 0) {
+            $host.append($row);
+        }
+    };
+
+    CP._focusSourcePanelPill = function (label) {
+        var normalized = String(label || '').replace(/^↗\s*/, '').trim().toLowerCase();
+        var $match = $();
+        if (!CP.$panel || !CP.$panel.length || !normalized) { return; }
+
+        CP.$panel.find([
+            '#cp-sources .cp-sources-chips [role="listitem"]',
+            '#cp-sources .cp-sources-chip',
+            '#cp-sources .cp-source-pill',
+            '#cp-sources button'
+        ].join(', ')).each(function () {
+            var text = $.trim($(this).text()).replace(/^↗\s*/, '').toLowerCase();
+            if (text === normalized && !$match.length) {
+                $match = $(this);
+            }
+        });
+
+        if ($match.length) {
+            $match[0].scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            if (typeof $match[0].click === 'function') {
+                $match[0].click();
+            }
+            if (typeof $match[0].focus === 'function') {
+                $match[0].focus({ preventScroll: true });
+            }
+        } else {
+            var sources = $('#cp-sources')[0];
+            if (sources) {
+                sources.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+        }
     };
 
     CP._traceIdFromMetadata = function (traceMetadata) {
@@ -5929,15 +5992,11 @@
     };
 
     /*
-     * S12: structured-briefing renderer. Consumes the JSON payload directly
-     * from BriefingResponse.structured and produces three deterministic cards
-     * (TODAY / ATTENTION / KEY CONTEXT). Tier-color borders reuse the S1 CSS
-     * (cp-tier-{critical|urgent|standard}). Empty sections still render with
-     * a "no items" line so the layout is identical across LLM-success and
-     * deterministic-fallback paths — that's the structural-determinism
-     * guarantee.
+     * Phase E: AnswerCard renderer for Brief-me Path A. This consumes the
+     * existing BriefingResponse.structured payload and leaves the legacy
+     * free-prose renderer intact for schema-null fallbacks.
      */
-    CP._renderStructuredBriefing = function (structured) {
+    CP._renderStructuredBriefing = function (structured, traceMetadata) {
         CP.$briefingText.empty();
 
         var today      = Array.isArray(structured.today) ? structured.today : [];
@@ -5945,53 +6004,77 @@
         var keyContext = (structured.key_context && typeof structured.key_context === 'object')
             ? structured.key_context
             : {};
+        var cardIndex = 1;
 
-        CP._renderStructuredCard('TODAY', today, 'No same-day attention items flagged from chart data.');
-        CP._renderStructuredCard('ATTENTION', attention, 'No visit-day attention items flagged from chart data.');
-        CP._renderStructuredKeyContextCard(keyContext);
+        cardIndex = CP._renderStructuredAnswerGroup('Today', today, 'today', cardIndex);
+        cardIndex = CP._renderStructuredAnswerGroup('Attention', attention, 'attention', cardIndex);
+        CP._renderStructuredKeyContextCard(keyContext, cardIndex);
+        CP._renderBriefingSourcePills(traceMetadata || null);
     };
 
-    CP._renderStructuredCard = function (title, items, emptyMessage) {
-        var $card = $('<section class="cp-briefing-card">').appendTo(CP.$briefingText);
-        $('<h4 class="cp-briefing-card-header">').text(title).appendTo($card);
-        var $body = $('<div class="cp-briefing-card-body">').appendTo($card);
-
-        if (!items || items.length === 0) {
-            $('<p>').text(emptyMessage).appendTo($body);
-            return;
+    CP._renderStructuredAnswerGroup = function (label, items, group, startIndex) {
+        var count = Number(startIndex || 1);
+        var $group;
+        if (!Array.isArray(items) || items.length === 0) {
+            return count;
         }
-        var $list = $('<ul class="cp-action-list">').appendTo($body);
+        $group = $('<section class="cp-answer-group">')
+            .attr('data-answer-group', group)
+            .appendTo(CP.$briefingText);
+        $('<p class="cp-answer-group__label mono">').text(label).appendTo($group);
+
         items.forEach(function (item) {
             if (!item || typeof item !== 'object') { return; }
-            var tier = (typeof item.tier === 'string') ? item.tier : 'standard';
-            if (tier !== 'critical' && tier !== 'urgent' && tier !== 'standard') {
-                tier = 'standard';
-            }
-            var text = (typeof item.text === 'string') ? item.text : '';
-            var $item = $('<li>')
-                .addClass('cp-tier-' + tier)
-                .attr('title', CP._tierTitle(tier))
-                .text(text);
-            CP._appendTierIcon($item, tier);
-            $item.appendTo($list);
+            CP._renderStructuredAnswerCard($group, item, count);
+            count++;
         });
+        return count;
     };
 
-    CP._renderStructuredKeyContextCard = function (keyContext) {
-        var $card = $('<section class="cp-briefing-card">').appendTo(CP.$briefingText);
-        $('<h4 class="cp-briefing-card-header">').text('KEY CONTEXT').appendTo($card);
-        var $body = $('<div class="cp-briefing-card-body">').appendTo($card);
+    CP._renderStructuredAnswerCard = function ($host, item, index) {
+        var tier = CP._normalizeAnswerTier(item.tier);
+        var text = (typeof item.text === 'string') ? $.trim(item.text) : '';
+        var titleBody = CP._splitAnswerCardText(text, item.source_flag_kind || '');
+        var $card = CP._buildAnswerCard({
+            tier: tier,
+            index: index,
+            tierLabel: CP._answerTierLabel(tier),
+            title: titleBody.title,
+            sourceKind: item.source_flag_kind || ''
+        }).appendTo($host);
+        var $content = $card.find('.cp-answer-card__content');
+
+        if (titleBody.body) {
+            $('<p>').text(titleBody.body).appendTo($content);
+        } else if (text && titleBody.title !== text) {
+            $('<p>').text(text).appendTo($content);
+        }
+
+        if (item.source_flag_kind) {
+            $('<span class="cp-answer-card__source mono">')
+                .text(CP._sourceFlagLabel(item.source_flag_kind))
+                .appendTo($content);
+        }
+    };
+
+    CP._renderStructuredKeyContextCard = function (keyContext, index) {
+        var $card = CP._buildAnswerCard({
+            tier: 'standard',
+            index: index || 1,
+            tierLabel: 'Context',
+            title: 'Key chart context',
+            sourceKind: 'Manual'
+        }).appendTo(CP.$briefingText);
+        var $body = $card.find('.cp-answer-card__content');
 
         var anything = false;
-        var $list = $('<ul>').appendTo($body);
 
         function addLine(label, value) {
             if (!value) { return; }
             anything = true;
-            var $li = $('<li>');
-            $('<strong>').text(label + ': ').appendTo($li);
-            $li.append(document.createTextNode(value));
-            $list.append($li);
+            var $section = $('<div class="cp-answer-context-section">').appendTo($body);
+            $('<h5>').text(label).appendTo($section);
+            $('<p>').text(value).appendTo($section);
         }
 
         var problems = Array.isArray(keyContext.active_problems) ? keyContext.active_problems : [];
@@ -6031,9 +6114,158 @@
         }
 
         if (!anything) {
-            $list.remove();
             $('<p>').text('No additional context recorded.').appendTo($body);
         }
+    };
+
+    CP._buildAnswerCard = function (opts) {
+        var template = document.getElementById('cp-answer-card-template');
+        var tier = CP._normalizeAnswerTier(opts && opts.tier);
+        var $card = template && template.content && template.content.firstElementChild
+            ? $(template.content.firstElementChild.cloneNode(true))
+            : $('<section class="cp-answer-card"><div class="cp-answer-card__rail" aria-hidden="true"></div><div class="cp-answer-card__body"><div class="cp-answer-card__topline"><span class="cp-answer-card__index mono"></span><span class="cp-answer-card__tier mono"></span></div><h4 class="cp-answer-card__title"></h4><div class="cp-answer-card__content"></div></div></section>');
+
+        $card
+            .removeClass('cp-answer-card--critical cp-answer-card--urgent cp-answer-card--indigo')
+            .addClass('cp-answer-card--' + (tier === 'standard' ? 'indigo' : tier))
+            .attr('data-tier', tier);
+        $card.find('.cp-answer-card__index').text(CP._numberGlyph(opts && opts.index));
+        $card.find('.cp-answer-card__tier').text(opts && opts.tierLabel ? opts.tierLabel : CP._answerTierLabel(tier));
+        $card.find('.cp-answer-card__title').text(opts && opts.title ? opts.title : 'Chart signal');
+        if (opts && opts.sourceKind) {
+            $card.attr('data-source-flag-kind', String(opts.sourceKind));
+        }
+        return $card;
+    };
+
+    CP._normalizeAnswerTier = function (tier) {
+        var value = String(tier || 'standard').toLowerCase();
+        if (value === 'critical' || value === 'urgent' || value === 'standard') {
+            return value;
+        }
+        if (window.console && typeof window.console.warn === 'function') {
+            window.console.warn('[copilot] unknown structured tier coerced to standard', tier);
+        }
+        return 'standard';
+    };
+
+    CP._answerTierLabel = function (tier) {
+        if (tier === 'critical') { return 'Critical'; }
+        if (tier === 'urgent') { return 'Attention'; }
+        return 'Context';
+    };
+
+    CP._sourceFlagLabel = function (kind) {
+        var labels = {
+            CriticalVitalSign: 'Critical vital sign',
+            ElevatedVitalSign: 'Elevated vital sign',
+            PastDueReminder: 'Past-due reminder',
+            MissingReactionDetail: 'Missing allergy detail',
+            MissingTemporalData: 'Missing date detail',
+            NoteSourcedClaim: 'Note-sourced claim',
+            NoEncounterBaseline: 'No encounter baseline',
+            StaleEvidence: 'Stale chart evidence',
+            PatientContextLost: 'Patient context flag',
+            Manual: 'Chart context'
+        };
+        return labels[kind] || String(kind || 'Chart context');
+    };
+
+    CP._splitAnswerCardText = function (text, sourceKind) {
+        var cleaned = $.trim(String(text || ''));
+        var parts;
+        if (!cleaned) {
+            return { title: CP._sourceFlagLabel(sourceKind), body: '' };
+        }
+        parts = cleaned.split(/\s+—\s+|\s+-\s+/);
+        if (parts.length > 1 && parts[0].length <= 84) {
+            return {
+                title: parts[0].replace(/\.$/, ''),
+                body: parts.slice(1).join(' — ')
+            };
+        }
+        if (cleaned.length <= 96) {
+            return { title: cleaned.replace(/\.$/, ''), body: '' };
+        }
+        return {
+            title: CP._sourceFlagLabel(sourceKind),
+            body: cleaned
+        };
+    };
+
+    CP._numberGlyph = function (index) {
+        var glyphs = ['①','②','③','④','⑤','⑥','⑦','⑧','⑨'];
+        var i = Number(index || 1);
+        return glyphs[i - 1] || String(i) + '.';
+    };
+
+    CP._renderBriefingSourcePills = function (traceMetadata) {
+        var names = CP._extractBriefingSourceNames(traceMetadata);
+        if (names.length === 0 && traceMetadata && traceMetadata.trace_id) {
+            names.push('Trace ' + String(traceMetadata.trace_id).slice(0, 8));
+        }
+        if (names.length === 0) {
+            names.push('Chart evidence');
+        }
+        CP._renderSourcePills(CP.$briefingText, names.slice(0, 8));
+        window.setTimeout(function () {
+            var refreshed = CP._extractBriefingSourceNames(traceMetadata);
+            var $actions;
+            var $row;
+            if (refreshed.length > 0) {
+                CP.$briefingText.find('> .cp-source-pills').remove();
+                CP._renderSourcePills(CP.$briefingText, refreshed.slice(0, 8));
+                $actions = CP.$briefingText.children('.cp-answer-actions').first();
+                $row = CP.$briefingText.children('.cp-source-pills').last();
+                if ($actions.length && $row.length) {
+                    $row.insertBefore($actions);
+                }
+            }
+        }, 1200);
+    };
+
+    CP._extractBriefingSourceNames = function (traceMetadata) {
+        var names = [];
+        var seen = {};
+        var add = function (value) {
+            var label = '';
+            if (value && typeof value === 'object') {
+                label = String(value.name || value.title || value.label || value.source || value.domain || value.document_name || '');
+            } else {
+                label = String(value || '');
+            }
+            label = label.replace(/^↗\s*/, '').trim();
+            if (label && !seen[label]) {
+                seen[label] = true;
+                names.push(label);
+            }
+        };
+
+        [
+            traceMetadata && traceMetadata.sources,
+            traceMetadata && traceMetadata.source_names,
+            traceMetadata && traceMetadata.sourceDomains,
+            traceMetadata && traceMetadata.source_domains,
+            traceMetadata && traceMetadata.cited_sources
+        ].forEach(function (sourceList) {
+            if (Array.isArray(sourceList)) {
+                sourceList.forEach(add);
+            }
+        });
+
+        CP.$panel.find([
+            '#cp-sources .cp-sources-chips [role="listitem"]',
+            '#cp-sources .cp-sources-chip',
+            '#cp-sources .cp-source-pill'
+        ].join(', ')).each(function () {
+            add($(this).text());
+        });
+
+        if (names.length === 0 && traceMetadata && traceMetadata.cached && traceMetadata.cache_source_trace_id) {
+            add('Cached briefing');
+        }
+
+        return names;
     };
 
     CP._deriveBriefingSections = function (text) {
