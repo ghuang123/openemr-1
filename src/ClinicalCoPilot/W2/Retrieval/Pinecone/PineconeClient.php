@@ -49,7 +49,7 @@ final class PineconeClient
     public function embed(string $text, string $inputType): array
     {
         $traced = $this->observability->trace(
-            'w2.pinecone.embed',
+            self::embedSpanName($inputType),
             function () use ($text, $inputType): array {
                 $trimmedInputType = trim($inputType);
                 if (!in_array($trimmedInputType, ['query', 'passage'], true)) {
@@ -104,6 +104,7 @@ final class PineconeClient
                 'openemr.copilot.w2.pinecone.operation'  => 'embed',
                 'openemr.copilot.w2.pinecone.input_type' => $inputType,
                 'openemr.copilot.w2.pinecone.started_at' => $this->clock->now()->getTimestamp(),
+                'openemr.copilot.w2.retrieval.embed_cost_usd' => 0.0,
             ],
         );
         assert(is_array($traced));
@@ -140,7 +141,7 @@ final class PineconeClient
     public function query(string $namespace, array $queryVector, int $topK): array
     {
         $traced = $this->observability->trace(
-            'w2.pinecone.query',
+            self::querySpanName($namespace),
             function () use ($namespace, $queryVector, $topK): array {
                 if ($topK <= 0) {
                     return [];
@@ -188,6 +189,25 @@ final class PineconeClient
         assert(is_array($traced));
         /** @var list<array{id:string, score:float, metadata:array<string,mixed>}> $traced */
         return $traced;
+    }
+
+    private static function embedSpanName(string $inputType): string
+    {
+        return trim($inputType) === 'query'
+            ? 'w2.retriever.embed_query'
+            : 'w2.pinecone.embed_passage';
+    }
+
+    private static function querySpanName(string $namespace): string
+    {
+        if ($namespace === 'guidelines') {
+            return 'w2.retriever.query_guidelines';
+        }
+        if (preg_match('/^pid-\d+$/', $namespace) === 1) {
+            return 'w2.retriever.query_patient';
+        }
+
+        return 'w2.pinecone.query';
     }
 
     /**

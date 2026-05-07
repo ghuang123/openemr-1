@@ -193,7 +193,7 @@ final class PineconeClientTest extends TestCase
         $client->query('guidelines', [0.1], 3);
     }
 
-    public function test_observability_trace_wraps_each_method(): void
+    public function test_observability_trace_wraps_each_method_with_spec_span_names(): void
     {
         $observability = new SpyObservabilityService();
         $client = self::clientWithResponses([
@@ -211,9 +211,21 @@ final class PineconeClientTest extends TestCase
         $client->query('guidelines', [0.1], 3);
 
         self::assertSame(
-            ['w2.pinecone.embed', 'w2.pinecone.upsert', 'w2.pinecone.query'],
+            ['w2.retriever.embed_query', 'w2.pinecone.upsert', 'w2.retriever.query_guidelines'],
             array_map(static fn ($span): string => $span->name, $observability->spans()),
         );
+    }
+
+    public function test_query_patient_namespace_uses_patient_query_span_name(): void
+    {
+        $observability = new SpyObservabilityService();
+        $client = self::clientWithResponses([
+            self::response(200, json_encode(['matches' => []], JSON_THROW_ON_ERROR)),
+        ], $observability);
+
+        $client->query('pid-37', [0.1], 3);
+
+        self::assertSame('w2.retriever.query_patient', $observability->spans()[0]->name);
     }
 
     /**

@@ -25,6 +25,7 @@ use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\W2\Dto\Citation;
 use OpenEMR\ClinicalCoPilot\W2\Retrieval\HaikuReranker;
 use OpenEMR\ClinicalCoPilot\W2\Retrieval\RetrievalResult;
+use OpenEMR\Tests\Isolated\ClinicalCoPilot\W2\Supervisor\SpyObservabilityService;
 use PHPUnit\Framework\TestCase;
 
 final class HaikuRerankerTest extends TestCase
@@ -159,6 +160,52 @@ final class HaikuRerankerTest extends TestCase
         $reranker->rerank('diabetes', self::candidates(), topK: 3);
     }
 
+    public function testRerankSpanAttributesIncludePerChunkScoresAndCost(): void
+    {
+        $observability = new SpyObservabilityService();
+        $fake = new FakeRerankerLlmClient([
+            'scores' => [
+                ['chunk_id' => 1, 'score' => 9.5, 'rationale' => 'Directly answers the target.'],
+                ['chunk_id' => 2, 'score' => 6.5, 'rationale' => 'Partially relevant.'],
+            ],
+        ]);
+
+        $candidates = [
+            self::candidates()[0]
+                ->withBm25Score(3.4)
+                ->withDenseScore(0.91)
+                ->withFusionScore(1, 0.032),
+            self::candidates()[1]
+                ->withBm25Score(2.1)
+                ->withDenseScore(0.72)
+                ->withFusionScore(2, 0.028),
+        ];
+
+        $reranker = new HaikuReranker($fake, observability: $observability);
+        $observability->trace(
+            'w2.retriever.rerank',
+            static fn (): array => $reranker->rerank('diabetes target', $candidates, topK: 2),
+        );
+
+        $span = $observability->spansByName('w2.retriever.rerank')[0];
+        self::assertSame(2, $span->attributes['openemr.copilot.w2.retrieval.rerank_top_k']);
+        self::assertSame(0.0011, $span->attributes['gen_ai.usage.cost']);
+
+        $topChunks = $span->attributes['openemr.copilot.w2.retrieval.top_chunks'] ?? null;
+        self::assertIsArray($topChunks);
+        $firstChunk = $topChunks[0] ?? null;
+        self::assertIsArray($firstChunk);
+        self::assertSame(1, $firstChunk['chunk_id']);
+        self::assertSame(3.4, $firstChunk['bm25_score']);
+        self::assertSame(0.91, $firstChunk['dense_score']);
+        self::assertSame(1, $firstChunk['fusion_rank']);
+        self::assertSame(0.032, $firstChunk['fusion_score']);
+        self::assertSame(9.5, $firstChunk['rerank_score']);
+        self::assertSame(1, $firstChunk['final_rank']);
+        self::assertTrue($firstChunk['rationale_present']);
+        self::assertArrayNotHasKey('chunk_text', $firstChunk);
+    }
+
     /**
      * @return list<RetrievalResult>
      */
@@ -167,7 +214,8 @@ final class HaikuRerankerTest extends TestCase
         return [
             new RetrievalResult(
                 chunkId:       1,
-                chunkText:     'For most non-pregnant adults with type 2 diabetes an HbA1c target of less than 7 percent is recommended.',
+                chunkText:     'For most non-pregnant adults with type 2 diabetes an HbA1c target '
+                    . 'of less than 7 percent is recommended.',
                 sourceDoc:     'ADA Standards of Care 2024',
                 pageOrSection: 'p47 §6.2',
                 score:         3.4,
@@ -181,7 +229,8 @@ final class HaikuRerankerTest extends TestCase
             ),
             new RetrievalResult(
                 chunkId:       3,
-                chunkText:     'Statins are recommended for primary prevention in adults with cardiovascular risk factors.',
+                chunkText:     'Statins are recommended for primary prevention in adults with '
+                    . 'cardiovascular risk factors.',
                 sourceDoc:     'USPSTF Preventive Recommendations 2024',
                 pageOrSection: 'statin_primary_prevention',
                 score:         1.5,

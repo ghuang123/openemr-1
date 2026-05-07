@@ -31,6 +31,8 @@ declare(strict_types=1);
 
 namespace OpenEMR\ClinicalCoPilot\W2\Supervisor;
 
+use OpenEMR\ClinicalCoPilot\Observability\NullObservabilityService;
+use OpenEMR\ClinicalCoPilot\Observability\ObservabilityServiceInterface;
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
 use OpenEMR\ClinicalCoPilot\W2\Retrieval\EvidenceRetrieverWorker;
 use OpenEMR\ClinicalCoPilot\W2\Retrieval\RetrievalResult;
@@ -47,9 +49,14 @@ use OpenEMR\ClinicalCoPilot\W2\Retrieval\RetrievalResult;
  */
 final class EvidenceRetrieverAdapter implements EvidenceRetrieverPort
 {
+    private readonly ObservabilityServiceInterface $observability;
+
     public function __construct(
         private readonly EvidenceRetrieverWorker $worker,
-    ) {}
+        ?ObservabilityServiceInterface $observability = null,
+    ) {
+        $this->observability = $observability ?? new NullObservabilityService();
+    }
 
     /**
      * @param list<ExtractedFacts> $extractedFacts Patient's extracted facts (passed through
@@ -73,6 +80,15 @@ final class EvidenceRetrieverAdapter implements EvidenceRetrieverPort
             static fn (RetrievalResult $r): array => $r->toArray(),
             $results,
         );
+        $this->observability->setCurrentSpanAttributes([
+            'openemr.copilot.w2.retrieval.bm25_count'     => self::countNonNullScores($chunks, 'bm25_score'),
+            'openemr.copilot.w2.retrieval.dense_guidelines_count' => self::countDenseGuidelineChunks($chunks),
+            'openemr.copilot.w2.retrieval.dense_patient_count' => self::countDensePatientChunks($chunks),
+            'openemr.copilot.w2.retrieval.fusion_strategy' => self::hasFusionChunks($chunks) ? 'rrf' : 'none',
+            'openemr.copilot.w2.retrieval.fusion_union_size' => count($chunks),
+            'openemr.copilot.w2.retrieval.rerank_top_k'  => count($chunks),
+            'openemr.copilot.w2.retrieval.top_chunks'    => self::topChunkAttributes($chunks),
+        ]);
 
         // Model/token/cost metadata for BM25-only path. When Haiku reranking
         // ran inside EvidenceRetrieverWorker, those costs are already accounted
@@ -88,5 +104,114 @@ final class EvidenceRetrieverAdapter implements EvidenceRetrieverPort
             outputTokens: 0,
             costUsd:      0.0,
         );
+    }
+
+    /**
+     * @param list<array<string, mixed>> $chunks
+     */
+    private static function countNonNullScores(array $chunks, string $key): int
+    {
+        $count = 0;
+        foreach ($chunks as $chunk) {
+            if (($chunk[$key] ?? null) !== null) {
+                $count++;
+            }
+        }
+        return $count;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $chunks
+     */
+    private static function countDenseGuidelineChunks(array $chunks): int
+    {
+        $count = 0;
+        foreach ($chunks as $chunk) {
+            if (($chunk['dense_score'] ?? null) === null) {
+                continue;
+            }
+            $sourceDoc = $chunk['source_doc'] ?? null;
+            if (!is_string($sourceDoc) || !str_starts_with($sourceDoc, 'patient_fact:')) {
+                $count++;
+            }
+        }
+        return $count;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $chunks
+     */
+    private static function countDensePatientChunks(array $chunks): int
+    {
+        $count = 0;
+        foreach ($chunks as $chunk) {
+            if (($chunk['dense_score'] ?? null) === null) {
+                continue;
+            }
+            $sourceDoc = $chunk['source_doc'] ?? null;
+            if (is_string($sourceDoc) && str_starts_with($sourceDoc, 'patient_fact:')) {
+                $count++;
+            }
+        }
+        return $count;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $chunks
+     */
+    private static function hasFusionChunks(array $chunks): bool
+    {
+        foreach ($chunks as $chunk) {
+            if (($chunk['fusion_rank'] ?? null) !== null || ($chunk['fusion_score'] ?? null) !== null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $chunks
+     * @return list<array{
+     *     chunk_id: int,
+     *     bm25_score: ?float,
+     *     dense_score: ?float,
+     *     fusion_rank: ?int,
+     *     fusion_score: ?float,
+     *     rerank_score: float,
+     *     rationale_present: bool,
+     *     final_rank: int
+     * }>
+     */
+    private static function topChunkAttributes(array $chunks): array
+    {
+        $out = [];
+        foreach ($chunks as $idx => $chunk) {
+            $chunkId = $chunk['chunk_id'] ?? 0;
+            $score = $chunk['score'] ?? 0.0;
+            $rationale = $chunk['rationale'] ?? '';
+
+            $out[] = [
+                'chunk_id'          => is_int($chunkId) ? $chunkId : 0,
+                'bm25_score'        => self::nullableFloat($chunk['bm25_score'] ?? null),
+                'dense_score'       => self::nullableFloat($chunk['dense_score'] ?? null),
+                'fusion_rank'       => self::nullableInt($chunk['fusion_rank'] ?? null),
+                'fusion_score'      => self::nullableFloat($chunk['fusion_score'] ?? null),
+                'rerank_score'      => is_numeric($score) ? (float) $score : 0.0,
+                'rationale_present' => is_string($rationale) && trim($rationale) !== '',
+                'final_rank'        => $idx + 1,
+            ];
+        }
+
+        return $out;
+    }
+
+    private static function nullableFloat(mixed $value): ?float
+    {
+        return is_numeric($value) ? (float) $value : null;
+    }
+
+    private static function nullableInt(mixed $value): ?int
+    {
+        return is_int($value) ? $value : null;
     }
 }

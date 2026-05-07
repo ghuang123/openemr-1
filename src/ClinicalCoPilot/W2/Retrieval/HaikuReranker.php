@@ -30,6 +30,8 @@ namespace OpenEMR\ClinicalCoPilot\W2\Retrieval;
 
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Llm\LlmResponse;
+use OpenEMR\ClinicalCoPilot\Observability\NullObservabilityService;
+use OpenEMR\ClinicalCoPilot\Observability\ObservabilityServiceInterface;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
@@ -49,7 +51,9 @@ final class HaikuReranker
     public function __construct(
         private readonly RerankerLlmClient $llm,
         private readonly LoggerInterface $logger = new NullLogger(),
-    ) {}
+        private readonly ObservabilityServiceInterface $observability = new NullObservabilityService(),
+    ) {
+    }
 
     /**
      * Reranks the given candidates and returns the top-K by Haiku score.
@@ -101,7 +105,16 @@ final class HaikuReranker
             'cost_usd'        => $response->costUsd !== null ? round($response->costUsd, 6) : null,
         ]);
 
-        return array_slice($scored, 0, min($topK, count($scored)));
+        $top = array_slice($scored, 0, min($topK, count($scored)));
+        $this->observability->setCurrentSpanAttributes([
+            'openemr.copilot.w2.retrieval.rerank_top_k' => count($top),
+            'openemr.copilot.w2.retrieval.top_chunks'   => self::topChunkAttributes($top),
+            'gen_ai.usage.cost'                         => $response->costUsd !== null
+                ? round($response->costUsd, 8)
+                : null,
+        ]);
+
+        return $top;
     }
 
     /**
@@ -184,6 +197,38 @@ final class HaikuReranker
         }
 
         return $rescored;
+    }
+
+    /**
+     * @param list<RetrievalResult> $results
+     * @return list<array{
+     *     chunk_id: int,
+     *     bm25_score: ?float,
+     *     dense_score: ?float,
+     *     fusion_rank: ?int,
+     *     fusion_score: ?float,
+     *     rerank_score: float,
+     *     rationale_present: bool,
+     *     final_rank: int
+     * }>
+     */
+    private static function topChunkAttributes(array $results): array
+    {
+        $attributes = [];
+        foreach ($results as $idx => $result) {
+            $attributes[] = [
+                'chunk_id'          => $result->chunkId,
+                'bm25_score'        => $result->bm25Score,
+                'dense_score'       => $result->denseScore,
+                'fusion_rank'       => $result->fusionRank,
+                'fusion_score'      => $result->fusionScore,
+                'rerank_score'      => $result->score,
+                'rationale_present' => trim($result->rationale) !== '',
+                'final_rank'        => $idx + 1,
+            ];
+        }
+
+        return $attributes;
     }
 
     /**
