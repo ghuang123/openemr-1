@@ -25,19 +25,31 @@ final class FakeRerankerLlmClient implements RerankerLlmClient
 {
     private int $callCount = 0;
 
+    /** @var list<array{role: string, content: string}> */
+    private array $lastMessages = [];
+
     /**
      * @param array<string, mixed>|null $structuredPayload Provide either this OR $rawText.
-     * @param string|null               $rawText          Raw text to pretend the model emitted (for malformed-JSON tests).
+     * @param string|null               $rawText          Raw text to pretend the model emitted.
      */
     public function __construct(
         private ?array $structuredPayload = null,
         private ?string $rawText = null,
         private bool $shouldThrow = false,
-    ) {}
+    ) {
+    }
 
     public function getCallCount(): int
     {
         return $this->callCount;
+    }
+
+    /**
+     * @return list<array{role: string, content: string}>
+     */
+    public function getLastMessages(): array
+    {
+        return $this->lastMessages;
     }
 
     /**
@@ -50,6 +62,7 @@ final class FakeRerankerLlmClient implements RerankerLlmClient
             throw new CoPilotException('FakeRerankerLlmClient: configured to throw');
         }
         $this->callCount++;
+        $this->lastMessages = $messages;
 
         if ($this->rawText !== null) {
             $text = $this->rawText;
