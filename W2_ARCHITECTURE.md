@@ -26,14 +26,16 @@ The most important architectural distinction in this build:
 
 | Corpus | Identity at query time | What we do | What we DON'T do |
 |---|---|---|---|
-| **Patient documents** (this lab PDF, that intake form) | Already identified — the user uploaded this exact file | **Direct VLM extraction** with the Anthropic Citations API. Pass the PDF/PNG bytes to Claude Sonnet, get structured JSON back, persist as FHIR Observations. | No embeddings, no vector store, no retrieval. The document is in your hand. |
-| **Clinical guidelines** (ADA, USPSTF, JNC8, GOLD, GINA) | Unknown which paragraph applies | **Hybrid RAG** — BM25 + Haiku reranker over a small chunked corpus. Returns top-K relevant chunks with citations. | No re-extraction. No vectorization of patient data. |
+| **Patient documents** (this lab PDF, that intake form) | Already identified — the user uploaded this exact file | **Direct VLM extraction** with the Anthropic Citations API for the upload-time extraction. Pass the PDF/PNG bytes to Claude Sonnet, get structured JSON back, persist as FHIR Observations. **Plus** (added 2026-05-07 per D-W2D-04 and D-W2D-08): dense embedding of each extracted fact into a per-patient Pinecone namespace (`pid-{n}`) so the supervisor can retrieve relevant historical facts for any clinical question, not just the latest. | No re-extraction of the same PDF (D14 SHA-256 cache prevents this). No cross-patient retrieval — the supervisor only ever queries the namespace matching the session pid. |
+| **Clinical guidelines** (ADA, USPSTF, JNC8, GOLD, GINA) | Unknown which paragraph applies | **Hybrid retrieval** — BM25 (in-process) + dense embeddings (Pinecone `llama-text-embed-v2`, 1024-dim) + Haiku reranker, fused via Reciprocal Rank Fusion. Returns top-3 chunks with per-chunk rationale and citations. | No re-extraction. No NLP intent classifier — the routing decision uses the UI-supplied `question_type` as a hand-applied class label (D-W2D-13). |
 
-**Implications:** The supervisor + 2 workers structure exists because these are *two genuinely different jobs*. Conflating them — say, vectorizing the patient corpus too — would be over-engineering a problem that doesn't exist. Patient data is never RAG'd. Only guidelines are.
+**Implications:** The supervisor + 2 workers structure exists because these are *two genuinely different jobs*. Each worker owns a different corpus with a different retrieval pattern. **Patient data is RAG'd only within its own per-patient namespace** — cross-patient retrieval is structurally impossible because the supervisor only ever queries the namespace matching the session pid (D-W2D-08). Guidelines are RAG'd from a single shared `guidelines` namespace.
 
 The supervisor's role is **routing across the two corpora** based on the briefing's needs — not orchestrating a search over the user's own document. This is what makes the "supervisor + 2 workers" structure load-bearing rather than ceremonial: each worker owns a different corpus with a different access pattern.
 
 ## 3. Why these architectural choices
+
+> **Reversed 2026-05-07** — D-W2D-01 reverses the original "no embeddings" choice in the "BM25 + Haiku rerank, no embeddings, no vector DB" subsection below. Dense retrieval was added via Pinecone `llama-text-embed-v2` (1024-dim, NVIDIA-hosted) alongside BM25, fused via Reciprocal Rank Fusion before the Haiku rerank pass. The original rationale (BM25 sufficient at 50-chunk scale) was correct in isolation; updated rationale (rubric parity for "sparse + dense + reranker" + per-patient namespace usefulness for chart history) made dense net-positive. The full design lives in `docs/superpowers/specs/2026-05-07-w2-dense-retrieval-design.md` (D-W2D-01 through D-W2D-15). Two new architectural choices are documented further below in this section: **"BM25 + Pinecone dense + Haiku rerank, fused via RRF"** (replacing the old subsection) and **"Show, don't decide — clinical decision support, never decision-making"**.
 
 The Week 2 spec lists several "hard problems": vision extraction without invention, evidence grounding, multi-agent inspectability, eval-driven development, FHIR integrity, HIPAA-minded development. Every architectural decision below is traceable to one of these.
 
@@ -58,11 +60,48 @@ Multi-agent inspectability does not require a graph library — it requires **lo
 
 **Future migration path:** if the supervisor grows beyond ~5 workers, or if cross-language workers are needed, the supervisor's `run()` method can be extracted to a Langflow workflow in approximately one day. The `RetrieverInterface` and worker boundaries are designed for this. Until that scaling pressure exists, the PHP-native implementation is preferred.
 
-### Choice: BM25 + Haiku rerank, no embeddings, no vector DB
+### Choice: BM25 + Pinecone dense + Haiku rerank, fused via RRF
 
-At ~50 guideline chunks, dense retrieval is unnecessary. BM25 is interpretable (we can show exactly which tokens matched). Haiku-as-reranker provides semantic relevance on the top 50 candidates AND returns a per-chunk rationale that doubles as citation context. No new vendors (no Voyage / OpenAI / Cohere); no vector database (no Pinecone / Qdrant / Weaviate); zero embedding API calls.
+> **Updated 2026-05-07 (D-W2D-01)** — this subsection replaces the prior "BM25 + Haiku rerank, no embeddings" choice. Dense retrieval via Pinecone is now part of the design. Original "no embeddings" reasoning (50-chunk scale, BM25 interpretability, no new vendors) has been weighed against the updated reasoning below.
 
-**Rejected:** Voyage embeddings — requires another API key, opaque debug surface (a 512-dim vector is unreadable), saves no money at this scale, and ColQwen2/multi-vector indexing are explicitly stretch in the spec. We expose `RetrieverInterface` so swapping in dense retrieval later is a one-class change if eval scores demand it.
+The retriever is a 3-stage funnel:
+
+1. **Sparse (BM25, in-process)** — Okapi BM25 over the ~50 guideline chunks; returns top 50 by keyword overlap. Pure-PHP, ~30ms, $0. Strength: catches exact terms (drug names, codes, "USPSTF").
+2. **Dense (Pinecone `llama-text-embed-v2`, 1024-dim, cosine)** — runs in parallel to BM25; embeds the query via Pinecone Inference API, queries the `guidelines` namespace AND (when relevant) the `pid-{n}` patient namespace; returns top 50 from each by cosine similarity. ~200ms, ~$0 (within free 5M-token tier). Strength: paraphrases and semantic matches that BM25 misses ("quit smoking" matches "tobacco cessation").
+3. **Reranker (Anthropic Haiku 4.5, cross-encoder pattern)** — receives the top 20 from RRF fusion (post step 2), scores each chunk 0–10 with rationale, returns top 3. ~1.5s, ~$0.005. Strength: clinical judgment on whether a topically-relevant chunk actually answers the question for the demographic.
+
+The lists from BM25 and dense are merged via **Reciprocal Rank Fusion** (`score = sum(1 / (60 + rank_i))`, equal weights v1, D-W2D-09) into a single top-20 union before reranking. This cuts rerank cost roughly in half compared to running it on all 100 (50 + 50) candidates.
+
+**Why dense was added:**
+1. **Hackathon judging-rubric parity.** The "hybrid retrieval — sparse + dense + reranker" pillar is on the boolean rubric; meeting it literally is cheaper than arguing for a deferral.
+2. **Per-patient namespace usefulness.** Patient charts can have hundreds of extracted facts (years of visits, multiple lab PDFs). Dense retrieval over a `pid-{n}` namespace lets the supervisor surface the most relevant historical facts for the current question rather than dumping the whole chart into context.
+3. **Cost is negligible at scale.** 50 chunks × 600 tokens (one-time backfill) + ~30 tokens per query stays inside Pinecone's free 5M-token starter tier indefinitely for a hackathon demo.
+
+**Rejected:**
+- **Pinecone integrated embedding** (text-in / vectors-managed-internally): cleaner code by ~50 lines, but hides the embed step from Langfuse traces. Explicit two-call (`/embed` then `/vectors/upsert`) gives transparent per-step observability — a deliberate D-W2D-07 trade-off.
+- **Pinecone sparse retrieval** (`pinecone-sparse-english-v0`) replacing in-process BM25: would add a third Pinecone HTTP call per query and lose BM25's deterministic, well-understood behavior on clinical terminology. Listed as out of scope in the design spec §13.
+- **Voyage AI embeddings**: initial candidate (had pre-existing BAA), rejected when Pinecone was chosen for first-class per-patient namespaces and an integrated demo story (one vendor for both embedding and vector store).
+
+**Conditional firing (D-W2D-12):** retrieval does NOT fire on every question. The supervisor's deterministic match on `question_type` decides per-turn whether dense, sparse, or both should run, or whether the question is answerable from `EvidenceAssembler` chart data alone. The `RoutingDecision` enum gains five new values: `RETRIEVAL_NONE` (factual lookups), `RETRIEVAL_GUIDELINES_ONLY` (rule-needing questions), `RETRIEVAL_PATIENT_FACTS_ONLY` (reserved; not used in v1 routing), `RETRIEVAL_BOTH` (default for ambiguous questions and `top_risk`), and `REFUSE_OUT_OF_SCOPE` (skip Retrieve and Synthesize, return canned refusal per D-W2D-15). See the design spec §3.5 for the full decision tree, including the `lab_trend` smart-fallback regex and the `hasAbnormalChartLabs` upgrade override.
+
+### Choice: Show, don't decide — clinical decision SUPPORT, never decision-MAKING
+
+> **New 2026-05-07 (D-W2D-14)** — codifies a behavior the system was already partially designed for (the `prescribing_refusal` and `out_of_scope` question types, the `VerificationStatus::CannotAnswer` enum, the existing 5-case `refusals.jsonl`) but had not been fully enforced in the synthesizer prompt or critic.
+
+The Co-Pilot synthesizer surfaces relevant chart facts and guideline rules side-by-side and **defers all clinical decisions to the doctor**. It does not recommend, prescribe, diagnose, advise, or judge "concerning vs not." This is architectural, not stylistic, for three reasons:
+
+1. **SaMD posture.** Software-as-a-Medical-Device regulations distinguish decision-support from decision-making. Decision-support tools have a clearer regulatory path; decision-making tools require FDA clearance pathways the project does not need.
+2. **Doctor trust.** Physicians correctly distrust AI that overreaches; they trust AI that organizes information for them to act on. Surfacing rules + facts side-by-side is what a good clinical librarian does.
+3. **Patient safety.** A wrong recommendation harms the patient; a wrong information juxtaposition is recoverable by the doctor's judgment.
+
+**Implementation:**
+- The synthesizer prompt template (D-W2D-06, see design spec §3.4) uses four labeled sections (`<patient_chart>`, `<extracted_facts>`, `<guidelines>`, `<patient_history>`) and a system instruction that hard-codes "show + cite + defer." The full banned-verb list per the spec: `I recommend`, `I suggest`, `I advise`, `you should`, `you should not`, `start` / `stop` / `discontinue` / `increase` / `decrease` (when applied to medications or treatments), `prescribe` / `do not prescribe`, `diagnose` / `diagnosis is`, `concerning` / `alarming` / `worrying`, `high-risk` / `low-risk` (when applied as conclusions about THIS patient).
+- A new critic guardrail (#18, see design spec §4.2) lints synthesis output for those banned verbs. **On any unquoted match: the critic downgrades trust to "Limited information" and prepends a defer phrase to the response.** Quoted occurrences inside `[chunk-*]` or `[chip-*]` citation context are allowed — paraphrasing what a guideline says is fine; making the recommendation as the system is not.
+- A new eval rubric (`NoRecommendationRubric`, see design spec §9.3) enforces the policy at **100% threshold across all eval cases** (zero tolerance — any single occurrence in any case fails the gate).
+- The `prescribing_refusal` and `out_of_scope` question types are first-class enum values on the routing layer, not afterthoughts. The system was always designed to refuse on judgment-heavy questions; this choice makes the intent explicit and enforced end-to-end.
+- `refusals.jsonl` expands from 5 to 10 cases (adding 5 prescribing/judgment-style cases per design spec §9.3).
+
+**Practical effect on output shape:** an answer for "Should I start metformin?" surfaces the relevant ADA/FDA/dosing guideline chunks AND the patient's HbA1c + eGFR + meds AND ends with *"I'm not able to make a prescribing decision — that's your clinical judgment."* — never *"Yes, with caution and monitoring..."*
 
 ### Choice: reuse OpenEMR's existing document upload and `Document.class.php`
 
