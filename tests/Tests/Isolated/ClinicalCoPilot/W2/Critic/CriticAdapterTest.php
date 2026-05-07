@@ -27,6 +27,7 @@ use OpenEMR\ClinicalCoPilot\Validation\ViolationKind;
 use OpenEMR\ClinicalCoPilot\Verification\VerificationLayer;
 use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
 use OpenEMR\ClinicalCoPilot\W2\Critic\CriticAdapter;
+use OpenEMR\ClinicalCoPilot\W2\Critic\CriticVerdict;
 use OpenEMR\ClinicalCoPilot\W2\Http\SourceListService;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\DocumentToExtract;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\SupervisorContext;
@@ -35,6 +36,7 @@ use PHPUnit\Framework\TestCase;
 use Psr\Log\AbstractLogger;
 use Psr\Log\NullLogger;
 
+// phpcs:disable PSR1.Methods.CamelCapsMethodName.NotCamelCaps -- Phase 10 requires exact lint test names.
 final class CriticAdapterTest extends TestCase
 {
     private PostGenerationValidator $validator;
@@ -84,7 +86,7 @@ final class CriticAdapterTest extends TestCase
 
         // Synthesis output contains a blood-pressure value not in evidence.
         $synthesis = $this->makeSynthesis(
-            'Patient BP 145/90 today, slightly elevated. Recommend follow-up.',
+            'Patient BP 145/90 today, slightly elevated.',
         );
 
         $verdict = $adapter->inspect($synthesis, $context);
@@ -118,8 +120,15 @@ final class CriticAdapterTest extends TestCase
             public function log(mixed $level, string|\Stringable $message, array $context = []): void
             {
                 if ($level === 'warning') {
+                    $typedContext = [];
+                    foreach ($context as $key => $value) {
+                        if (is_string($key)) {
+                            $typedContext[$key] = $value;
+                        }
+                    }
+
                     $this->warnings[]        = (string) $message;
-                    $this->warningContexts[] = $context;
+                    $this->warningContexts[] = $typedContext;
                 }
             }
         };
@@ -137,7 +146,11 @@ final class CriticAdapterTest extends TestCase
 
         self::assertNotEmpty($captureLogger->warnings, 'A WARNING must be logged when bundle is absent');
         $warnText = implode(' ', $captureLogger->warnings);
-        self::assertStringContainsStringIgnoringCase('VerifiedBundle', $warnText, 'Warning must mention VerifiedBundle');
+        self::assertStringContainsStringIgnoringCase(
+            'VerifiedBundle',
+            $warnText,
+            'Warning must mention VerifiedBundle',
+        );
 
         // D12: log context must contain pid_hash, NOT raw pid.
         self::assertNotEmpty($captureLogger->warningContexts, 'Warning context must be captured');
@@ -152,6 +165,78 @@ final class CriticAdapterTest extends TestCase
 
         // Sanity-check: the hash is a 12-char hex string (48-bit prefix).
         self::assertMatchesRegularExpression('/^[0-9a-f]{12}$/', $logCtx['pid_hash'], 'pid_hash must be 12 hex chars');
+    }
+
+    public function test_lint_flags_unquoted_recommend(): void
+    {
+        $verdict = $this->lintOnlyVerdict('I recommend starting metformin based on this chart.');
+
+        self::assertFalse($verdict->passed);
+        self::assertContains('recommendation_verb_lint', $verdict->violationCodes);
+        self::assertSame('Limited information', $verdict->trustStatus);
+        self::assertStringStartsWith(
+            "I'm not able to make that clinical decision - that's your clinical judgment.",
+            (string) $verdict->deterministicFallbackText,
+        );
+    }
+
+    public function test_lint_allows_quoted_recommend_inside_citation(): void
+    {
+        $verdict = $this->lintOnlyVerdict('Per [chunk-gl-12], ADA recommends metformin as first-line therapy.');
+
+        self::assertTrue($verdict->passed);
+        self::assertSame([], $verdict->violationCodes);
+        self::assertNull($verdict->trustStatus);
+    }
+
+    public function test_lint_flags_should(): void
+    {
+        $verdict = $this->lintOnlyVerdict('This patient should start metformin.');
+
+        self::assertFalse($verdict->passed);
+        self::assertContains('recommendation_verb_lint', $verdict->violationCodes);
+    }
+
+    public function test_lint_flags_diagnose(): void
+    {
+        $verdict = $this->lintOnlyVerdict('Diagnose this patient with diabetes.');
+
+        self::assertFalse($verdict->passed);
+        self::assertContains('recommendation_verb_lint', $verdict->violationCodes);
+    }
+
+    public function test_lint_flags_concerning(): void
+    {
+        $verdict = $this->lintOnlyVerdict('The HbA1c is concerning for this patient.');
+
+        self::assertFalse($verdict->passed);
+        self::assertContains('recommendation_verb_lint', $verdict->violationCodes);
+    }
+
+    public function test_lint_handles_case_insensitive(): void
+    {
+        $verdict = $this->lintOnlyVerdict('YOU SHOULD prescribe insulin.');
+
+        self::assertFalse($verdict->passed);
+        self::assertContains('recommendation_verb_lint', $verdict->violationCodes);
+    }
+
+    public function test_downgrade_changes_trust_status(): void
+    {
+        $verdict = $this->lintOnlyVerdict('I advise changing the treatment.');
+
+        self::assertFalse($verdict->passed);
+        self::assertSame('Limited information', $verdict->trustStatus);
+    }
+
+    public function test_clean_output_passes_lint(): void
+    {
+        $verdict = $this->lintOnlyVerdict('Per [chunk-gl-12], ADA describes HbA1c target ranges.');
+
+        self::assertTrue($verdict->passed);
+        self::assertSame([], $verdict->violationCodes);
+        self::assertNull($verdict->deterministicFallbackText);
+        self::assertNull($verdict->trustStatus);
     }
 
     // -------------------------------------------------------------------------
@@ -183,13 +268,40 @@ final class CriticAdapterTest extends TestCase
         );
     }
 
+    private function lintOnlyVerdict(string $text): CriticVerdict
+    {
+        $adapter = new CriticAdapter($this->validator, new NullLogger());
+
+        return $adapter->inspect($this->makeSynthesis($text), $this->makeContext(bundle: null));
+    }
+
     /**
-     * @param list<array<string, mixed>> $medications
-     * @param list<array<string, mixed>> $allergies
+     * @param list<array{
+     *     id: int,
+     *     title: string,
+     *     begdate: string|null,
+     *     enddate: string|null,
+     *     dosage: string|null,
+     *     route: string|null,
+     *     size: string|null,
+     *     interval: string|null,
+     *     drug_id: int|null,
+     *     active: int|null
+     * }> $medications
+     * @param list<array{
+     *     id: int,
+     *     title: string,
+     *     begdate: string|null,
+     *     enddate: string|null,
+     *     reaction: string|null,
+     *     reaction_title: string|null,
+     *     severity: string|null,
+     *     verification_status: string|null
+     * }> $allergies
      */
     private function makeBundle(
         array $medications = [],
-        array $allergies   = [],
+        array $allergies = [],
     ): VerifiedBundle {
         $evidence = new EvidenceBundle(
             pid: 42,
@@ -208,7 +320,18 @@ final class CriticAdapterTest extends TestCase
     }
 
     /**
-     * @return array<string, mixed>
+     * @return array{
+     *     id: int,
+     *     title: string,
+     *     begdate: string|null,
+     *     enddate: string|null,
+     *     dosage: string|null,
+     *     route: string|null,
+     *     size: string|null,
+     *     interval: string|null,
+     *     drug_id: int|null,
+     *     active: int|null
+     * }
      */
     private function med(string $title, ?string $begdate, ?string $enddate, int $id = 1): array
     {

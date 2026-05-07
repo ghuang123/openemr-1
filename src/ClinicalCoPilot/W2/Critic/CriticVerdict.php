@@ -12,7 +12,8 @@
  * `$deterministicFallbackText` (if non-null) as the patient-facing output.
  * A null fallback means the validator determined that no safe deterministic
  * rendering was possible for the request shape; callers should surface a
- * generic error message to the user in that case.
+ * generic error message to the user in that case. `$trustStatus` is optional
+ * metadata for response renderers that need to downgrade the trust rail.
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
@@ -45,10 +46,13 @@ final readonly class CriticVerdict
      *                                                   by PostGenerationValidator::buildSafeFallback*()
      *                                                   when $passed is false, or null if
      *                                                   no safe rendering is available.
+     * @param string|null       $trustStatus             Optional trust-rail status override.
      */
     public function __construct(
         public bool $passed,
         public array $violationCodes,
         public ?string $deterministicFallbackText,
-    ) {}
+        public ?string $trustStatus = null,
+    ) {
+    }
 }

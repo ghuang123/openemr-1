@@ -46,6 +46,25 @@ use Psr\Log\LoggerInterface;
  */
 final readonly class CriticAdapter implements CriticPort
 {
+    private const RECOMMENDATION_VERB_LINT_CODE = 'recommendation_verb_lint';
+    private const LIMITED_INFORMATION_TRUST_STATUS = 'Limited information';
+    private const DEFER_PREFIX = "I'm not able to make that clinical decision - that's your clinical judgment.";
+
+    /** @var array<string, string> */
+    private const RECOMMENDATION_VERB_PATTERNS = [
+        'recommend'          => '/\brecommend(?:s|ed|ing)?\b/i',
+        'suggest'            => '/\bsuggest(?:s|ed|ing)?\b/i',
+        'advise'             => '/\badvise(?:s|d|ing)?\b/i',
+        'should'             => '/\bshould\b/i',
+        'prescribe'          => '/\bprescribe(?:s|d|ing)?\b/i',
+        'diagnose'           => '/\bdiagnos(?:e|es|ed|ing)\b|\bdiagnosis\s+is\b/i',
+        'judgment_value'     => '/\bconcerning\b|\balarming\b|\bworrying\b/i',
+        'risk_conclusion'    => '/\b(?:high|low)[-\s]risk\b/i',
+        'medication_action'  => '/\b(?:start|stop|discontinue|increase|decrease)(?:s|ed|ing)?\b'
+            . '(?:\W+\w+){0,6}\W+\b(?:medication|medicine|drug|dose|dosage|therapy|treatment|'
+            . 'metformin|insulin|statin|antibiotic|prescription)\b/i',
+    ];
+
     /**
      * @param PostGenerationValidator $validator The existing W1-era post-generation
      *                                            safety validator. Requires only a
@@ -57,7 +76,8 @@ final readonly class CriticAdapter implements CriticPort
     public function __construct(
         private PostGenerationValidator $validator,
         private LoggerInterface $logger,
-    ) {}
+    ) {
+    }
 
     /**
      * {@inheritDoc}
@@ -75,14 +95,22 @@ final readonly class CriticAdapter implements CriticPort
      */
     public function inspect(SynthesisResult $synthesis, SupervisorContext $context): CriticVerdict
     {
+        $lintVerdict = $this->lintForRecommendationVerbs($synthesis->briefingText);
+        if ($lintVerdict !== null) {
+            return $lintVerdict;
+        }
+
         // Pass-through: the validator requires a VerifiedBundle for its flag-
         // based rules. Without one, critic cannot run — log and pass through.
         if ($context->verifiedBundle === null) {
             // D12 PHI discipline: hash the pid before placing it in the log
             // context — raw patient IDs must never appear in log entries.
-            $this->logger->warning('ClinicalCoPilot W2: CriticAdapter skipping validation — no VerifiedBundle in SupervisorContext', [
-                'pid_hash' => SourceListService::pidHash($context->pid),
-            ]);
+            $this->logger->warning(
+                'ClinicalCoPilot W2: CriticAdapter skipping validation — no VerifiedBundle in SupervisorContext',
+                [
+                    'pid_hash' => SourceListService::pidHash($context->pid),
+                ],
+            );
             return new CriticVerdict(
                 passed: true,
                 violationCodes: [],
@@ -120,5 +148,74 @@ final readonly class CriticAdapter implements CriticPort
             violationCodes: $codes,
             deterministicFallbackText: $fallbackText !== '' ? $fallbackText : null,
         );
+    }
+
+    private function lintForRecommendationVerbs(string $briefingText): ?CriticVerdict
+    {
+        $matchedPattern = $this->firstUncitedRecommendationPattern($briefingText);
+        if ($matchedPattern === null) {
+            return null;
+        }
+
+        $this->logger->warning('ClinicalCoPilot W2: recommendation-verb lint downgraded synthesis output', [
+            'violation_code' => self::RECOMMENDATION_VERB_LINT_CODE,
+            'pattern'        => $matchedPattern,
+        ]);
+
+        return new CriticVerdict(
+            passed: false,
+            violationCodes: [self::RECOMMENDATION_VERB_LINT_CODE],
+            deterministicFallbackText: self::prependDeferPhrase($briefingText),
+            trustStatus: self::LIMITED_INFORMATION_TRUST_STATUS,
+        );
+    }
+
+    private function firstUncitedRecommendationPattern(string $briefingText): ?string
+    {
+        foreach (self::RECOMMENDATION_VERB_PATTERNS as $name => $pattern) {
+            $matched = preg_match_all($pattern, $briefingText, $matches, PREG_OFFSET_CAPTURE);
+            if ($matched === false || $matched === 0) {
+                continue;
+            }
+
+            foreach ($matches[0] as $match) {
+                $offset = $match[1];
+                if (!$this->isInCitationContext($briefingText, $offset)) {
+                    return $name;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function isInCitationContext(string $briefingText, int $offset): bool
+    {
+        $prefix = substr($briefingText, 0, $offset);
+        $lastOpenBracket = strrpos($prefix, '[');
+        $lastCloseBracket = strrpos($prefix, ']');
+        if ($lastOpenBracket !== false && ($lastCloseBracket === false || $lastOpenBracket > $lastCloseBracket)) {
+            return true;
+        }
+
+        $sentenceStart = 0;
+        foreach (['.', '!', '?', "\n"] as $separator) {
+            $position = strrpos($prefix, $separator);
+            if ($position !== false) {
+                $sentenceStart = max($sentenceStart, $position + 1);
+            }
+        }
+
+        $sentencePrefix = substr($briefingText, $sentenceStart, $offset - $sentenceStart);
+        return preg_match('/\[(?:chunk|chip|gl|pf)[^\]]*\]/i', $sentencePrefix) === 1;
+    }
+
+    private static function prependDeferPhrase(string $briefingText): string
+    {
+        if (str_starts_with($briefingText, self::DEFER_PREFIX)) {
+            return $briefingText;
+        }
+
+        return self::DEFER_PREFIX . "\n\n" . $briefingText;
     }
 }
