@@ -299,7 +299,18 @@ final class AnthropicClient implements DocumentExtractorClient
             );
         }
 
-        $extension     = strtolower((string) pathinfo($filePath, PATHINFO_EXTENSION));
+        // Determine the document type. Prefer the path extension when present,
+        // but OpenEMR stores uploaded documents renamed to their UUID with no
+        // extension (e.g. `sites/default/documents/{pid}/{uuid}`), so when the
+        // extension is missing or unknown, fall back to magic-number sniffing
+        // of the first bytes. PDF / PNG / JPEG all have well-known signatures.
+        $extension = strtolower((string) pathinfo($filePath, PATHINFO_EXTENSION));
+        if (!in_array($extension, ['pdf', 'png', 'jpg', 'jpeg'], true)) {
+            $sniffed = $this->sniffDocumentType($bytes);
+            if ($sniffed !== null) {
+                $extension = $sniffed;
+            }
+        }
         $base64        = base64_encode($bytes);
         $documentBlock = $this->buildDocumentBlock($extension, $base64, $filePath);
 
@@ -395,6 +406,28 @@ final class AnthropicClient implements DocumentExtractorClient
             ],
             default => throw new CoPilotException('Unsupported document extension: ' . $extension . ' (' . $filePath . ')'),
         };
+    }
+
+    /**
+     * Sniffs the document type from the first bytes using well-known magic
+     * numbers. Returns 'pdf', 'png', 'jpeg', or null if unrecognized.
+     *
+     * Used as a fallback when the file path has no extension — OpenEMR stores
+     * uploaded documents under their UUID without the original extension, so
+     * we can't rely on pathinfo() for the standard upload flow.
+     */
+    private function sniffDocumentType(string $bytes): ?string
+    {
+        if (str_starts_with($bytes, "%PDF-")) {
+            return 'pdf';
+        }
+        if (str_starts_with($bytes, "\x89PNG\r\n\x1a\n")) {
+            return 'png';
+        }
+        if (str_starts_with($bytes, "\xff\xd8\xff")) {
+            return 'jpeg';
+        }
+        return null;
     }
 
     /**
