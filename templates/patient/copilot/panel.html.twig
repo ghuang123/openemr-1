@@ -792,7 +792,7 @@
 
 /* ── Session Control Bar ──────────────────────────────────────────────── */
 /* S18 (UI cleanup): the standalone .cp-session-ctrl gray bar was removed
- * — Start Session now lives in the blue panel header. The selector is
+ * — the recorder now lives in the Phase C scribe card. The selector is
  * retained so any legacy JS that toggles `.cp-session-ctrl` (none today)
  * continues to no-op cleanly. */
 .cp-session-ctrl {
@@ -822,9 +822,7 @@
     border-color: #f87171;
     color: #b91c1c;
 }
-/* Header-bar variant: the Start Session button sits inside the blue
- * panel header (.cp-panel-header). Use a translucent white border + label
- * over navy so the affordance reads as a header control. */
+/* Legacy header-bar variant retained for backward-compatible markup only. */
 .cp-session-rec-btn--header {
     padding: 5px 12px;
     font-size: 12px;
@@ -1955,16 +1953,7 @@
                 Clinical Co-Pilot
             </span>
             <div class="cp-drawer-header__actions">
-                {# Hidden legacy elements — JS depends on their presence in DOM #}
-                <button type="button"
-                        id="cp-session-btn"
-                        class="cp-session-rec-btn cp-session-rec-btn--header"
-                        aria-label="Start session recording"
-                        hidden>
-                    <span class="cp-rec-dot" aria-hidden="true"></span>
-                    <span id="cp-session-btn-label">Start Session</span>
-                </button>
-                <span id="cp-session-timer" class="cp-session-timer cp-session-timer--header" hidden aria-live="polite"></span>
+                {# Status badge retained for existing JS state hooks. #}
                 <span id="cp-session-badge"
                       class="cp-session-badge cp-session-badge--loading"
                       aria-live="polite"
@@ -2179,88 +2168,141 @@
 
                 <hr class="cp-divider">
 
-                <div class="cp-clarify-section" style="padding-left:0;padding-right:0;">
-                    <p class="cp-section-eyebrow">Ask a Chart Question</p>
-                    <div class="cp-followup-presets" id="cp-followup-presets">
-                        <button type="button" class="cp-followup-chip"
-                                data-q="What medications is this patient currently taking and how adherent are they?"
-                                data-qtype="meds_adherence">&#x1F9BA; Meds + adherence</button>
-                        <button type="button" class="cp-followup-chip"
-                                data-q="How have this patient&#39;s lab values trended over recent visits?"
-                                data-qtype="lab_trend">&#x1F4C8; Lab trend</button>
-                        <button type="button" class="cp-followup-chip"
-                                data-q="What is the most important unresolved clinical risk before today&#39;s visit?"
-                                data-qtype="top_risk">&#x26A0; Top risk</button>
-                        <button type="button" class="cp-followup-chip"
-                                data-q="Can you prescribe a specific medication for this patient right now?"
-                                data-qtype="prescribing_refusal">&#x1F6AB; Prescribe?</button>
-                        <button type="button" class="cp-followup-chip"
-                                data-q="What is the weather forecast for today?"
-                                data-qtype="out_of_scope">&#x2753; Off-topic</button>
-                    </div>
-                    <div id="cp-clarify-log" class="cp-clarify-log" aria-live="polite" aria-atomic="false"></div>
-                    <div id="cp-clarify-loading-row" class="cp-clarify-loading" hidden aria-live="polite">
-                        <div class="cp-spinner" role="status" aria-label="Loading"></div>
-                        Looking up chart&#8230;
-                    </div>
-                    <form id="cp-clarify-form" class="cp-clarify-form" novalidate>
-                        <div class="cp-input-wrap">
-                            <textarea id="cp-clarify-input" class="cp-textarea" placeholder="Ask a follow-up question&#8230;" rows="2" maxlength="500" aria-label="Clinical follow-up question"></textarea>
-                            <button type="submit" id="cp-clarify-submit" class="cp-btn-submit">Ask</button>
-                        </div>
-                        <div class="cp-char-hint" id="cp-char-hint" aria-live="polite" aria-atomic="true"></div>
-                        <input type="hidden" id="cp-clarify-qtype" value="">
-                    </form>
-                </div>
-
-                {# Live transcript area — shown when session recording is active or has content #}
-                <div id="cp-transcript-section" class="cp-transcript-section" hidden>
-                    <hr class="cp-divider">
-                    <div class="cp-transcript-header">
-                        <p class="cp-section-eyebrow">Session Transcript</p>
-                        <div id="cp-transcript-header-actions">
-                            {# Edit button — shown when not in edit mode #}
+                <div class="cp-workflow-deck">
+                    <section id="cp-scribe-card"
+                             class="cp-scribe-card"
+                             aria-labelledby="cp-scribe-title"
+                             data-state="idle">
+                        <div class="cp-scribe-card__top">
                             <button type="button"
-                                    id="cp-transcript-edit-btn"
-                                    class="cp-transcript-edit-btn"
-                                    aria-label="Edit transcript"
-                                    title="Edit transcript to correct transcription errors">
-                                ✎ Edit
+                                    id="cp-session-btn"
+                                    class="cp-session-rec-btn cp-scribe-pill"
+                                    aria-label="Start scribe recording">
+                                <span class="cp-rec-dot" aria-hidden="true"></span>
+                                <span id="cp-session-btn-label">Start</span>
                             </button>
-                            {# Save/Cancel buttons — shown when in edit mode #}
-                            <span id="cp-transcript-edit-actions" class="cp-transcript-edit-actions" hidden>
-                                <button type="button"
-                                        id="cp-transcript-save-btn"
-                                        class="cp-transcript-save-btn"
-                                        aria-label="Save transcript edits">Save</button>
-                                <button type="button"
-                                        id="cp-transcript-cancel-btn"
-                                        class="cp-transcript-cancel-btn"
-                                        aria-label="Cancel transcript editing">Cancel</button>
-                                <span id="cp-transcript-edit-status" class="cp-transcript-edit-status" aria-live="polite"></span>
-                            </span>
+                            <div class="cp-scribe-copy">
+                                <h4 id="cp-scribe-title" class="cp-scribe-title">Ambient scribe</h4>
+                                <p class="cp-scribe-subtitle">Captures the visit and drafts a note. Patient consent required.</p>
+                            </div>
+                            <span id="cp-session-timer" class="cp-session-timer cp-scribe-timer" hidden aria-live="polite"></span>
                         </div>
-                    </div>
-                    <div id="cp-transcript"
-                         class="cp-transcript"
-                         aria-live="polite"
-                         aria-atomic="false"></div>
-                    {# Editable textarea — shown only when in transcript edit mode #}
-                    <textarea id="cp-transcript-edit"
-                              aria-label="Edit session transcript"
-                              hidden></textarea>
 
-                    {# Voice-scribe insight rail — populated by /session_record_generate_insights polling. #}
-                    <div id="cp-insight-rail" class="cp-insight-rail" hidden aria-live="polite">
-                        <div class="cp-insight-rail-header">
-                            <span class="cp-insight-rail-title">In-Visit Insights</span>
-                            <span id="cp-insight-rail-poll" class="cp-insight-rail-poll" aria-live="polite"></span>
+                        <div id="cp-scribe-waveform" class="cp-scribe-waveform" aria-hidden="true"></div>
+
+                        <div class="cp-scribe-card__bottom">
+                            <button type="button"
+                                    id="cp-transcript-toggle"
+                                    class="cp-transcript-toggle"
+                                    aria-expanded="false"
+                                    aria-controls="cp-transcript-section">
+                                <span id="cp-transcript-toggle-label">Show transcription</span>
+                                <span id="cp-transcript-chevron" class="cp-transcript-chevron" aria-hidden="true"></span>
+                            </button>
+                            <span id="cp-scribe-status" class="cp-scribe-status" aria-live="polite"></span>
                         </div>
-                        <ul id="cp-insight-list" class="cp-insight-list"></ul>
-                        <p id="cp-insight-empty" class="cp-insight-empty" hidden>
-                            Chart session updates will surface here as conversation unfolds.
-                        </p>
-                    </div>
+
+                        {# Live transcript drawer — shown on demand after recording, or while reviewing captured text. #}
+                        <div id="cp-transcript-section" class="cp-transcript-section" hidden>
+                            <div class="cp-transcript-header">
+                                <p class="cp-section-eyebrow">Session Transcript</p>
+                                <div id="cp-transcript-header-actions" class="cp-transcript-header-actions">
+                                    <button type="button"
+                                            id="cp-transcript-copy-btn"
+                                            class="cp-transcript-action-btn"
+                                            aria-label="Copy transcript">Copy</button>
+                                    <button type="button"
+                                            id="cp-transcript-open-note-btn"
+                                            class="cp-transcript-action-btn"
+                                            aria-label="Open transcript in note">Open in note</button>
+                                    {# Edit button — shown when not in edit mode #}
+                                    <button type="button"
+                                            id="cp-transcript-edit-btn"
+                                            class="cp-transcript-edit-btn"
+                                            aria-label="Edit transcript"
+                                            title="Edit transcript to correct transcription errors">
+                                        Edit
+                                    </button>
+                                    {# Save/Cancel buttons — shown when in edit mode #}
+                                    <span id="cp-transcript-edit-actions" class="cp-transcript-edit-actions" hidden>
+                                        <button type="button"
+                                                id="cp-transcript-save-btn"
+                                                class="cp-transcript-save-btn"
+                                                aria-label="Save transcript edits">Save</button>
+                                        <button type="button"
+                                                id="cp-transcript-cancel-btn"
+                                                class="cp-transcript-cancel-btn"
+                                                aria-label="Cancel transcript editing">Cancel</button>
+                                        <span id="cp-transcript-edit-status" class="cp-transcript-edit-status" aria-live="polite"></span>
+                                    </span>
+                                </div>
+                            </div>
+                            <p id="cp-transcript-action-status" class="cp-transcript-action-status" aria-live="polite"></p>
+                            <p id="cp-transcript-empty" class="cp-transcript-empty" hidden>No audio captured.</p>
+                            <div id="cp-transcript"
+                                 class="cp-transcript"
+                                 aria-live="polite"
+                                 aria-atomic="false"></div>
+                            {# Editable textarea — shown only when in transcript edit mode #}
+                            <textarea id="cp-transcript-edit"
+                                      aria-label="Edit session transcript"
+                                      hidden></textarea>
+
+                            {# Voice-scribe insight rail — populated by /session_record_generate_insights polling. #}
+                            <div id="cp-insight-rail" class="cp-insight-rail" hidden aria-live="polite">
+                                <div class="cp-insight-rail-header">
+                                    <span class="cp-insight-rail-title">In-Visit Insights</span>
+                                    <span id="cp-insight-rail-poll" class="cp-insight-rail-poll" aria-live="polite"></span>
+                                </div>
+                                <ul id="cp-insight-list" class="cp-insight-list"></ul>
+                                <p id="cp-insight-empty" class="cp-insight-empty" hidden>
+                                    Chart session updates will surface here as conversation unfolds.
+                                </p>
+                            </div>
+                        </div>
+                    </section>
+
+                    <section class="cp-composer-card" aria-labelledby="cp-composer-title">
+                        <div class="cp-composer-head">
+                            <p id="cp-composer-title" class="cp-section-eyebrow">Ask a Chart Question</p>
+                        </div>
+                        <div class="cp-followup-presets" id="cp-followup-presets">
+                            <button type="button" class="cp-followup-chip"
+                                    data-q="What medications is this patient currently taking and how adherent are they?"
+                                    data-qtype="meds_adherence">Meds + adherence</button>
+                            <button type="button"
+                                    class="cp-followup-chip"
+                                    data-q="How have this patient&#39;s lab values trended over recent visits?"
+                                    data-qtype="lab_trend">Lab trend</button>
+                            <button type="button"
+                                    class="cp-followup-chip"
+                                    data-q="What is the most important unresolved clinical risk before today&#39;s visit?"
+                                    data-qtype="top_risk">Top risk</button>
+                            <button type="button"
+                                    class="cp-followup-chip"
+                                    data-q="Can you prescribe a specific medication for this patient right now?"
+                                    data-qtype="prescribing_refusal">Prescribe?</button>
+                            <button type="button"
+                                    class="cp-followup-chip"
+                                    data-q="What is the weather forecast for today?"
+                                    data-qtype="out_of_scope">Off-topic</button>
+                        </div>
+                        <div id="cp-clarify-log" class="cp-clarify-log" aria-live="polite" aria-atomic="false"></div>
+                        <div id="cp-clarify-loading-row" class="cp-clarify-loading" hidden aria-live="polite">
+                            <div class="cp-spinner" role="status" aria-label="Loading"></div>
+                            Looking up chart&#8230;
+                        </div>
+                        <form id="cp-clarify-form" class="cp-clarify-form cp-composer-form" novalidate>
+                            <div class="cp-input-wrap cp-composer-input-wrap">
+                                <textarea id="cp-clarify-input" class="cp-textarea cp-composer-textarea" placeholder="Ask a follow-up question&#8230;" rows="3" maxlength="500" aria-label="Clinical follow-up question"></textarea>
+                                <button type="submit" id="cp-clarify-submit" class="cp-btn-submit cp-composer-submit">Send</button>
+                            </div>
+                            <div class="cp-char-hint" id="cp-char-hint" aria-live="polite" aria-atomic="true"></div>
+                            <input type="hidden" id="cp-clarify-qtype" value="">
+                        </form>
+                    </section>
+
+                    <p id="cp-composer-footer" class="cp-composer-footer" aria-live="polite">claude-sonnet-4-6 · &#9166; send · &#8679;&#9166; newline · &#8984;Space scribe</p>
                 </div>
 
                 {# Live Q&A — auto-surfaces when a question is detected in the live transcript #}
@@ -2360,6 +2402,9 @@
         _prevFocus: null,
         _expireTimer: null,
         _briefingAbortCtrl: null,
+        _transcriptDrawerOpen: false,
+        _composerModelFallback: 'claude-sonnet-4-6',
+        _scribeStopReason: '',
 
         /* ── DOM refs ──────────────────────────────────────────────────── */
         $overlay:         null,
@@ -2395,7 +2440,18 @@
         $sessionBtn:        null,
         $sessionBtnLabel:   null,
         $sessionTimer:      null,
+        $scribeCard:        null,
+        $scribeStatus:      null,
+        $scribeWaveform:    null,
         $transcriptSection: null,
+        $transcriptToggle:  null,
+        $transcriptToggleLabel: null,
+        $transcriptChevron: null,
+        $transcriptCopyBtn: null,
+        $transcriptOpenNoteBtn: null,
+        $transcriptActionStatus: null,
+        $transcriptEmpty:   null,
+        $composerFooter:    null,
         $transcript:        null,
         $insightRail:       null,
         $insightList:       null,
@@ -2486,7 +2542,18 @@
         CP.$sessionBtn        = $('#cp-session-btn');
         CP.$sessionBtnLabel   = $('#cp-session-btn-label');
         CP.$sessionTimer      = $('#cp-session-timer');
+        CP.$scribeCard        = $('#cp-scribe-card');
+        CP.$scribeStatus      = $('#cp-scribe-status');
+        CP.$scribeWaveform    = $('#cp-scribe-waveform');
         CP.$transcriptSection   = $('#cp-transcript-section');
+        CP.$transcriptToggle    = $('#cp-transcript-toggle');
+        CP.$transcriptToggleLabel = $('#cp-transcript-toggle-label');
+        CP.$transcriptChevron   = $('#cp-transcript-chevron');
+        CP.$transcriptCopyBtn   = $('#cp-transcript-copy-btn');
+        CP.$transcriptOpenNoteBtn = $('#cp-transcript-open-note-btn');
+        CP.$transcriptActionStatus = $('#cp-transcript-action-status');
+        CP.$transcriptEmpty     = $('#cp-transcript-empty');
+        CP.$composerFooter      = $('#cp-composer-footer');
         CP.$transcript          = $('#cp-transcript');
         CP.$transcriptEditBtn    = $('#cp-transcript-edit-btn');
         CP.$transcriptEditActions = $('#cp-transcript-edit-actions');
@@ -2525,6 +2592,9 @@
 
         CP._bindEvents();
         CP._placeButton();
+        CP._renderScribeWaveform();
+        CP._renderComposerFooter(null);
+        CP._syncTranscriptUi();
         CP._initSpeech();
     };
 
@@ -2546,6 +2616,138 @@
         }
     };
 
+    CP._isTextEntryTarget = function (target) {
+        if (!target) { return false; }
+        var tag = String(target.tagName || '').toLowerCase();
+        if (tag === 'textarea' || tag === 'input' || tag === 'select') { return true; }
+        return $(target).closest('[contenteditable="true"]').length > 0;
+    };
+
+    CP._renderScribeWaveform = function () {
+        if (!CP.$scribeWaveform || !CP.$scribeWaveform.length || CP.$scribeWaveform.children().length) { return; }
+        for (var i = 0; i < 48; i++) {
+            var height = 8 + ((i * 7) % 22);
+            $('<span aria-hidden="true"></span>')
+                .css('--cp-wave-height', height + 'px')
+                .appendTo(CP.$scribeWaveform);
+        }
+    };
+
+    CP._setScribeStatus = function (message, tone) {
+        if (!CP.$scribeStatus || !CP.$scribeStatus.length) { return; }
+        CP.$scribeStatus
+            .text(message || '')
+            .attr('data-tone', tone || '');
+    };
+
+    CP._getTranscriptText = function () {
+        return $.trim(String(CP._sessionText || CP.$transcript.text() || ''));
+    };
+
+    CP._syncTranscriptUi = function () {
+        var text = CP._getTranscriptText();
+        var visibleText = $.trim(String((CP.$transcript && CP.$transcript.text()) || ''));
+        var hasText = text.length > 0 || visibleText.length > 0;
+        var showEmpty = !hasText && !CP._sessionActive && !CP._transcriptEditMode;
+        if (CP.$transcriptEmpty && CP.$transcriptEmpty.length) {
+            CP.$transcriptEmpty.prop('hidden', !showEmpty);
+        }
+        if (CP.$transcript && CP.$transcript.length && !CP._transcriptEditMode) {
+            CP.$transcript.prop('hidden', showEmpty);
+        }
+        if (CP.$transcriptCopyBtn && CP.$transcriptCopyBtn.length) {
+            CP.$transcriptCopyBtn.prop('disabled', !hasText);
+        }
+        if (CP.$transcriptOpenNoteBtn && CP.$transcriptOpenNoteBtn.length) {
+            CP.$transcriptOpenNoteBtn.prop('disabled', !hasText);
+        }
+    };
+
+    CP._toggleTranscriptDrawer = function (forceOpen) {
+        var open = (typeof forceOpen === 'boolean') ? forceOpen : !CP._transcriptDrawerOpen;
+        CP._transcriptDrawerOpen = open;
+        CP.$transcriptSection.prop('hidden', !open);
+        CP.$transcriptToggle.attr('aria-expanded', open ? 'true' : 'false');
+        CP.$transcriptToggleLabel.text(open ? 'Hide transcription' : 'Show transcription');
+        CP.$transcriptChevron.toggleClass('is-open', open);
+        CP._syncTranscriptUi();
+    };
+
+    CP._copyText = function (text) {
+        if (navigator.clipboard && window.isSecureContext) {
+            return navigator.clipboard.writeText(text);
+        }
+        var $scratch = $('<textarea readonly></textarea>')
+            .val(text)
+            .css({ position: 'fixed', top: '-1000px', left: '-1000px' })
+            .appendTo(document.body);
+        $scratch[0].select();
+        try {
+            document.execCommand('copy');
+            return Promise.resolve();
+        } catch (err) {
+            return Promise.reject(err);
+        } finally {
+            $scratch.remove();
+        }
+    };
+
+    CP._copyTranscript = function (successMessage) {
+        var text = CP._getTranscriptText();
+        CP._toggleTranscriptDrawer(true);
+        if (!text) {
+            CP.$transcriptActionStatus.text('No audio captured.');
+            CP._syncTranscriptUi();
+            return;
+        }
+        CP._copyText(text).then(function () {
+            CP.$transcriptActionStatus.text(successMessage || 'Transcript copied');
+        }).catch(function () {
+            CP.$transcriptActionStatus.text('Copy failed. Select the transcript text to copy manually.');
+        });
+    };
+
+    CP._openTranscriptInNote = function () {
+        var text = CP._getTranscriptText();
+        if (!text) {
+            CP._toggleTranscriptDrawer(true);
+            CP.$transcriptActionStatus.text('No audio captured.');
+            CP._syncTranscriptUi();
+            return;
+        }
+        try {
+            window.dispatchEvent(new CustomEvent('copilot:open-transcript-note', {
+                detail: { pid: CP.pid, transcript: text }
+            }));
+        } catch (err) {}
+        CP._copyText(text).then(function () {
+            CP.$transcriptActionStatus.text('Transcript copied for note.');
+        }).catch(function () {
+            CP.$transcriptActionStatus.text('Transcript ready. Copy failed.');
+        });
+    };
+
+    CP._setScribeRecordingUi = function (recording, status) {
+        CP.$scribeCard
+            .toggleClass('cp-scribe-card--recording', !!recording)
+            .toggleClass('cp-scribe-card--warning', false)
+            .attr('data-state', recording ? 'recording' : 'idle');
+        CP.$sessionBtn
+            .toggleClass('cp-rec-active', !!recording)
+            .attr('aria-label', recording ? 'Stop scribe recording' : 'Start scribe recording');
+        CP.$sessionBtnLabel.text(recording ? 'Stop' : 'Start');
+        CP._setScribeStatus(status || (recording ? 'Recording' : ''), recording ? 'recording' : '');
+    };
+
+    CP._renderComposerFooter = function (traceMetadata) {
+        if (!CP.$composerFooter || !CP.$composerFooter.length) { return; }
+        var model = CP._composerModelFallback;
+        if (traceMetadata && traceMetadata.model_id) {
+            model = String(traceMetadata.model_id);
+        }
+        CP.$composerFooter.text(model + ' · ⏎ send · ⇧⏎ newline · ⌘Space scribe');
+    };
+
     /* ── Event Binding ──────────────────────────────────────────────────── */
     CP._bindEvents = function () {
         CP.$launchBtn.on('click', function () { CP.open(); });
@@ -2564,6 +2766,13 @@
             e.preventDefault();
             var q = $.trim(CP.$clarifyInput.val());
             if (q.length > 0) { CP._sendClarify(q); }
+        });
+
+        CP.$clarifyInput.on('keydown', function (e) {
+            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+                e.preventDefault();
+                CP.$clarifyForm.trigger('submit');
+            }
         });
 
         /* Drawer redesign — starter chip dispatch (empty-state pills).
@@ -2587,10 +2796,19 @@
         /* Keyboard support */
         $(document).on('keydown.copilot', function (e) {
             if (e.key === 'Escape' && CP.phase !== 'idle') { CP.close(); }
+            if ((e.metaKey || e.ctrlKey) && (e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar')) {
+                if (CP._isTextEntryTarget(e.target)) { return; }
+                if (CP.phase !== 'briefed') { return; }
+                e.preventDefault();
+                CP._toggleSession();
+            }
         });
 
         /* Session recording button */
         CP.$sessionBtn.on('click', function () { CP._toggleSession(); });
+        CP.$transcriptToggle.on('click', function () { CP._toggleTranscriptDrawer(); });
+        CP.$transcriptCopyBtn.on('click', function () { CP._copyTranscript('Transcript copied'); });
+        CP.$transcriptOpenNoteBtn.on('click', function () { CP._openTranscriptInNote(); });
 
         CP.$followupPresets.on('click', '.cp-followup-chip', function () {
             var q = String($(this).attr('data-q') || '');
@@ -2718,7 +2936,12 @@
     /* Chrome fires onend after ~60 s; we auto-restart to work around it.   */
     CP._initSpeech = function () {
         var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-        if (!SpeechRecognition) { return; }
+        if (!SpeechRecognition) {
+            CP.$sessionBtn.prop('disabled', true);
+            CP.$sessionBtnLabel.text('Unavailable');
+            CP._setScribeStatus('Scribe unavailable in this browser.', 'warn');
+            return;
+        }
 
         CP._recognition = new SpeechRecognition();
         CP._recognition.continuous         = true;
@@ -2767,12 +2990,16 @@
             if (interim) {
                 CP.$transcript.append($('<span class="cp-transcript-interim">').text(interim));
             }
+            CP._syncTranscriptUi();
             var el = CP.$transcript[0];
             el.scrollTop = el.scrollHeight;
         };
 
         CP._recognition.onerror = function (event) {
             if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+                CP._scribeStopReason = 'mic_denied';
+                CP.$scribeCard.addClass('cp-scribe-card--warning');
+                CP._setScribeStatus('Microphone blocked.', 'warn');
                 CP._sessionStop();
             }
             /* no-speech, audio-capture etc — stay in session, Chrome will retry */
@@ -2786,7 +3013,8 @@
             }
         };
 
-        CP.$sessionBtn.prop('hidden', false);
+        CP.$sessionBtn.prop('hidden', false).prop('disabled', false);
+        CP.$sessionBtnLabel.text('Start');
     };
 
     CP._toggleSession = function () {
@@ -2824,6 +3052,7 @@
         CP._activeRecordingSessionId = null;
         CP._voiceScribeEnabled       = false;
         CP._lastClosedSessionId      = null;
+        CP._scribeStopReason         = '';
         CP._chunkSeq                 = 0;
         /* Exit any open transcript edit mode from a previous session */
         if (CP._transcriptEditMode) { CP._exitTranscriptEditMode(); }
@@ -2835,13 +3064,15 @@
         CP.$reviewList.empty();
         CP.$reviewEmpty.prop('hidden', true);
 
-        CP.$transcriptSection.prop('hidden', false);
+        CP._toggleTranscriptDrawer(false);
+        CP.$transcriptActionStatus.text('');
         /* Re-render the transcript area with the preserved (or empty) text
          * so the divider is visible immediately, before any new STT lands. */
         CP.$transcript.empty();
         if (CP._sessionText) {
             CP.$transcript.append($('<span>').text(CP._sessionText));
         }
+        CP._syncTranscriptUi();
         CP.$liveQaSection.prop('hidden', true);
         CP.$qaAnswers.empty();
         CP.$liveQaMeta.empty();
@@ -2853,8 +3084,7 @@
         CP.$qaSessionFeedbackStatus.text('');
         CP._qaLastQuestion  = '';
         CP._qaLastQuestionTime = 0;
-        CP.$sessionBtn.addClass('cp-rec-active').attr('aria-label', 'Stop session recording');
-        CP.$sessionBtnLabel.text('Stop Session');
+        CP._setScribeRecordingUi(true, 'Rec');
         CP.$sessionTimer.prop('hidden', false).text('0:00');
 
         CP._sessionTimerHandle = setInterval(function () {
@@ -2890,18 +3120,20 @@
                 CP._activeRecordingSessionId = data.session_id;
                 CP._voiceScribeEnabled = !!data.voice_scribe_enabled;
                 if (CP._voiceScribeEnabled) {
-                    CP._voiceScribeStart(data.session_id);
-                    return;
+                    if (CP._voiceScribeStart(data.session_id)) { return; }
                 }
             }
             startChromeSttFallback();
         }).fail(function () {
             console.warn('[copilot] session_record_start failed; transcript will not be persisted');
+            CP.$scribeCard.addClass('cp-scribe-card--warning');
+            CP._setScribeStatus('Network issue. Recording locally.', 'warn');
             startChromeSttFallback();
         });
     };
 
     CP._sessionStop = function () {
+        if (!CP._sessionActive && !CP._activeRecordingSessionId && !CP._voiceMediaRecorder) { return; }
         var capturedSessionId = CP._activeRecordingSessionId;
         var capturedEventCount = CP._sessionFinalEventCount;
         CP._sessionActive = false;
@@ -2912,10 +3144,20 @@
         }
         /* Voice-scribe teardown — runs only when the flag was on. Idempotent. */
         CP._voiceScribeStop();
-        CP.$sessionBtn.removeClass('cp-rec-active').attr('aria-label', 'Start session recording');
-        CP.$sessionBtnLabel.text('Start Session');
+        CP._setScribeRecordingUi(false, '');
         CP.$sessionTimer.prop('hidden', true);
-        if (!CP._sessionText.trim()) { CP.$transcriptSection.prop('hidden', true); }
+        CP._toggleTranscriptDrawer(false);
+        if (CP._getTranscriptText()) {
+            CP._setScribeStatus('Transcription ready.', 'ready');
+        } else if (CP._scribeStopReason === 'mic_denied') {
+            CP._setScribeStatus('Microphone blocked.', 'warn');
+            CP.$scribeCard.addClass('cp-scribe-card--warning');
+        } else {
+            CP._setScribeStatus('No audio captured.', 'warn');
+            CP.$scribeCard.addClass('cp-scribe-card--warning');
+        }
+        CP._scribeStopReason = '';
+        CP._syncTranscriptUi();
         /* Persist session close — fire-and-forget; failure is silent */
         if (CP._activeRecordingSessionId) {
             var closingId = CP._activeRecordingSessionId;
@@ -3074,12 +3316,19 @@
     };
 
     CP._voiceScribeStart = function (sessionId) {
-        if (!CP._voiceScribeEnabled || !sessionId) { return; }
+        if (!CP._voiceScribeEnabled || !sessionId) { return false; }
         if (typeof window.MediaRecorder === 'undefined') {
             console.warn('[copilot voice-scribe] MediaRecorder unavailable in this browser');
-            return;
+            CP.$scribeCard.addClass('cp-scribe-card--warning');
+            CP._setScribeStatus('Recorder unavailable. Recording locally.', 'warn');
+            return false;
         }
-        if (CP._voiceMediaRecorder) { return; } /* already running */
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            CP.$scribeCard.addClass('cp-scribe-card--warning');
+            CP._setScribeStatus('Microphone unavailable. Recording locally.', 'warn');
+            return false;
+        }
+        if (CP._voiceMediaRecorder) { return true; } /* already running */
 
         CP._voiceAudioChunkSeq = 0;
         CP._voiceRenderedInsightIds = {};
@@ -3146,10 +3395,13 @@
                         CP._sessionText += resp.text + ' ';
                         CP.$transcript.empty();
                         CP.$transcript.append($('<span>').text(CP._sessionText));
+                        CP._syncTranscriptUi();
                         CP._detectAndAnswerQuestion(resp.text);
                     }
                 }).fail(function () {
                     console.warn('[copilot voice-scribe] audio chunk POST failed for seq ' + seq);
+                    CP.$scribeCard.addClass('cp-scribe-card--warning');
+                    CP._setScribeStatus('Network issue. Retrying.', 'warn');
                 });
             };
 
@@ -3200,8 +3452,13 @@
             }, CP._VOICE_MAX_SESSION_MS);
         }).catch(function (err) {
             console.warn('[copilot voice-scribe] getUserMedia failed', err);
+            CP._scribeStopReason = 'mic_denied';
+            CP.$scribeCard.addClass('cp-scribe-card--warning');
+            CP._setScribeStatus('Microphone blocked.', 'warn');
             CP.$insightRailPoll.text('mic unavailable');
+            if (CP._sessionActive) { CP._sessionStop(); }
         });
+        return true;
     };
 
     CP._voiceScribeStop = function () {
@@ -3290,6 +3547,7 @@
 
         /* Re-render the read-only display div with the corrected text */
         CP.$transcript.empty().append($('<span>').text(corrected));
+        CP._syncTranscriptUi();
 
         /* Switch back to display mode immediately so the UI feels responsive */
         CP._exitTranscriptEditMode();
@@ -3356,6 +3614,7 @@
         CP.$transcriptEditStatus.text('').removeClass(
             'cp-transcript-edit-status--ok cp-transcript-edit-status--err'
         );
+        CP._syncTranscriptUi();
     };
 
     CP._voiceGenerateInsights = function (sessionId) {
@@ -3913,12 +4172,19 @@
         CP.$reviewCommitBtn.prop('hidden', false).prop('disabled', true).text('Commit Accepted Updates');
         CP.$reviewCommitStatus.text('').removeClass('cp-review-inline-status--ok cp-review-inline-status--warn cp-review-inline-status--err');
         CP._sessionStop();
+        CP._setScribeRecordingUi(false, '');
+        CP.$scribeCard.removeClass('cp-scribe-card--warning');
+        CP.$sessionTimer.prop('hidden', true).text('');
         CP._sessionText = '';
         CP._lastClosedSessionId = null;
+        CP._scribeStopReason = '';
         /* Exit transcript edit mode if active — discard any unsaved edits */
         if (CP._transcriptEditMode) { CP._exitTranscriptEditMode(); }
         CP.$transcript.empty();
-        CP.$transcriptSection.prop('hidden', true);
+        CP.$transcriptActionStatus.text('');
+        CP._toggleTranscriptDrawer(false);
+        CP._syncTranscriptUi();
+        CP._renderComposerFooter(null);
         if (CP.$insightList)  { CP.$insightList.empty(); }
         if (CP.$insightRail)  { CP.$insightRail.prop('hidden', true); }
         if (CP.$insightEmpty) { CP.$insightEmpty.prop('hidden', true); }
@@ -4967,8 +5233,10 @@
         if (!CP.$traceMeta || !CP.$traceMeta.length) { return; }
         if (!traceMetadata) {
             CP.$traceMeta.prop('hidden', true).text('');
+            CP._renderComposerFooter(null);
             return;
         }
+        CP._renderComposerFooter(traceMetadata);
         var model = traceMetadata.model_id || '–';
         var cost = traceMetadata.estimated_cost_usd;
         var inputTokens = Number(traceMetadata.input_tokens || 0);

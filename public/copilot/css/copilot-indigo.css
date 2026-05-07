@@ -341,13 +341,456 @@
     line-height: 1.4;
 }
 
-/* Phase A — keep legacy session button hidden inside the new drawer
- * header. _initSpeech() in panel.html.twig removes the `hidden` attr at
- * runtime when Chrome's Web Speech API is detected; this rule overrides
- * it for now. Phase C relocates #cp-session-btn into the scribe card
- * and removes this override. */
-.cp-root .cp-drawer-header__actions #cp-session-btn,
-.cp-root .cp-drawer-header__actions #cp-session-timer,
+/* Header status badge remains visually suppressed in the new shell. */
 .cp-root .cp-drawer-header__actions #cp-session-badge {
     display: none !important;
+}
+
+/* ── Phase C: scribe + composer deck ─────────────────────────────────── */
+
+.cp-root .cp-workflow-deck {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 16px 0 18px;
+}
+
+.cp-root .cp-scribe-card,
+.cp-root .cp-composer-card {
+    background: #ffffff;
+    border: 1px solid #dfe3f3;
+    box-shadow: 0 8px 22px rgba(18, 32, 86, 0.08);
+}
+
+.cp-root .cp-scribe-card {
+    border-radius: 14px;
+    padding: 14px;
+    transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
+}
+
+.cp-root .cp-scribe-card--recording {
+    border-color: #dc2626;
+    box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.12), 0 10px 26px rgba(127, 29, 29, 0.16);
+    background: #fffafa;
+}
+
+.cp-root .cp-scribe-card--warning {
+    border-color: #f59e0b;
+    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.12), 0 8px 22px rgba(146, 64, 14, 0.12);
+}
+
+.cp-root .cp-scribe-card__top {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 12px;
+    align-items: center;
+}
+
+.cp-root .cp-scribe-copy {
+    min-width: 0;
+}
+
+.cp-root .cp-scribe-title {
+    margin: 0;
+    font-size: 15px;
+    line-height: 1.25;
+    font-weight: 700;
+    color: var(--cp-ink);
+    letter-spacing: 0;
+}
+
+.cp-root .cp-scribe-subtitle {
+    margin: 2px 0 0;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--cp-ink-3);
+}
+
+.cp-root .cp-scribe-card .cp-session-rec-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 74px;
+    min-height: 34px;
+    justify-content: center;
+    border-radius: 999px;
+    border: 1px solid #cfd5ea;
+    background: #f8faff;
+    color: var(--cp-ink);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+    padding: 9px 14px;
+    box-shadow: none;
+}
+
+.cp-root .cp-scribe-card .cp-session-rec-btn:hover {
+    border-color: var(--cp-indigo);
+    background: var(--cp-indigo-soft);
+}
+
+.cp-root .cp-scribe-card .cp-session-rec-btn:focus-visible {
+    outline: 2px solid var(--cp-indigo);
+    outline-offset: 2px;
+}
+
+.cp-root .cp-scribe-card .cp-session-rec-btn:disabled {
+    opacity: 0.58;
+    cursor: not-allowed;
+}
+
+.cp-root .cp-scribe-card .cp-session-rec-btn.cp-rec-active {
+    border-color: #dc2626;
+    background: #dc2626;
+    color: #ffffff;
+}
+
+.cp-root .cp-scribe-card .cp-rec-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #dc2626;
+    box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.12);
+}
+
+.cp-root .cp-scribe-card .cp-session-rec-btn.cp-rec-active .cp-rec-dot {
+    background: #ffffff;
+    box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.22);
+}
+
+.cp-root .cp-scribe-timer {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 48px;
+    height: 26px;
+    border-radius: 999px;
+    background: #fee2e2;
+    color: #b91c1c;
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.cp-root .cp-scribe-waveform {
+    display: grid;
+    grid-template-columns: repeat(48, 1fr);
+    align-items: center;
+    gap: 2px;
+    height: 34px;
+    margin: 12px 0 8px;
+    padding: 0 2px;
+    overflow: hidden;
+}
+
+.cp-root .cp-scribe-waveform span {
+    display: block;
+    height: var(--cp-wave-height, 12px);
+    min-height: 4px;
+    border-radius: 999px;
+    background: #d9deee;
+    opacity: 0.8;
+    transform-origin: center;
+}
+
+.cp-root .cp-scribe-card--recording .cp-scribe-waveform span {
+    background: #ef4444;
+    animation: cp-scribe-wave 820ms ease-in-out infinite alternate;
+}
+
+.cp-root .cp-scribe-card--recording .cp-scribe-waveform span:nth-child(3n) {
+    animation-delay: 90ms;
+}
+
+.cp-root .cp-scribe-card--recording .cp-scribe-waveform span:nth-child(4n) {
+    animation-delay: 170ms;
+}
+
+.cp-root .cp-scribe-card--recording .cp-scribe-waveform span:nth-child(5n) {
+    animation-delay: 260ms;
+}
+
+@keyframes cp-scribe-wave {
+    from { transform: scaleY(0.52); opacity: 0.58; }
+    to   { transform: scaleY(1.18); opacity: 1; }
+}
+
+.cp-root .cp-scribe-card__bottom {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.cp-root .cp-transcript-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    border: 0;
+    background: transparent;
+    color: var(--cp-indigo);
+    font-size: 13px;
+    font-weight: 700;
+    padding: 5px 0;
+    cursor: pointer;
+}
+
+.cp-root .cp-transcript-toggle:focus-visible {
+    outline: 2px solid var(--cp-indigo);
+    outline-offset: 3px;
+    border-radius: 6px;
+}
+
+.cp-root .cp-transcript-chevron {
+    width: 8px;
+    height: 8px;
+    border-right: 2px solid currentColor;
+    border-bottom: 2px solid currentColor;
+    transform: rotate(45deg);
+    transition: transform 140ms ease;
+    margin-top: -3px;
+}
+
+.cp-root .cp-transcript-chevron.is-open {
+    transform: rotate(225deg);
+    margin-top: 3px;
+}
+
+.cp-root .cp-scribe-status {
+    min-height: 17px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--cp-ink-3);
+    text-align: right;
+}
+
+.cp-root .cp-scribe-status[data-tone="recording"] {
+    color: #b91c1c;
+}
+
+.cp-root .cp-scribe-status[data-tone="ready"] {
+    color: #15803d;
+}
+
+.cp-root .cp-scribe-status[data-tone="warn"] {
+    color: #b45309;
+}
+
+.cp-root .cp-scribe-card .cp-transcript-section {
+    margin: 12px 0 0;
+    border: 1px solid #e3e7f5;
+    border-radius: 10px;
+    background: #fbfcff;
+    box-shadow: none;
+    overflow: hidden;
+}
+
+.cp-root .cp-scribe-card .cp-transcript-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 0;
+    padding: 10px 12px;
+    background: #f7f8fd;
+    border-bottom: 1px solid #e3e7f5;
+}
+
+.cp-root .cp-transcript-header-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.cp-root .cp-transcript-action-btn,
+.cp-root .cp-scribe-card .cp-transcript-edit-btn,
+.cp-root .cp-scribe-card .cp-transcript-save-btn,
+.cp-root .cp-scribe-card .cp-transcript-cancel-btn {
+    border-radius: 999px;
+    border: 1px solid #cfd5ea;
+    background: #ffffff;
+    color: var(--cp-ink);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+    padding: 7px 10px;
+}
+
+.cp-root .cp-transcript-action-btn:hover,
+.cp-root .cp-scribe-card .cp-transcript-edit-btn:hover,
+.cp-root .cp-scribe-card .cp-transcript-save-btn:hover,
+.cp-root .cp-scribe-card .cp-transcript-cancel-btn:hover {
+    border-color: var(--cp-indigo);
+    background: var(--cp-indigo-soft);
+}
+
+.cp-root .cp-transcript-action-btn:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+}
+
+.cp-root .cp-transcript-action-status {
+    margin: 8px 12px 0;
+    min-height: 16px;
+    font-size: 12px;
+    color: var(--cp-ink-3);
+}
+
+.cp-root .cp-transcript-empty {
+    margin: 10px 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: #fff7ed;
+    color: #9a3412;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.cp-root .cp-scribe-card .cp-transcript {
+    margin: 10px 12px 12px;
+    border: 1px solid #dfe3f3;
+    border-radius: 8px;
+    background: #ffffff;
+    color: var(--cp-ink-2);
+    min-height: 72px;
+    max-height: 180px;
+    padding: 10px 12px;
+}
+
+.cp-root .cp-scribe-card #cp-transcript-edit {
+    margin: 10px 12px 12px;
+    width: calc(100% - 24px);
+    border: 1px solid #dfe3f3;
+    border-radius: 8px;
+    min-height: 118px;
+    padding: 10px 12px;
+}
+
+.cp-root .cp-composer-card {
+    position: relative;
+    border-radius: 12px;
+    padding: 14px;
+}
+
+.cp-root .cp-composer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+}
+
+.cp-root .cp-composer-card .cp-section-eyebrow {
+    margin: 0;
+}
+
+.cp-root .cp-composer-card .cp-followup-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0 0 12px;
+}
+
+.cp-root .cp-composer-card .cp-followup-chip {
+    border-radius: 999px;
+    border: 1px solid #dfe3f3;
+    background: #f8faff;
+    color: var(--cp-ink);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+    padding: 7px 10px;
+}
+
+.cp-root .cp-composer-card .cp-followup-chip:hover {
+    border-color: var(--cp-indigo);
+    background: var(--cp-indigo-soft);
+}
+
+.cp-root .cp-composer-card .cp-clarify-log {
+    margin-bottom: 10px;
+}
+
+.cp-root .cp-composer-card .cp-clarify-loading {
+    margin: 0 0 10px;
+}
+
+.cp-root .cp-composer-card .cp-clarify-form {
+    margin: 0;
+}
+
+.cp-root .cp-composer-input-wrap {
+    position: relative;
+}
+
+.cp-root .cp-composer-card .cp-composer-textarea {
+    min-height: 94px;
+    width: 100%;
+    padding: 12px 82px 34px 12px;
+    border: 1px solid #cfd5ea;
+    border-radius: 10px;
+    background: #ffffff;
+    color: var(--cp-ink);
+    resize: vertical;
+    box-shadow: inset 0 1px 2px rgba(18, 32, 86, 0.04);
+}
+
+.cp-root .cp-composer-card .cp-composer-textarea:focus {
+    border-color: var(--cp-indigo);
+    box-shadow: 0 0 0 3px rgba(91, 101, 220, 0.16);
+    outline: 0;
+}
+
+.cp-root .cp-composer-card .cp-composer-submit {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    min-width: 58px;
+    border-radius: 999px;
+    background: var(--cp-indigo);
+    color: #ffffff;
+    font-weight: 800;
+    padding: 8px 14px;
+}
+
+.cp-root .cp-composer-card .cp-composer-submit:hover {
+    background: var(--cp-teal-hover);
+}
+
+.cp-root .cp-composer-card .cp-char-hint {
+    min-height: 16px;
+    margin-top: 6px;
+    color: var(--cp-ink-4);
+    font-size: 11px;
+    text-align: right;
+}
+
+.cp-root .cp-composer-footer {
+    margin: 0 2px;
+    color: var(--cp-ink-4);
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.45;
+}
+
+@media (max-width: 575px) {
+    .cp-root .cp-scribe-card__top {
+        grid-template-columns: auto 1fr;
+    }
+
+    .cp-root .cp-scribe-timer {
+        grid-column: 1 / -1;
+        justify-self: start;
+    }
+
+    .cp-root .cp-scribe-card__bottom {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .cp-root .cp-scribe-status {
+        text-align: left;
+    }
+
 }
