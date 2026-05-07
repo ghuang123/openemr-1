@@ -33,6 +33,8 @@ final class DrawerDensityLayoutTest extends TestCase
         self::assertStringContainsString('max-width: 100vw;', $panel);
         self::assertStringContainsString('.cp-trust-row #cp-sources.cp-sources--inline', $panel);
         self::assertStringContainsString('.cp-sources-msg:has(.cp-sources-filename)', $panel);
+        self::assertStringContainsString('.cp-trust-row #cp-sources .cp-sources-chips', $panel);
+        self::assertStringContainsString('display: none !important;', $panel);
         self::assertStringContainsString('display: none;', $panel);
     }
 
