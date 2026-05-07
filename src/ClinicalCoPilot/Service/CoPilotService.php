@@ -60,6 +60,7 @@ final class CoPilotService
         'clinical_copilot.cache_lookup',
         'clinical_copilot.cache_hit',
         'clinical_copilot.cache_miss',
+        'clinical_copilot.cache_skip_requested',
         'clinical_copilot.cache_stale_schema',
         'clinical_copilot.validator_violation_detected',
         'clinical_copilot.briefing_generated',
@@ -232,11 +233,11 @@ final class CoPilotService
      * @throws \OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException on bad token.
      * @throws CoPilotException on LLM or assembly failure.
      */
-    public function getBriefing(string $token, int $userId, int $pid): BriefingResponse
+    public function getBriefing(string $token, int $userId, int $pid, bool $skipCache = false): BriefingResponse
     {
         return $this->observability->trace(
             'clinical_copilot.briefing',
-            function () use ($token, $userId, $pid): BriefingResponse {
+            function () use ($token, $userId, $pid, $skipCache): BriefingResponse {
                 $requestId = $this->newRequestId();
                 $workflowSessionId = $this->buildWorkflowSessionId($token, $userId, $pid);
                 // Set the user.id on the briefing trace's outermost span so
@@ -275,6 +276,7 @@ final class CoPilotService
                     'openemr.copilot.verification_status' => $bundle->status->value,
                     'openemr.copilot.flag_count' => count($bundle->flags),
                     'openemr.copilot.suggested_question_count' => count($suggestedQuestions),
+                    'openemr.copilot.skip_cache' => $skipCache,
                     // PHI-clean closed-set tag emitted by Track 1 factory.
                     'openemr.copilot.evidence_source' => $this->resolvedEvidenceSource(),
                     // Langfuse Sessions: groups briefing + clarify under one
@@ -297,7 +299,7 @@ final class CoPilotService
                 // Cache check — skip LLM entirely when chart data is unchanged.
                 $evidenceHash  = $evidence->evidenceHash();
                 $promptVersion = PromptRegistry::getVersion();
-                if ($this->cache !== null) {
+                if ($this->cache !== null && !$skipCache) {
                     $this->addSafeEvent('clinical_copilot.cache_lookup', [
                         'openemr.copilot.request_type' => 'briefing',
                     ]);
@@ -387,6 +389,11 @@ final class CoPilotService
                         );
                     }
                     $this->addSafeEvent('clinical_copilot.cache_miss', [
+                        'openemr.copilot.request_type' => 'briefing',
+                        'openemr.copilot.cache_hit' => false,
+                    ]);
+                } elseif ($skipCache) {
+                    $this->addSafeEvent('clinical_copilot.cache_skip_requested', [
                         'openemr.copilot.request_type' => 'briefing',
                         'openemr.copilot.cache_hit' => false,
                     ]);
@@ -639,10 +646,11 @@ final class CoPilotService
         int $userId,
         int $pid,
         callable $onProgress,
+        bool $skipCache = false,
     ): BriefingResponse {
         $this->llmClient->setProgressCallback($onProgress);
         try {
-            return $this->getBriefing($token, $userId, $pid);
+            return $this->getBriefing($token, $userId, $pid, $skipCache);
         } finally {
             $this->llmClient->setProgressCallback(null);
         }

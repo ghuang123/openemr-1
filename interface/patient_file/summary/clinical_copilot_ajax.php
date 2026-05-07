@@ -52,6 +52,7 @@ use OpenEMR\ClinicalCoPilot\Evidence\Fhir\FhirSourceFactoryBuilder;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException;
 use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
+use OpenEMR\ClinicalCoPilot\Feedback\AnswerReviewService;
 use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use OpenEMR\ClinicalCoPilot\Observability\LangfuseObservabilityFactory;
 use OpenEMR\ClinicalCoPilot\PostVisit\PostVisitChartWriter;
@@ -301,7 +302,8 @@ try {
             if ($token === '') {
                 copilot_error(400, 'ERR_MISSING_TOKEN', 'A co-pilot session token is required');
             }
-            echo json_encode($service->getBriefing($token, $userId, $pid)->toArray());
+            $skipCache = ($_POST['skip_cache'] ?? '') === '1';
+            echo json_encode($service->getBriefing($token, $userId, $pid, $skipCache)->toArray());
             break;
 
         case 'briefing_stream':
@@ -309,6 +311,7 @@ try {
             if ($token === '') {
                 copilot_error(400, 'ERR_MISSING_TOKEN', 'A co-pilot session token is required');
             }
+            $skipCache = ($_POST['skip_cache'] ?? '') === '1';
             // SSE setup — disable all output buffering for real-time delivery.
             header('Content-Type: text/event-stream');
             header('Cache-Control: no-cache');
@@ -327,7 +330,7 @@ try {
                 $onProgress = static function (string $msg) use ($sendSse): void {
                     $sendSse('progress', ['message' => $msg]);
                 };
-                $response = $service->getBriefingWithProgress($token, $userId, $pid, $onProgress);
+                $response = $service->getBriefingWithProgress($token, $userId, $pid, $onProgress, $skipCache);
                 $sendSse('result', $response->toArray());
             } catch (\Throwable $e) {
                 $sendSse('error', ['error' => 'ERR_BRIEFING_FAILED', 'message' => 'Briefing generation failed']);
@@ -370,6 +373,29 @@ try {
             }
             $questionType = $rawQuestionType;
             echo json_encode($service->clarify($token, $userId, $pid, $question, $questionType)->toArray());
+            break;
+
+        case 'answer_review':
+            $traceId = trim(is_string($_POST['trace_id'] ?? null) ? $_POST['trace_id'] : '');
+            $outcome = trim(is_string($_POST['outcome'] ?? null) ? $_POST['outcome'] : '');
+            if ($traceId === '' || $outcome === '') {
+                copilot_error(400, 'ERR_MISSING_INPUT', 'trace_id and outcome are required');
+            }
+            if (!preg_match('/^[a-f0-9]{32}$/', $traceId)) {
+                copilot_error(400, 'ERR_INVALID_TRACE_ID', 'trace_id must be a 32-character lowercase hex Langfuse trace id');
+            }
+            if (!in_array($outcome, [AnswerReviewService::OUTCOME_HELPFUL, AnswerReviewService::OUTCOME_NOT_HELPFUL], true)) {
+                copilot_error(400, 'ERR_INVALID_OUTCOME', 'outcome must be helpful or not_helpful');
+            }
+            try {
+                $answerReview = new AnswerReviewService(
+                    LangfuseObservabilityFactory::createFromEnvironment($logger),
+                    $logger,
+                );
+                echo json_encode($answerReview->record($traceId, $pid, $userId, $outcome));
+            } catch (\InvalidArgumentException $e) {
+                copilot_error(400, 'ERR_INVALID_REVIEW', $e->getMessage());
+            }
             break;
 
         // ── Session recording persistence ─────────────────────────────────

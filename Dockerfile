@@ -143,6 +143,7 @@ COPY sql/copilot_session.sql \
      sql/copilot_chart_audit.sql \
      sql/copilot_proposal_review.sql \
      sql/copilot_doctor_edits.sql \
+     sql/copilot_answer_review.sql \
      sql/copilot_transcript_quality.sql \
      sql/copilot_live_query_feedback.sql \
      sql/copilot_extracted_facts.sql \

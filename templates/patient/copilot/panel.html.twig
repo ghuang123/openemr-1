@@ -2408,6 +2408,7 @@
         _clarifyInFlight: false,
         _lastClarifyDispatchAt: 0,
         _clarifyDebounceMs: 300,
+        _briefingSkipCache: false,
 
         /* ── DOM refs ──────────────────────────────────────────────────── */
         $overlay:         null,
@@ -2838,6 +2839,16 @@
         });
         CP.$reviewCommitBtn.on('click', function () {
             CP._commitReviewedProposals();
+        });
+
+        $(document).on('click.copilot', '.cp-answer-review-btn', function () {
+            CP._submitAnswerReview($(this));
+        });
+        $(document).on('click.copilot', '.cp-answer-copy-btn', function () {
+            CP._copyAnswerFromActionRow($(this));
+        });
+        $(document).on('click.copilot', '.cp-answer-regenerate-btn', function () {
+            CP._regenerateBriefing($(this));
         });
 
         /* Action cards — progressive disclosure toggles */
@@ -4163,6 +4174,7 @@
         CP.$clarifyLoadRow.prop('hidden', true);
         CP._clarifyInFlight = false;
         CP._lastClarifyDispatchAt = 0;
+        CP._briefingSkipCache = false;
         CP.$stateBriefed.removeClass('cp-pathb-mode');
         CP.$charHint.text('');
         CP.$postVisitReviewSection.prop('hidden', true);
@@ -4275,13 +4287,14 @@
     };
 
     /* ── Briefing ───────────────────────────────────────────────────────── */
-    CP._startBriefing = function () {
+    CP._startBriefing = function (skipCache) {
         if (!CP.token) {
             CP.errorMsg   = 'No active session. Please re-open the panel.';
             CP.retryPhase = 'session-loading';
             CP._transitionTo('error');
             return;
         }
+        CP._briefingSkipCache = skipCache === true;
         CP._transitionTo('briefing-loading');
     };
 
@@ -4291,6 +4304,10 @@
         fd.append('action', 'briefing_stream');
         fd.append('pid', String(CP.pid));
         fd.append('token', CP.token || '');
+        if (CP._briefingSkipCache) {
+            fd.append('skip_cache', '1');
+        }
+        CP._briefingSkipCache = false;
 
         if (CP._briefingAbortCtrl) { CP._briefingAbortCtrl.abort(); }
         CP._briefingAbortCtrl = new AbortController();
@@ -4507,6 +4524,12 @@
         CP._renderFreshness(data.generated_at_utc || '');
         CP._renderConfidence(data.confidence_signal || null, CP.$confidenceBadge, status, !!data.used_fallback);
         CP._renderTraceMeta(data.trace_metadata || null);
+        CP._renderAnswerActions(CP.$briefingText, {
+            traceId: CP._traceIdFromMetadata(data.trace_metadata || null),
+            surface: 'briefing',
+            copyText: function () { return CP._collectBriefingCopyText(); },
+            allowRegenerate: true
+        });
     };
 
     /* ── Action Lists (patient questions + clinician chart-update prompts) ─── */
@@ -4900,9 +4923,14 @@
         var status = data.verification_status || 'supported';
         var clinicianActions = CP._normalizeClarifyActions(data.clinician_actions || data.clinicianActions || []);
         var sourceNames = CP._extractClarifySourceNames(data);
+        var traceId = CP._traceIdFromMetadata(data.trace_metadata || null);
         var $bubble = $('<div class="cp-chat-bubble cp-chat-bubble--assistant">').appendTo($entry);
         var $answer;
         var $trust;
+
+        if (traceId) {
+            $bubble.attr('data-trace-id', traceId);
+        }
 
         $('<p class="cp-chat-label">').text('✦ Co-Pilot').appendTo($bubble);
         $answer = $('<div class="cp-chat-text cp-clarify-answer">').appendTo($bubble);
@@ -4928,6 +4956,13 @@
                 .text('Suggest asking: ' + data.suggested_patient_question)
                 .appendTo($bubble);
         }
+
+        CP._renderAnswerActions($bubble, {
+            traceId: traceId,
+            surface: 'clarify',
+            copyText: function () { return data.answer || ''; },
+            allowRegenerate: false
+        });
     };
 
     CP._normalizeClarifyActions = function (items) {
@@ -5008,6 +5043,153 @@
         sourceNames.forEach(function (name) {
             $('<span class="cp-source-pill">').text('↗ ' + name).appendTo($row);
         });
+    };
+
+    CP._traceIdFromMetadata = function (traceMetadata) {
+        var traceId = traceMetadata && traceMetadata.trace_id ? String(traceMetadata.trace_id) : '';
+        return /^[a-f0-9]{32}$/.test(traceId) ? traceId : '';
+    };
+
+    CP._renderAnswerActions = function ($host, opts) {
+        var traceId = opts && opts.traceId ? String(opts.traceId) : '';
+        var surface = opts && opts.surface ? String(opts.surface) : 'answer';
+        var allowRegenerate = !!(opts && opts.allowRegenerate);
+        var copyTextFn = opts && typeof opts.copyText === 'function' ? opts.copyText : function () { return ''; };
+        var $row = $('<div class="cp-answer-actions">')
+            .attr('data-answer-surface', surface)
+            .data('copyTextFn', copyTextFn);
+
+        if (traceId) {
+            $row.attr('data-trace-id', traceId);
+            $('<button type="button" class="cp-answer-action-btn cp-answer-review-btn" data-outcome="helpful">')
+                .text('👍 Helpful')
+                .appendTo($row);
+            $('<button type="button" class="cp-answer-action-btn cp-answer-review-btn" data-outcome="not_helpful">')
+                .text('👎 Needs work')
+                .appendTo($row);
+        }
+
+        if (allowRegenerate) {
+            $('<button type="button" class="cp-answer-action-btn cp-answer-regenerate-btn">')
+                .text('↻ Regenerate')
+                .appendTo($row);
+        }
+
+        $('<button type="button" class="cp-answer-action-btn cp-answer-copy-btn">')
+            .text('📋 Copy')
+            .appendTo($row);
+        $('<span class="cp-answer-action-status" aria-live="polite">').appendTo($row);
+        $host.append($row);
+    };
+
+    CP._submitAnswerReview = function ($btn) {
+        var $row = $btn.closest('.cp-answer-actions');
+        var traceId = String($row.attr('data-trace-id') || '');
+        var outcome = String($btn.attr('data-outcome') || '');
+        if (!/^[a-f0-9]{32}$/.test(traceId)) {
+            return;
+        }
+        if (outcome !== 'helpful' && outcome !== 'not_helpful') {
+            return;
+        }
+
+        CP._setAnswerActionStatus($row, 'Saving…', '');
+        $row.find('.cp-answer-review-btn').prop('disabled', true);
+        $.post(CP.ajaxUrl, {
+            csrf_token_form: CP.csrf,
+            action: 'answer_review',
+            pid: CP.pid,
+            trace_id: traceId,
+            outcome: outcome
+        })
+        .done(function (resp) {
+            if (resp && resp.ok === true) {
+                $row.find('.cp-answer-review-btn').removeClass('is-active').attr('aria-pressed', 'false');
+                $btn.addClass('is-active').attr('aria-pressed', 'true');
+                $btn.text(outcome === 'helpful' ? '✓ Helpful' : '✓ Needs work');
+                CP._setAnswerActionStatus($row, resp.idempotent ? 'Saved' : 'Saved', 'ok');
+            } else {
+                CP._setAnswerActionStatus($row, 'Review not saved', 'err');
+            }
+        })
+        .fail(function (xhr) {
+            if (xhr && xhr.status === 400) {
+                CP._setAnswerActionStatus($row, '', '');
+                return;
+            }
+            CP._setAnswerActionStatus($row, 'Review not saved', 'err');
+        })
+        .always(function () {
+            $row.find('.cp-answer-review-btn').prop('disabled', false);
+        });
+    };
+
+    CP._copyAnswerFromActionRow = function ($btn) {
+        var $row = $btn.closest('.cp-answer-actions');
+        var copyTextFn = $row.data('copyTextFn');
+        var text = typeof copyTextFn === 'function' ? copyTextFn() : '';
+        if (!text) {
+            text = $row.closest('.cp-chat-bubble').find('.cp-chat-text').first().text();
+        }
+        CP._copyText(text || '')
+            .then(function () {
+                CP._setAnswerActionStatus($row, 'Copied!', 'ok');
+                window.setTimeout(function () { CP._setAnswerActionStatus($row, '', ''); }, 1000);
+            })
+            .catch(function () {
+                CP._setAnswerActionStatus($row, 'Copy failed', 'err');
+            });
+    };
+
+    CP._copyText = function (text) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            return navigator.clipboard.writeText(text).catch(function () {
+                return CP._copyTextWithExecCommand(text);
+            });
+        }
+        return CP._copyTextWithExecCommand(text);
+    };
+
+    CP._copyTextWithExecCommand = function (text) {
+        return new Promise(function (resolve, reject) {
+            var $textarea = $('<textarea class="cp-copy-fallback" aria-hidden="true">').val(text).appendTo('body');
+            $textarea[0].select();
+            try {
+                if (document.execCommand('copy')) {
+                    resolve();
+                } else {
+                    reject(new Error('copy command failed'));
+                }
+            } catch (e) {
+                reject(e);
+            } finally {
+                $textarea.remove();
+            }
+        });
+    };
+
+    CP._collectBriefingCopyText = function () {
+        var $clone = CP.$briefingText.clone();
+        $clone.find('.cp-answer-actions').remove();
+        return $.trim($clone.text());
+    };
+
+    CP._setAnswerActionStatus = function ($row, text, kind) {
+        var $status = $row.find('.cp-answer-action-status');
+        $status
+            .removeClass('cp-answer-action-status--ok cp-answer-action-status--err')
+            .text(text || '');
+        if (kind === 'ok') {
+            $status.addClass('cp-answer-action-status--ok');
+        } else if (kind === 'err') {
+            $status.addClass('cp-answer-action-status--err');
+        }
+    };
+
+    CP._regenerateBriefing = function ($btn) {
+        var $row = $btn.closest('.cp-answer-actions');
+        CP._setAnswerActionStatus($row, 'Regenerating…', '');
+        CP._startBriefing(true);
     };
 
     CP._generateClientSessionId = function () {
