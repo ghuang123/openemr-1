@@ -2248,7 +2248,7 @@
                                       aria-label="Edit session transcript"
                                       hidden></textarea>
 
-                            {# Voice-scribe insight rail — populated by /session_record_generate_insights polling. #}
+                            {# Voice-scribe insight rail — populated once after Stop closes the session. #}
                             <div id="cp-insight-rail" class="cp-insight-rail" hidden aria-live="polite">
                                 <div class="cp-insight-rail-header">
                                     <span class="cp-insight-rail-title">In-Visit Insights</span>
@@ -2483,10 +2483,9 @@
         _voiceAudioChunkSeq:    0,
         _voiceChunkCycleTimer:  null,
         _voiceScribeStopping:   false,
-        _voiceInsightTimer:     null,
-        _voiceInsightPollTimer: null,
         _voiceSessionMaxTimer:  null,
         _voiceInsightInFlight:  false,
+        _voicePostStopInsightSessionIds: {},
         _voiceRenderedInsightIds: {},
         $followupPresets:   null,
         $postVisitReviewSection: null,
@@ -3145,10 +3144,12 @@
         });
     };
 
-    CP._sessionStop = function () {
+    CP._sessionStop = function (options) {
         if (!CP._sessionActive && !CP._activeRecordingSessionId && !CP._voiceMediaRecorder) { return; }
+        options = options || {};
         var capturedSessionId = CP._activeRecordingSessionId;
         var capturedEventCount = CP._sessionFinalEventCount;
+        var suppressPostStopInsight = options.cancel === true || options.suppressPostStopInsight === true;
         CP._sessionActive = false;
         if (CP._recognition) { try { CP._recognition.stop(); } catch (e) {} }
         if (CP._sessionTimerHandle) {
@@ -3165,6 +3166,7 @@
         } else if (CP._scribeStopReason === 'mic_denied') {
             CP._setScribeStatus('Microphone blocked.', 'warn');
             CP.$scribeCard.addClass('cp-scribe-card--warning');
+            suppressPostStopInsight = true;
         } else {
             CP._setScribeStatus('No audio captured.', 'warn');
             CP.$scribeCard.addClass('cp-scribe-card--warning');
@@ -3181,7 +3183,10 @@
                 action:          'session_record_close',
                 pid:             CP.pid,
                 session_id:      closingId,
-                status:          'completed'
+                status:          options.cancel === true ? 'cancelled' : 'completed',
+                cancel:          options.cancel === true ? '1' : '0'
+            }).done(function () {
+                CP._afterSessionRecordClose(closingId, !suppressPostStopInsight && CP._voiceScribeEnabled);
             }).fail(function () {
                 console.warn('[copilot] session_record_close failed for session ' + closingId);
             });
@@ -3312,8 +3317,6 @@
     /* Audio bytes are sent once and never retained client-side beyond the  */
     /* current chunk's blob lifetime.                                       */
     CP._VOICE_CHUNK_MS         = 5000;       /* MediaRecorder timeslice (ms) */
-    CP._VOICE_INSIGHT_EVERY_MS = 60000;      /* generate insights every 60s  */
-    CP._VOICE_POLL_LOAD_MS     = 5000;       /* refresh insights every 5s    */
     CP._VOICE_MAX_SESSION_MS   = 30 * 60000; /* 30-minute session cap         */
 
     CP._buildWhisperVocab = function () {
@@ -3349,7 +3352,7 @@
         CP._whisperLastChunkText = '';                    /* rolling tail for context continuity */
         CP.$insightRail.prop('hidden', false);
         CP.$insightList.empty();
-        CP.$insightEmpty.prop('hidden', false);
+        CP.$insightEmpty.text('Post-stop insights will appear after the session ends.').prop('hidden', false);
         CP.$insightRailPoll.text('listening…');
 
         navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
@@ -3448,14 +3451,6 @@
                 }
             }, CP._VOICE_CHUNK_MS);
 
-            /* Insight loop: generate every 60s, refresh display every 5s. */
-            CP._voiceInsightTimer = setInterval(function () {
-                CP._voiceGenerateInsights(sessionId);
-            }, CP._VOICE_INSIGHT_EVERY_MS);
-            CP._voiceInsightPollTimer = setInterval(function () {
-                CP._voiceLoadInsights(sessionId);
-            }, CP._VOICE_POLL_LOAD_MS);
-
             /* 30-minute session cap. */
             CP._voiceSessionMaxTimer = setTimeout(function () {
                 if (CP._sessionActive) {
@@ -3489,34 +3484,16 @@
             } catch (e) {}
             CP._voiceMediaStream = null;
         }
-        /* Capture sessionId before the timers are cleared so we can fire a  */
-        /* final insight pass below. _voiceInsightTimer is a setInterval —   */
-        /* it never tick at t=0, so a session that ends before the first     */
-        /* 60-second tick (the screenshot bug) produces zero insights        */
-        /* without this final pass.                                          */
+        /* Teardown only. Phase F moved insight generation to the             */
+        /* session_record_close success callback so exactly one post-stop     */
+        /* pass runs after the backend has closed the session.                */
         var stoppingSessionId = CP._activeRecordingSessionId || CP._lastClosedSessionId || null;
-        if (CP._voiceInsightTimer) { clearInterval(CP._voiceInsightTimer); CP._voiceInsightTimer = null; }
-        if (CP._voiceInsightPollTimer) { clearInterval(CP._voiceInsightPollTimer); CP._voiceInsightPollTimer = null; }
         if (CP._voiceSessionMaxTimer) { clearTimeout(CP._voiceSessionMaxTimer); CP._voiceSessionMaxTimer = null; }
         if (CP.$insightRailPoll) { CP.$insightRailPoll.text(''); }
 
         console.log('[copilot voice-scribe] Stop: sessionId=%s voiceScribeEnabled=%s', stoppingSessionId, !!CP._voiceScribeEnabled);
-        if (stoppingSessionId && CP._voiceScribeEnabled) {
-            /* Delay the generate by ~2.5s so the in-flight final chunk —    */
-            /* MediaRecorder.stop() above triggers an async ondataavailable  */
-            /* + Whisper roundtrip — has time to land in the transcript      */
-            /* before the LLM reads it. Then load again so the rail          */
-            /* repopulates without a refresh.                                */
-            setTimeout(function () {
-                console.log('[copilot voice-scribe] firing _voiceGenerateInsights for sessionId=%s', stoppingSessionId);
-                CP._voiceGenerateInsights(stoppingSessionId);
-            }, 2500);
-            setTimeout(function () {
-                console.log('[copilot voice-scribe] firing _voiceLoadInsights for sessionId=%s', stoppingSessionId);
-                CP._voiceLoadInsights(stoppingSessionId);
-            }, 6500);
-        } else {
-            console.warn('[copilot voice-scribe] Stop: SKIPPING insight pass — sessionId=%s enabled=%s', stoppingSessionId, !!CP._voiceScribeEnabled);
+        if (!stoppingSessionId || !CP._voiceScribeEnabled) {
+            console.warn('[copilot voice-scribe] Stop: post-close insight not scheduled — sessionId=%s enabled=%s', stoppingSessionId, !!CP._voiceScribeEnabled);
         }
     };
 
@@ -3630,12 +3607,47 @@
         CP._syncTranscriptUi();
     };
 
-    CP._voiceGenerateInsights = function (sessionId) {
+    CP._afterSessionRecordClose = function (sessionId, shouldGenerateInsight) {
+        if (!sessionId || !shouldGenerateInsight) { return; }
+        if (CP._voicePostStopInsightSessionIds[sessionId]) {
+            console.warn('[copilot voice-scribe] post-stop insight skipped — already generated for session %s', sessionId);
+            return;
+        }
+        CP._voicePostStopInsightSessionIds[sessionId] = true;
+        CP.$insightRail.prop('hidden', false);
+        CP.$insightEmpty.prop('hidden', false).text('Generating post-visit insight…');
+        CP.$insightRailPoll.text('synthesizing…');
+        setTimeout(function () {
+            console.log('[copilot voice-scribe] firing one post-stop insight for sessionId=%s', sessionId);
+            CP._voiceGenerateInsights(sessionId, { retries: 1, loadAfter: true });
+        }, 2500);
+    };
+
+    CP._renderVoiceInsightRetry = function (sessionId, message) {
+        var $button = $('<button type="button" class="cp-action-show-more cp-voice-insight-retry">')
+            .text('Retry');
+        $button.on('click', function () {
+            $(this).prop('disabled', true);
+            CP.$insightEmpty.text('Retrying insight…').prop('hidden', false);
+            CP._voiceGenerateInsights(sessionId, { retries: 0, loadAfter: true });
+        });
+        CP.$insightRail.prop('hidden', false);
+        CP.$insightRailPoll.text('');
+        CP.$insightEmpty.empty()
+            .append(document.createTextNode(message || 'Insight failed — '))
+            .append($button)
+            .prop('hidden', false);
+    };
+
+    CP._voiceGenerateInsights = function (sessionId, options) {
+        options = options || {};
         if (CP._voiceInsightInFlight) {
             console.warn('[copilot voice-scribe] generate_insights skipped — already in flight');
             return;
         }
         CP._voiceInsightInFlight = true;
+        CP.$insightRail.prop('hidden', false);
+        CP.$insightRailPoll.text('synthesizing…');
         $.post(CP.ajaxUrl, {
             csrf_token_form: CP.csrf,
             action:          'session_record_generate_insights',
@@ -3644,10 +3656,35 @@
             workflow_session_id: CP._getWorkflowSessionId()
         }).done(function (resp) {
             console.log('[copilot voice-scribe] generate_insights →', resp);
+            if (resp && resp.ok) {
+                if (resp.reason === 'transcript_empty') {
+                    CP._setScribeStatus('No audio captured.', 'warn');
+                    CP.$scribeCard.addClass('cp-scribe-card--warning');
+                    CP.$insightEmpty.text('No audio captured.').prop('hidden', false);
+                    CP.$insightRailPoll.text('');
+                    return;
+                }
+                CP.$insightRailPoll.text('');
+                if (options.loadAfter !== false) {
+                    CP._voiceLoadInsights(sessionId);
+                }
+            } else {
+                CP._renderVoiceInsightRetry(sessionId, 'Insight failed — ');
+            }
         }).always(function () {
             CP._voiceInsightInFlight = false;
         }).fail(function (xhr) {
             console.warn('[copilot voice-scribe] generate_insights failed', xhr.status, xhr.responseText && xhr.responseText.slice(0, 200));
+            if (Number(options.retries || 0) > 0) {
+                window.setTimeout(function () {
+                    CP._voiceGenerateInsights(sessionId, {
+                        retries: Number(options.retries || 0) - 1,
+                        loadAfter: options.loadAfter !== false
+                    });
+                }, 1000);
+                return;
+            }
+            CP._renderVoiceInsightRetry(sessionId, 'Insight failed — ');
         });
     };
 
@@ -4050,7 +4087,7 @@
         CP.$launchBtn.attr('aria-expanded', 'false');
         document.body.style.overflow = '';
         if (CP._sessionActive) {
-            CP._sessionStop();
+            CP._sessionStop({ cancel: true });
         }
         if (CP._expireTimer) {
             clearTimeout(CP._expireTimer);
