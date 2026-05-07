@@ -118,7 +118,8 @@
     top: 0;
     right: 0;
     bottom: 0;
-    width: min(520px, 100vw);
+    width: clamp(640px, 50vw, 860px);
+    max-width: 100vw;
     z-index: 1050;
     display: flex;
     flex-direction: column;
@@ -311,7 +312,7 @@
 .cp-trust-rail {
     background: rgba(255, 255, 255, 0.92);
     border-bottom: 1px solid var(--cp-border);
-    padding: 12px 18px;
+    padding: 10px 18px 8px;
     position: sticky;
     top: 0;
     z-index: 2;
@@ -384,6 +385,42 @@
     color: #334155;
     font-size: 12px;
     font-weight: 500;
+}
+.cp-trust-row #cp-sources.cp-sources--inline {
+    display: contents;
+}
+.cp-trust-row #cp-sources .cp-sources-inline-row {
+    display: contents;
+}
+.cp-trust-row #cp-sources .cp-sources-badges {
+    margin: 0;
+}
+.cp-trust-row #cp-sources .cp-sources-badges:empty {
+    display: none;
+}
+.cp-trust-row #cp-sources .cp-sources-msg:has(.cp-sources-filename) {
+    display: none;
+}
+.cp-trust-row #cp-sources .cp-sources-msg--error,
+.cp-trust-row #cp-sources .cp-sources-actions,
+.cp-trust-row #cp-sources .cp-sources-chips,
+.cp-trust-row #cp-sources .cp-sources-toggle,
+.cp-trust-row #cp-sources .cp-sources-toast {
+    flex: 0 0 100%;
+}
+.cp-trust-row #cp-sources .cp-sources-actions:empty,
+.cp-trust-row #cp-sources .cp-sources-chips:empty {
+    display: none;
+}
+.cp-trust-row #cp-sources .cp-sources-actions {
+    margin: 4px 0 0;
+}
+.cp-trust-row #cp-sources .cp-sources-chips {
+    gap: 5px;
+    margin-top: 5px;
+}
+.cp-trust-row #cp-sources .cp-sources-chip {
+    padding: 5px 9px;
 }
 .cp-confidence-badge {
     display: inline-flex;
@@ -2083,36 +2120,32 @@
                 <div class="cp-trust-row">
                     <span id="cp-status-badge" class="cp-status-badge" aria-label="Verification status" hidden></span>
                     <span id="cp-freshness-badge" class="cp-freshness-badge" hidden aria-label="Briefing freshness"></span>
+                    {# Compact source status — the controller still owns data/rendering,
+                     # but the drawer keeps the badge beside briefing freshness and
+                     # suppresses filename chrome to reduce vertical weight. #}
+                    <section id="cp-sources"
+                             class="cp-sources cp-sources--inline"
+                             aria-label="Document sources"
+                             data-pid="{{ pid }}"
+                             data-csrf="{{ csrf }}"
+                             data-ajax-url="{{ ajaxUrl }}">
+                        <p class="cp-sources-eyebrow">Document Sources</p>
+                        <div class="cp-sources-inline-row">
+                            <div class="cp-sources-badges" aria-live="polite" aria-atomic="true"></div>
+                            <p class="cp-sources-msg" aria-live="polite"></p>
+                        </div>
+                        <div class="cp-sources-actions"></div>
+                        <div class="cp-sources-chips" role="list"></div>
+                        <button type="button"
+                                class="cp-sources-toggle"
+                                aria-expanded="false"
+                                hidden></button>
+                        <div class="cp-sources-toast" role="alert" hidden></div>
+                    </section>
                     <span id="cp-confidence-badge" class="cp-confidence-badge" hidden aria-label="Confidence signal"></span>
                 </div>
                 <p id="cp-confidence-rationale" class="cp-trust-rationale" hidden></p>
                 <p id="cp-trace-meta" class="cp-trace-meta" hidden></p>
-
-                {# V8c — Sources sub-panel (lifted into the trust rail so doctors
-                 # see retrieved documents immediately under "Briefing generated"
-                 # without scrolling). Polls ?action=list_sources&pid=<pid> when
-                 # the drawer opens and renders state-driven badges + fact chips.
-                 # JS controller: /public/copilot/js/copilot-sources.js
-                 #}
-                <section id="cp-sources"
-                         class="cp-sources cp-sources--inline"
-                         aria-label="Document sources"
-                         data-pid="{{ pid }}"
-                         data-csrf="{{ csrf }}"
-                         data-ajax-url="{{ ajaxUrl }}">
-                    <p class="cp-sources-eyebrow">Document Sources</p>
-                    <div class="cp-sources-inline-row">
-                        <div class="cp-sources-badges" aria-live="polite" aria-atomic="true"></div>
-                        <p class="cp-sources-msg" aria-live="polite"></p>
-                    </div>
-                    <div class="cp-sources-actions"></div>
-                    <div class="cp-sources-chips" role="list"></div>
-                    <button type="button"
-                            class="cp-sources-toggle"
-                            aria-expanded="false"
-                            hidden></button>
-                    <div class="cp-sources-toast" role="alert" hidden></div>
-                </section>
             </div>
 
             {# Briefing body #}
