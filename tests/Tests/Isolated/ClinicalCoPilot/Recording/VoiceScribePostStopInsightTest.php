@@ -49,6 +49,7 @@ final class VoiceScribePostStopInsightTest extends TestCase
     {
         $panel = $this->panel();
 
+        self::assertStringContainsString('CP._sessionActive || CP._activeRecordingSessionId || CP._voiceMediaRecorder', $panel);
         self::assertStringContainsString('CP._sessionStop({ cancel: true });', $panel);
         self::assertStringContainsString('options.cancel === true', $panel);
         self::assertStringContainsString("cancel:          options.cancel === true ? '1' : '0'", $panel);

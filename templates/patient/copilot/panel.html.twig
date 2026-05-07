@@ -4086,7 +4086,7 @@
         CP.$panel.attr('aria-hidden', 'true');
         CP.$launchBtn.attr('aria-expanded', 'false');
         document.body.style.overflow = '';
-        if (CP._sessionActive) {
+        if (CP._sessionActive || CP._activeRecordingSessionId || CP._voiceMediaRecorder) {
             CP._sessionStop({ cancel: true });
         }
         if (CP._expireTimer) {
