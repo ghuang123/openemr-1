@@ -1051,6 +1051,8 @@ try {
 
                 // Chart write: if accepted/edited and insight has a chart_target, commit it now.
                 $chartWriteSection = null;
+                $chartWriteStatus = null;
+                $chartWriteError = null;
                 if ($ok && in_array($reviewStatus, ['accepted', 'edited'], true)) {
                     try {
                         $payload      = $voiceScribe->getInsightPayload($insightIdIn);
@@ -1083,12 +1085,19 @@ try {
                             $auditSvc   = new \OpenEMR\ClinicalCoPilot\Audit\ChartWriteAuditService(new CryptoGen());
                             $writer     = new \OpenEMR\ClinicalCoPilot\PostVisit\PostVisitChartWriter($auditSvc);
                             $writeResult = $writer->commitProposal($proposal, $userId);
+                            $chartWriteStatus = is_string($writeResult['status'] ?? null) ? $writeResult['status'] : 'unknown';
                             // Set chart_section so JS knows which fragment to refresh.
-                            $chartWriteSection = match ($category) {
-                                'problem', 'medication', 'allergy' => 'stats',
-                                'note' => 'pnotes',
-                                default => null,
-                            };
+                            if (in_array($chartWriteStatus, ['committed', 'duplicate'], true)) {
+                                $chartWriteSection = match ($category) {
+                                    'problem', 'medication', 'allergy' => 'stats',
+                                    'note' => 'pnotes',
+                                    default => null,
+                                };
+                            } else {
+                                $chartWriteError = is_string($writeResult['error'] ?? null) && $writeResult['error'] !== ''
+                                    ? $writeResult['error']
+                                    : 'Chart write failed.';
+                            }
                             // Track in Langfuse — reuse $reviewObs for the same reason.
                             try {
                                 $chartObs = $reviewObs;
@@ -1108,16 +1117,19 @@ try {
                             } catch (\Throwable) {}
                         }
                     } catch (\Throwable $chartErr) {
+                        $chartWriteError = 'Chart write failed.';
                         $logger->warning('session_record_review chart write failed', ['exception' => $chartErr]);
                     }
                 }
 
                 echo json_encode([
-                    'ok'               => $ok,
+                    'ok'               => $ok && $chartWriteError === null,
                     'insight_event_id' => $insightIdIn,
                     'review_status'    => $reviewStatus,
                     'edit_distance'    => $editDistance,
                     'chart_section'    => $chartWriteSection,
+                    'chart_write_status' => $chartWriteStatus,
+                    'error'            => $chartWriteError,
                 ]);
             } catch (\Throwable $e) {
                 $logger->error('copilot session_record_review error', ['exception' => $e]);

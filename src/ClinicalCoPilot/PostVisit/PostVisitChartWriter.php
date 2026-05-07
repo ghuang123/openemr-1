@@ -319,7 +319,16 @@ class PostVisitChartWriter
      */
     protected function insertListRecord(int $pid, string $type, array $fields, string $externalId, int $userId): int
     {
-        $columns = [
+        return $this->dbInsert('lists', $this->buildListColumns($pid, $type, $fields, $externalId, $userId));
+    }
+
+    /**
+     * @param array<string, mixed> $fields
+     * @return array<string, mixed>
+     */
+    protected function buildListColumns(int $pid, string $type, array $fields, string $externalId, int $userId): array
+    {
+        return [
             'pid' => $pid,
             'type' => $type,
             'title' => (string) ($fields['title'] ?? ''),
@@ -329,13 +338,22 @@ class PostVisitChartWriter
             'external_id' => $externalId,
             'date' => date('Y-m-d H:i:s'),
             'user' => $userId,
-            'diagnosis' => isset($fields['diagnosis']) ? (string) $fields['diagnosis'] : null,
-            'reaction' => isset($fields['reaction']) ? (string) $fields['reaction'] : null,
-            'severity_al' => isset($fields['severity']) ? (string) $fields['severity'] : null,
-            'comments' => isset($fields['comments']) ? (string) $fields['comments'] : null,
+            'diagnosis' => $this->optionalListString($fields, 'diagnosis'),
+            'reaction' => $this->optionalListString($fields, 'reaction'),
+            'severity_al' => $this->optionalListString($fields, 'severity'),
+            'comments' => $this->optionalListString($fields, 'comments'),
         ];
+    }
 
-        return $this->dbInsert('lists', $columns);
+    /**
+     * OpenEMR's lists table stores several category-specific fields as
+     * NOT NULL strings even when they are irrelevant to the row type.
+     *
+     * @param array<string, mixed> $fields
+     */
+    protected function optionalListString(array $fields, string $key): string
+    {
+        return isset($fields[$key]) && $fields[$key] !== null ? (string) $fields[$key] : '';
     }
 
     /**

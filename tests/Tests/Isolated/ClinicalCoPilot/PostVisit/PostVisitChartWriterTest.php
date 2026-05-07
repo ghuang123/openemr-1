@@ -69,6 +69,24 @@ final class PostVisitChartWriterTest extends TestCase
         $this->assertSame(0, $writer->auditEvents[array_key_last($writer->auditEvents)]['success']);
     }
 
+    public function testListInsertColumnsUseEmptyStringsForUnusedOptionalFields(): void
+    {
+        $writer = new FakePostVisitChartWriter();
+
+        $columns = $writer->listColumnsForTest(
+            7,
+            'medical_problem',
+            ['title' => 'Chest pain', 'begdate' => '2026-05-07'],
+            'external-123',
+            123
+        );
+
+        $this->assertSame('', $columns['diagnosis']);
+        $this->assertSame('', $columns['reaction']);
+        $this->assertSame('', $columns['severity_al']);
+        $this->assertSame('', $columns['comments']);
+    }
+
     public function testCommitProposalSetReturnsResultsForAllProposals(): void
     {
         $writer = new FakePostVisitChartWriter();
@@ -210,5 +228,14 @@ final class FakePostVisitChartWriter extends PostVisitChartWriter
     protected function emitAuditLog(array $payload): void
     {
         $this->auditEvents[] = $payload;
+    }
+
+    /**
+     * @param array<string, mixed> $fields
+     * @return array<string, mixed>
+     */
+    public function listColumnsForTest(int $pid, string $type, array $fields, string $externalId, int $userId): array
+    {
+        return $this->buildListColumns($pid, $type, $fields, $externalId, $userId);
     }
 }

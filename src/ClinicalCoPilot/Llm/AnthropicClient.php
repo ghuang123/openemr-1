@@ -544,6 +544,7 @@ final class AnthropicClient implements DocumentExtractorClient
 
             $stopReason = is_string($decoded['stop_reason'] ?? null) ? $decoded['stop_reason'] : '';
             $content    = is_array($decoded['content'] ?? null) ? $decoded['content'] : [];
+            $content    = $this->normalizeToolUseContentForReplay($content);
 
             // Append the assistant turn to conversation before processing.
             $conversation[] = ['role' => 'assistant', 'content' => $content];
@@ -702,6 +703,30 @@ final class AnthropicClient implements DocumentExtractorClient
         }
 
         return $decoded;
+    }
+
+    /**
+     * Anthropic returns empty tool inputs as JSON objects. After json_decode(),
+     * PHP represents that empty object as [], which would re-encode as a JSON
+     * array when we replay the assistant tool_use turn. Normalize only that
+     * replay shape back to stdClass so the next Messages API call is valid.
+     *
+     * @param array<int, mixed> $content
+     * @return array<int, mixed>
+     */
+    private function normalizeToolUseContentForReplay(array $content): array
+    {
+        foreach ($content as $index => $block) {
+            if (!is_array($block) || ($block['type'] ?? '') !== 'tool_use') {
+                continue;
+            }
+            if (array_key_exists('input', $block) && $block['input'] === []) {
+                $block['input'] = new \stdClass();
+                $content[$index] = $block;
+            }
+        }
+
+        return $content;
     }
 
     /**

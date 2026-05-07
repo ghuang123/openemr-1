@@ -4078,10 +4078,20 @@
                 var msg = (resp && (resp.error || resp.error_code)) || 'unknown';
                 $status.addClass('cp-insight-status--err').text('Failed: ' + msg);
             }
-        }).fail(function (xhr) {
-            console.warn('[copilot insight-review] POST failed', { status: xhr && xhr.status, statusText: xhr && xhr.statusText });
+        }).fail(function (xhr, textStatus, errorThrown) {
+            console.warn('[copilot insight-review] POST failed', { status: xhr && xhr.status, statusText: xhr && xhr.statusText, textStatus: textStatus, error: errorThrown });
             if ($status && $status.length) {
                 var httpMsg = (xhr && xhr.status) ? ('HTTP ' + xhr.status) : 'network error';
+                if (xhr && xhr.responseText) {
+                    try {
+                        var parsed = JSON.parse(xhr.responseText);
+                        httpMsg = parsed && (parsed.error || parsed.error_code) ? (parsed.error || parsed.error_code) : httpMsg;
+                    } catch (e) {
+                        if (xhr.status === 200 && textStatus === 'parsererror') {
+                            httpMsg = 'Unexpected server response';
+                        }
+                    }
+                }
                 $status.addClass('cp-insight-status--err').text('Failed: ' + httpMsg);
             }
         });
