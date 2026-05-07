@@ -30,6 +30,9 @@ final class FakeEvidenceRetriever implements EvidenceRetrieverPort
     /** @var list<string> */
     private array $observedQueries = [];
 
+    /** @var list<int|null> */
+    private array $observedPids = [];
+
     /**
      * @param list<array<string, mixed>> $chunks
      */
@@ -40,7 +43,8 @@ final class FakeEvidenceRetriever implements EvidenceRetrieverPort
         private int $inputTokens = 800,
         private int $outputTokens = 60,
         private float $costUsd = 0.0008,
-    ) {}
+    ) {
+    }
 
     public function getCallCount(): int
     {
@@ -55,14 +59,24 @@ final class FakeEvidenceRetriever implements EvidenceRetrieverPort
         return $this->observedQueries;
     }
 
+    /**
+     * @return list<int|null>
+     */
+    public function observedPids(): array
+    {
+        return $this->observedPids;
+    }
+
     #[\Override]
     public function retrieve(
         string $query,
         array $extractedFacts,
         int $topK = 3,
+        ?int $pid = null,
     ): EvidenceRetrievalBatch {
         $this->callCount++;
         $this->observedQueries[] = $query;
+        $this->observedPids[] = $pid;
 
         // Truncate to topK so tests can verify the supervisor's pass-through.
         $sliced = array_slice($this->chunks, 0, $topK);

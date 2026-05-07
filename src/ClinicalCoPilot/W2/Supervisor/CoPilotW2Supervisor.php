@@ -253,10 +253,11 @@ final class CoPilotW2Supervisor
             $query = $this->buildRetrievalQuery($context, $extractedFacts);
             $tracedRetrieval = $this->observability->trace(
                 $retrievalDecision->childSpanName(),
-                function () use ($query, $extractedFacts): EvidenceRetrievalBatch {
+                function () use ($query, $extractedFacts, $retrievalDecision, $context): EvidenceRetrievalBatch {
                     $batch = $this->retriever->retrieve(
                         query: $query,
                         extractedFacts: $extractedFacts,
+                        pid: self::patientFactPid($retrievalDecision, $context),
                     );
                     // Emit a GENERATION observation for the Haiku rerank LLM call.
                     // PHI-safe: model name + token counts + latency only (D12).
@@ -589,6 +590,15 @@ final class CoPilotW2Supervisor
             RoutingDecision::REFUSE_OUT_OF_SCOPE,
             RoutingDecision::SYNTHESIS_READY_TO_ANSWER,
             RoutingDecision::CRITIC_RAN => false,
+        };
+    }
+
+    private static function patientFactPid(RoutingDecision $decision, SupervisorContext $context): ?int
+    {
+        return match ($decision) {
+            RoutingDecision::RETRIEVAL_PATIENT_FACTS_ONLY,
+            RoutingDecision::RETRIEVAL_BOTH => $context->pid,
+            default => null,
         };
     }
 

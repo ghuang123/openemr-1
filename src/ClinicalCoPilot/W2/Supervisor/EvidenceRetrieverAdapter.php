@@ -69,9 +69,10 @@ final class EvidenceRetrieverAdapter implements EvidenceRetrieverPort
         string $query,
         array $extractedFacts,
         int $topK = 3,
+        ?int $pid = null,
     ): EvidenceRetrievalBatch {
         $started  = microtime(true);
-        $results  = $this->worker->retrieve($query, $topK);
+        $results  = $this->worker->retrieve($query, $topK, $pid);
         $latencyMs = (microtime(true) - $started) * 1000.0;
 
         // Convert RetrievalResult value objects to the opaque array shape
