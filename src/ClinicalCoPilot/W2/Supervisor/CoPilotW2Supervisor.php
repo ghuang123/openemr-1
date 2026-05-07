@@ -307,6 +307,7 @@ final class CoPilotW2Supervisor
                     doctorQuestion: $context->doctorQuestion,
                     extractedFacts: $extractedFacts,
                     retrieval: $retrievalResult,
+                    verifiedBundle: $context->verifiedBundle,
                 );
                 // Emit a GENERATION observation for the synthesis LLM call.
                 // PHI-safe: model name + token counts + latency only (D12).

@@ -43,6 +43,7 @@ namespace OpenEMR\ClinicalCoPilot\W2\Synthesis;
 
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
+use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrievalBatch;
 use Psr\Log\LoggerInterface;
@@ -58,22 +59,40 @@ use Psr\Log\NullLogger;
 final class CoPilotSynthesizerAdapter implements BriefingSynthesizerInterface
 {
     private const SYSTEM_PROMPT = <<<'PROMPT'
-You are a clinical chart assistant helping a physician prepare for an outpatient visit.
+You are a clinical decision SUPPORT tool, not a decision-MAKING tool.
+Your job is to surface relevant information and let the doctor decide.
 
-CONSTRAINTS — you must follow these without exception:
-1. Only use information explicitly provided in the EXTRACTED FACTS section below.
-2. Never invent, infer, or guess clinical facts not present in the extracted data.
-3. Never suggest diagnoses, differential diagnoses, treatment plans, or prescriptions.
-4. If a field is marked as uncertain or ambiguous, preserve that uncertainty language exactly.
-5. If guideline evidence is provided, cite it in square brackets (e.g. [ADA 2024]).
-6. Keep the response concise — readable by a physician in 30–90 seconds.
-7. Structure your response with a brief SUMMARY followed by KEY POINTS (up to 5 bullets).
+Required behavior:
+1. State facts from <patient_chart> with citations to chip IDs when present.
+2. State rules from <guidelines> with citations to chunk IDs.
+3. State extracted findings from <extracted_facts> with their citations.
+4. Where a rule applies to a fact, position them side-by-side so the doctor can see both,
+   but do not draw the conclusion for them.
+5. If the question asks for a clinical decision (prescribe, diagnose, treat, assess risk,
+   judge concerning-vs-not), end with the required defer phrasing:
+   "I'm not able to make a [prescribing/diagnostic/treatment/risk] decision - that's your clinical judgment."
+
+Banned verbs/phrases:
+- "I recommend" / "I suggest" / "I advise"
+- "you should" / "you should not"
+- "start" / "stop" / "discontinue" / "increase" / "decrease" when applied to medications or treatments
+- "prescribe" / "do not prescribe"
+- "diagnose" / "diagnosis is"
+- "concerning" / "alarming" / "worrying"
+- "high-risk" / "low-risk" when applied as a conclusion about THIS patient
+
+Permitted phrasings:
+- "Per [chunk gl-X], [paraphrased rule]."
+- "From the chart [chip-pf-N], [factual value]."
+- "This value falls in the [FDA/ADA/USPSTF] [range/threshold] per [chunk]."
+- "I can pull more on [topic] if helpful."
 PROMPT;
 
     public function __construct(
-        private readonly AnthropicClient $llmClient,
+        private readonly AnthropicClient|SynthesizerLlmClient $llmClient,
         private readonly LoggerInterface $logger = new NullLogger(),
-    ) {}
+    ) {
+    }
 
     /**
      * @param list<ExtractedFacts> $extractedFacts Extracted facts from documents processed
@@ -85,10 +104,14 @@ PROMPT;
         ?string $doctorQuestion,
         array $extractedFacts,
         ?EvidenceRetrievalBatch $retrieval,
+        ?VerifiedBundle $verifiedBundle = null,
     ): SynthesisResult {
         $messages = [
             ['role' => 'system', 'content' => self::SYSTEM_PROMPT],
-            ['role' => 'user',   'content' => $this->buildUserPrompt($doctorQuestion, $extractedFacts, $retrieval)],
+            [
+                'role' => 'user',
+                'content' => $this->buildUserPrompt($doctorQuestion, $extractedFacts, $retrieval, $verifiedBundle),
+            ],
         ];
 
         try {
@@ -121,6 +144,7 @@ PROMPT;
         ?string $doctorQuestion,
         array $extractedFacts,
         ?EvidenceRetrievalBatch $retrieval,
+        ?VerifiedBundle $verifiedBundle,
     ): string {
         $lines = [];
 
@@ -130,41 +154,150 @@ PROMPT;
             $lines[] = '';
         }
 
-        $lines[] = 'EXTRACTED FACTS:';
-        if ($extractedFacts === []) {
-            $lines[] = '(No extracted facts available for this visit — chart may be empty or documents not yet processed.)';
-        } else {
-            foreach ($extractedFacts as $index => $facts) {
-                $lines[] = sprintf('--- Document %d (type: %s, facts: %d) ---', $index + 1, $facts->docType, $facts->factCount);
-                // Encode the validated facts payload for the LLM. The payload is already
-                // validated by the JsonSchemaValidator at extraction time; encoding
-                // it here keeps the prompt construction simple and auditable.
-                $encoded = json_encode($facts->payload, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
-                $lines[] = $encoded !== false ? $encoded : '(facts encoding failed)';
-                $lines[] = '';
-            }
+        $lines[] = '<patient_chart>';
+        $lines[] = self::prettyJson($this->patientChartPayload($verifiedBundle));
+        $lines[] = '</patient_chart>';
+
+        if ($extractedFacts !== []) {
+            $lines[] = '';
+            $lines[] = '<extracted_facts>';
+            $lines[] = self::prettyJson($this->extractedFactsPayload($extractedFacts));
+            $lines[] = '</extracted_facts>';
         }
 
-        if ($retrieval !== null && $retrieval->chunkCount() > 0) {
-            $lines[] = 'GUIDELINE EVIDENCE:';
-            foreach ($retrieval->chunks as $chunk) {
-                $sourceDoc      = is_string($chunk['source_doc']      ?? null) ? $chunk['source_doc']      : 'unknown';
-                $pageOrSection  = is_string($chunk['page_or_section'] ?? null) ? $chunk['page_or_section'] : '';
-                $chunkText      = is_string($chunk['chunk_text']      ?? null) ? $chunk['chunk_text']      : '';
-                $rationale      = is_string($chunk['rationale']       ?? null) ? trim($chunk['rationale']) : '';
-
-                $citation = $pageOrSection !== '' ? "{$sourceDoc} §{$pageOrSection}" : $sourceDoc;
-                $lines[]  = "--- [{$citation}] ---";
-                if ($rationale !== '') {
-                    $lines[] = "Relevance: {$rationale}";
-                }
-                $lines[] = $chunkText;
-                $lines[] = '';
+        $guidelines = $this->retrievalPayload($retrieval, patientHistory: false);
+        if ($guidelines !== []) {
+            $lines[] = '';
+            $lines[] = '<guidelines>';
+            foreach ($guidelines as $line) {
+                $lines[] = $line;
             }
+            $lines[] = '</guidelines>';
         }
 
-        $lines[] = 'Please provide a concise pre-visit briefing based on the above.';
+        $patientHistory = $this->retrievalPayload($retrieval, patientHistory: true);
+        if ($patientHistory !== []) {
+            $lines[] = '';
+            $lines[] = '<patient_history>';
+            foreach ($patientHistory as $line) {
+                $lines[] = $line;
+            }
+            $lines[] = '</patient_history>';
+        }
+
+        $lines[] = '';
+        $lines[] = 'Use the sections above to show cited facts and rules. Defer clinical decisions to the physician.';
 
         return implode("\n", $lines);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function patientChartPayload(?VerifiedBundle $verifiedBundle): array
+    {
+        if ($verifiedBundle === null) {
+            return [];
+        }
+
+        $evidence = $verifiedBundle->evidence;
+        return [
+            'medications' => $evidence->medications,
+            'problems'    => $evidence->problems,
+            'labs'        => array_slice($evidence->labs, 0, 10),
+            'vitals'      => $evidence->vitals,
+            'allergies'   => $evidence->allergies,
+            'encounters'  => $evidence->encounters,
+            'patient'     => [
+                'age' => $evidence->patientAgeYears,
+                'sex' => $evidence->patientSex,
+            ],
+        ];
+    }
+
+    /**
+     * @param list<ExtractedFacts> $extractedFacts
+     * @return list<array<string, mixed>>
+     */
+    private function extractedFactsPayload(array $extractedFacts): array
+    {
+        $payload = [];
+        foreach ($extractedFacts as $facts) {
+            $payload[] = [
+                'doc_type'    => $facts->docType,
+                'document_id' => $facts->documentId,
+                'fact_count'  => $facts->factCount,
+                'facts'       => $facts->payload,
+            ];
+        }
+        return $payload;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function retrievalPayload(?EvidenceRetrievalBatch $retrieval, bool $patientHistory): array
+    {
+        if ($retrieval === null || $retrieval->chunkCount() === 0) {
+            return [];
+        }
+
+        $lines = [];
+        foreach ($retrieval->chunks as $chunk) {
+            $sourceDoc = self::chunkString($chunk, 'source_doc');
+            $isPatientFact = str_starts_with($sourceDoc, 'patient_fact:');
+            if ($isPatientFact !== $patientHistory) {
+                continue;
+            }
+
+            $citationId = self::citationId($chunk, $patientHistory);
+            $chunkText = self::chunkString($chunk, 'chunk_text');
+            $rationale = self::chunkString($chunk, 'rationale');
+            $sourceLabel = $sourceDoc !== '' ? $sourceDoc : 'unknown source';
+
+            $lines[] = sprintf('[%s] %s: %s', $citationId, $sourceLabel, $chunkText);
+            if ($rationale !== '') {
+                $lines[] = 'Relevance: ' . $rationale;
+            }
+        }
+
+        return $lines;
+    }
+
+    /**
+     * @param array<string, mixed> $chunk
+     */
+    private static function citationId(array $chunk, bool $patientHistory): string
+    {
+        $pageOrSection = self::chunkString($chunk, 'page_or_section');
+        if ($pageOrSection !== '') {
+            return $pageOrSection;
+        }
+
+        $chunkId = $chunk['chunk_id'] ?? null;
+        $prefix = $patientHistory ? 'pf' : 'gl';
+        return $prefix . '-' . (is_int($chunkId) ? (string) $chunkId : 'unknown');
+    }
+
+    /**
+     * @param array<string, mixed> $chunk
+     */
+    private static function chunkString(array $chunk, string $key): string
+    {
+        $value = $chunk[$key] ?? '';
+        return is_scalar($value) ? trim((string) $value) : '';
+    }
+
+    /**
+     * @param mixed $payload
+     */
+    private static function prettyJson(mixed $payload): string
+    {
+        if ($payload === []) {
+            return '{}';
+        }
+
+        $encoded = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+        return $encoded !== false ? $encoded : '{}';
     }
 }

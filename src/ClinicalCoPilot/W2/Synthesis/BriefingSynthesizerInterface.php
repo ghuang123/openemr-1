@@ -27,6 +27,7 @@ namespace OpenEMR\ClinicalCoPilot\W2\Synthesis;
 
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrievalBatch;
+use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
 
 interface BriefingSynthesizerInterface
 {
@@ -44,11 +45,14 @@ interface BriefingSynthesizerInterface
      *                                              handoff when the supervisor
      *                                              chose to invoke it; null when
      *                                              retrieval was skipped.
+     * @param ?VerifiedBundle      $verifiedBundle W1 chart evidence bundle used
+     *                                             to populate <patient_chart>.
      */
     public function synthesize(
         int $pid,
         ?string $doctorQuestion,
         array $extractedFacts,
         ?EvidenceRetrievalBatch $retrieval,
+        ?VerifiedBundle $verifiedBundle = null,
     ): SynthesisResult;
 }
