@@ -50,6 +50,9 @@ enum ViolationKind: string
     /** Output contains numeric vital or lab value patterns absent from the evidence bundle. */
     case FabricatedVitalOrLab = 'fabricated_vital_or_lab';
 
+    /** Structured stat row contains a lab/vital value absent from the evidence bundle. */
+    case FabricatedStatValue = 'fabricated_stat_value';
+
     /**
      * Output uses certainty language ("confirmed", "definitively") near a record the
      * verifier marked as uncertain.

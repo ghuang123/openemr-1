@@ -142,6 +142,83 @@ final class JsonSchemaValidatorTest extends TestCase
         self::assertGreaterThan(0, count($violations));
     }
 
+    public function testStructuredStatsAcceptEvidenceBackedLabValues(): void
+    {
+        $bundle = $this->bundleWithLabs();
+        $payload = $this->validPayload();
+        $payload['today'][] = [
+            'tier' => 'urgent',
+            'text' => 'Prediabetic pattern flagged in recent labs.',
+            'source_flag_kind' => 'Manual',
+            'stats' => [
+                [
+                    'label' => 'Fasting glucose',
+                    'value' => '108',
+                    'unit' => 'mg/dL',
+                    'flag' => 'high',
+                    'source_record_id' => null,
+                ],
+                [
+                    'label' => 'A1c',
+                    'value' => '5.9',
+                    'unit' => '%',
+                    'flag' => 'high',
+                    'source_record_id' => null,
+                ],
+            ],
+        ];
+
+        $violations = $this->validator->validateStructured($payload, $bundle);
+
+        self::assertCount(0, $violations);
+    }
+
+    public function testStructuredStatsRejectFabricatedValue(): void
+    {
+        $bundle = $this->bundleWithLabs();
+        $payload = $this->validPayload();
+        $payload['attention'][] = [
+            'tier' => 'standard',
+            'text' => 'Recent A1c is noted for visit review.',
+            'source_flag_kind' => 'Manual',
+            'stats' => [
+                [
+                    'label' => 'A1c',
+                    'value' => '9.9',
+                    'unit' => '%',
+                    'flag' => 'critical',
+                ],
+            ],
+        ];
+
+        $violations = $this->validator->validateStructured($payload, $bundle);
+
+        $kinds = array_map(static fn ($v) => $v->kind, $violations);
+        self::assertContains(ViolationKind::FabricatedStatValue, $kinds);
+    }
+
+    public function testStructuredStatsRejectTooManyRows(): void
+    {
+        $payload = $this->validPayload();
+        $payload['today'][] = [
+            'tier' => 'standard',
+            'text' => 'Many values should be collapsed by the renderer.',
+            'source_flag_kind' => 'Manual',
+            'stats' => [],
+        ];
+        for ($i = 0; $i < PromptRegistry::STAT_MAX_ITEMS + 1; $i++) {
+            $payload['today'][0]['stats'][] = [
+                'label' => 'Glucose ' . $i,
+                'value' => '108',
+            ];
+        }
+
+        $violations = $this->validator->validateStructured($payload, $this->bundleWithLabs());
+
+        $descriptions = implode(' | ', array_map(static fn ($v) => $v->description, $violations));
+        self::assertStringContainsString('exceeds max', $descriptions);
+    }
+
     /**
      * Schema definition self-test — guards against accidental drift in
      * required keys / max-items, which the JSON-schema mode would silently
@@ -156,6 +233,31 @@ final class JsonSchemaValidatorTest extends TestCase
         self::assertSame(['today', 'attention', 'key_context'], $schema['schema']['required']);
         self::assertSame(PromptRegistry::TODAY_MAX_ITEMS, $schema['schema']['properties']['today']['maxItems']);
         self::assertSame(PromptRegistry::ATTENTION_MAX_ITEMS, $schema['schema']['properties']['attention']['maxItems']);
+    }
+
+    public function testStatsSchemaIsGated(): void
+    {
+        $plain = PromptRegistry::getBriefingSchema(false);
+        $withStats = PromptRegistry::getBriefingSchema(true);
+
+        self::assertArrayNotHasKey('stats', $plain['schema']['properties']['today']['items']['properties']);
+        self::assertArrayHasKey('stats', $withStats['schema']['properties']['today']['items']['properties']);
+        self::assertSame(PromptRegistry::STAT_MAX_ITEMS, $withStats['schema']['properties']['today']['items']['properties']['stats']['maxItems']);
+        self::assertSame('1.7.0', PromptRegistry::getVersion());
+        self::assertSame('1.7.0+stats', PromptRegistry::getVersion(true));
+    }
+
+    public function testBriefingJsonSchemaFileIsValidJson(): void
+    {
+        $path = dirname(__DIR__, 5) . '/schemas/briefing.json';
+        $raw = file_get_contents($path);
+
+        self::assertIsString($raw);
+        $schema = json_decode($raw, true);
+
+        self::assertIsArray($schema);
+        self::assertSame('openemr_clinical_briefing', $schema['name']);
+        self::assertSame(PromptRegistry::STAT_MAX_ITEMS, $schema['schema']['$defs']['briefing_item']['properties']['stats']['maxItems']);
     }
 
     /**
@@ -178,5 +280,59 @@ final class JsonSchemaValidatorTest extends TestCase
                 'last_encounter_date' => null,
             ],
         ];
+    }
+
+    private function bundleWithLabs(): VerifiedBundle
+    {
+        return (new VerificationLayer(new NullLogger()))->verify(new EvidenceBundle(
+            pid: 1,
+            medications: [],
+            allergies: [],
+            encounters: [],
+            notes: [],
+            problems: [],
+            vitals: [
+                'date' => '2026-05-01 00:00:00',
+                'bps' => 124,
+                'bpd' => 76,
+                'weight' => null,
+                'BMI' => null,
+                'pulse' => null,
+                'temperature' => null,
+                'bps_series' => [],
+                'bpd_series' => [],
+                'weight_series' => [],
+                'bmi_series' => [],
+                'pulse_series' => [],
+                'temperature_series' => [],
+                'trend' => [
+                    'bp' => 'insufficient_data',
+                    'weight' => 'insufficient_data',
+                    'bmi' => 'insufficient_data',
+                    'pulse' => 'insufficient_data',
+                    'temperature' => 'insufficient_data',
+                ],
+            ],
+            reminders: [],
+            labs: [
+                [
+                    'name' => 'Fasting glucose',
+                    'value' => '108',
+                    'units' => 'mg/dL',
+                    'range' => '70-99',
+                    'abnormal' => 'H',
+                    'date' => '2026-05-01',
+                ],
+                [
+                    'name' => 'A1c',
+                    'value' => '5.9',
+                    'units' => '%',
+                    'range' => '4.0-5.6',
+                    'abnormal' => 'H',
+                    'date' => '2026-05-01',
+                ],
+            ],
+            assembledAt: new \DateTimeImmutable('2026-05-01T00:00:00+00:00'),
+        ));
     }
 }

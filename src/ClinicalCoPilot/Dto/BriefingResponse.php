@@ -54,8 +54,8 @@ final readonly class BriefingResponse
      * } $traceMetadata
      *        Metadata-only trace (no PHI, no chart content, no prompt or completion text).
      * @param array{
-     *   today: list<array{id?: string, tier: string, text: string, source_flag_kind: string, source_record_id?: int|null}>,
-     *   attention: list<array{id?: string, tier: string, text: string, source_flag_kind: string, source_record_id?: int|null}>,
+     *   today: list<array{id?: string, tier: string, text: string, source_flag_kind: string, source_record_id?: int|null, stats?: list<array{label: string, value: string, unit?: string|null, flag?: string|null, source_record_id?: int|null}>}>,
+     *   attention: list<array{id?: string, tier: string, text: string, source_flag_kind: string, source_record_id?: int|null, stats?: list<array{label: string, value: string, unit?: string|null, flag?: string|null, source_record_id?: int|null}>}>,
      *   key_context: array{
      *     active_problems: list<string>,
      *     active_meds: list<string>,
@@ -111,8 +111,8 @@ final readonly class BriefingResponse
      *       cache_source_trace_id?: string|null
      *     },
      *     structured?: array{
-     *       today: list<array{id?: string, tier: string, text: string, source_flag_kind: string, source_record_id?: int|null}>,
-     *       attention: list<array{id?: string, tier: string, text: string, source_flag_kind: string, source_record_id?: int|null}>,
+     *       today: list<array{id?: string, tier: string, text: string, source_flag_kind: string, source_record_id?: int|null, stats?: list<array{label: string, value: string, unit?: string|null, flag?: string|null, source_record_id?: int|null}>}>,
+     *       attention: list<array{id?: string, tier: string, text: string, source_flag_kind: string, source_record_id?: int|null, stats?: list<array{label: string, value: string, unit?: string|null, flag?: string|null, source_record_id?: int|null}>}>,
      *       key_context: array{
      *         active_problems: list<string>,
      *         active_meds: list<string>,

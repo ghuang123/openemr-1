@@ -18,6 +18,7 @@
  * 12. QuestionStructureViolation         — patient-question count must be roughly 3.
  * 13. SilentEvidenceNegation             — no "denies/no history of" without an evidence anchor.
  * 14. UndatedNoteAssertion               — no present-tense claim about an undated note's content.
+ * 15. FabricatedStatValue                — no structured stat rows with values absent from lab/vital evidence.
  *
  * When violations are found, the caller should either regenerate under stricter
  * constraints or fall back to the deterministic safe rendering path.
@@ -750,7 +751,7 @@ final class PostGenerationValidator
                 );
             }
             foreach ($today as $i => $item) {
-                $this->validateStructuredItem($item, 'today[' . $i . ']', $violations);
+                $this->validateStructuredItem($item, 'today[' . $i . ']', $bundle, $violations);
             }
         }
 
@@ -764,7 +765,7 @@ final class PostGenerationValidator
                 );
             }
             foreach ($attention as $i => $item) {
-                $this->validateStructuredItem($item, 'attention[' . $i . ']', $violations);
+                $this->validateStructuredItem($item, 'attention[' . $i . ']', $bundle, $violations);
             }
         }
 
@@ -789,7 +790,7 @@ final class PostGenerationValidator
      * @param list<ValidationViolation> $violations Mutated by reference.
      * @param-out list<ValidationViolation> $violations
      */
-    private function validateStructuredItem(mixed $item, string $path, array &$violations): void
+    private function validateStructuredItem(mixed $item, string $path, VerifiedBundle $bundle, array &$violations): void
     {
         if (!is_array($item)) {
             $violations[] = $this->shapeViolation($path . ' is not an object', $path);
@@ -820,6 +821,155 @@ final class PostGenerationValidator
                 $path . '.text.length=' . mb_strlen($text),
             );
         }
+        if (array_key_exists('stats', $item)) {
+            $this->validateStructuredStats($item['stats'], $path . '.stats', $bundle, $violations);
+        }
+    }
+
+    /**
+     * Phase E.1: stat rows are compact, UI-only structured values. They get a
+     * dedicated anti-fabrication rule because the prose regexes cannot see
+     * `structured.today[].stats[]` before rendering.
+     *
+     * @param list<ValidationViolation> $violations Mutated by reference.
+     * @param-out list<ValidationViolation> $violations
+     */
+    private function validateStructuredStats(mixed $stats, string $path, VerifiedBundle $bundle, array &$violations): void
+    {
+        if (!is_array($stats) || !array_is_list($stats)) {
+            $violations[] = $this->shapeViolation($path . ' must be a list', $path);
+            return;
+        }
+        if (count($stats) > PromptRegistry::STAT_MAX_ITEMS) {
+            $violations[] = $this->shapeViolation(
+                $path . ' exceeds max ' . PromptRegistry::STAT_MAX_ITEMS . ' rows',
+                $path . '.count=' . count($stats),
+            );
+        }
+
+        $allowedValues = $this->structuredStatEvidenceValues($bundle);
+        foreach ($stats as $i => $stat) {
+            $statPath = $path . '[' . $i . ']';
+            if (!is_array($stat)) {
+                $violations[] = $this->shapeViolation($statPath . ' is not an object', $statPath);
+                continue;
+            }
+            foreach (['label', 'value'] as $required) {
+                if (!array_key_exists($required, $stat)) {
+                    $violations[] = $this->shapeViolation($statPath . '.' . $required . ' is missing', $statPath . '.' . $required);
+                    continue 2;
+                }
+            }
+
+            $label = $stat['label'];
+            if (!is_string($label) || trim($label) === '') {
+                $violations[] = $this->shapeViolation($statPath . '.label is not a non-empty string', $statPath . '.label');
+            } elseif (mb_strlen($label) > PromptRegistry::TEXT_MAX_LENGTH) {
+                $violations[] = $this->shapeViolation($statPath . '.label exceeds max length', $statPath . '.label.length=' . mb_strlen($label));
+            }
+
+            $value = $stat['value'];
+            if (!is_string($value) || trim($value) === '') {
+                $violations[] = $this->shapeViolation($statPath . '.value is not a non-empty string', $statPath . '.value');
+            } elseif (mb_strlen($value) > PromptRegistry::STAT_VALUE_MAX_LENGTH) {
+                $violations[] = $this->shapeViolation($statPath . '.value exceeds max length', $statPath . '.value.length=' . mb_strlen($value));
+            } elseif (!$this->structuredStatValueIsInEvidence($value, $allowedValues)) {
+                $violations[] = new ValidationViolation(
+                    kind: ViolationKind::FabricatedStatValue,
+                    description: 'Structured stat value "' . mb_substr($value, 0, 80) . '" is absent from lab/vital evidence.',
+                    excerpt: $statPath . '.value=' . mb_substr($value, 0, 80),
+                    suggestedClinicianAction: 'Verify this lab or vital value in the chart before acting on it.',
+                );
+            }
+
+            if (array_key_exists('unit', $stat) && $stat['unit'] !== null) {
+                if (!is_string($stat['unit'])) {
+                    $violations[] = $this->shapeViolation($statPath . '.unit is not a string or null', $statPath . '.unit');
+                } elseif (mb_strlen($stat['unit']) > PromptRegistry::STAT_VALUE_MAX_LENGTH) {
+                    $violations[] = $this->shapeViolation($statPath . '.unit exceeds max length', $statPath . '.unit.length=' . mb_strlen($stat['unit']));
+                }
+            }
+
+            if (array_key_exists('flag', $stat) && $stat['flag'] !== null) {
+                if (!is_string($stat['flag']) || !in_array(strtolower($stat['flag']), ['critical', 'high', 'low', 'normal', 'unknown'], true)) {
+                    $violations[] = $this->shapeViolation($statPath . '.flag is not in closed enum', is_string($stat['flag']) ? $stat['flag'] : $statPath . '.flag');
+                }
+            }
+
+            if (array_key_exists('source_record_id', $stat) && $stat['source_record_id'] !== null && !is_int($stat['source_record_id'])) {
+                $violations[] = $this->shapeViolation($statPath . '.source_record_id is not an integer or null', $statPath . '.source_record_id');
+            }
+        }
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function structuredStatEvidenceValues(VerifiedBundle $bundle): array
+    {
+        $values = [];
+
+        foreach ($bundle->evidence->labs as $lab) {
+            $value = isset($lab['value']) ? trim((string) $lab['value']) : '';
+            if ($value === '') {
+                continue;
+            }
+            $values[] = $value;
+            $unit = isset($lab['units']) ? trim((string) $lab['units']) : '';
+            if ($unit !== '') {
+                $values[] = $value . ' ' . $unit;
+                $values[] = $value . $unit;
+            }
+        }
+
+        if ($bundle->evidence->vitals !== null) {
+            $vitals = $bundle->evidence->vitals;
+            if (($vitals['bps'] ?? null) !== null && ($vitals['bpd'] ?? null) !== null) {
+                $values[] = (string) $vitals['bps'];
+                $values[] = (string) $vitals['bpd'];
+                $values[] = $vitals['bps'] . '/' . $vitals['bpd'];
+            }
+            foreach (['pulse', 'temperature', 'weight', 'BMI'] as $key) {
+                if (($vitals[$key] ?? null) !== null) {
+                    $values[] = (string) $vitals[$key];
+                }
+            }
+            foreach (
+                ['bps_series', 'bpd_series', 'weight_series', 'bmi_series', 'pulse_series', 'temperature_series']
+                as $seriesKey
+            ) {
+                $series = $vitals[$seriesKey] ?? null;
+                if (!is_array($series)) {
+                    continue;
+                }
+                foreach ($series as $point) {
+                    if (is_array($point) && isset($point['value']) && (is_int($point['value']) || is_float($point['value']))) {
+                        $values[] = (string) $point['value'];
+                    }
+                }
+            }
+        }
+
+        return array_values(array_unique(array_filter($values, static fn (string $value): bool => trim($value) !== '')));
+    }
+
+    /**
+     * @param list<string> $allowedValues
+     */
+    private function structuredStatValueIsInEvidence(string $value, array $allowedValues): bool
+    {
+        $needle = $this->normalizeStructuredStatValue($value);
+        foreach ($allowedValues as $allowed) {
+            if ($needle === $this->normalizeStructuredStatValue($allowed)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function normalizeStructuredStatValue(string $value): string
+    {
+        return strtolower(preg_replace('/\s+/', '', trim($value)) ?? trim($value));
     }
 
     private function shapeViolation(string $description, string $excerpt): ValidationViolation

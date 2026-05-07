@@ -28,7 +28,7 @@ use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
 
 final class PromptRegistry
 {
-    public const VERSION = '1.6.0';
+    public const VERSION = '1.7.0';
 
     /** S12: identifier emitted to the Anthropic Messages API as the tool name for structured output. */
     public const BRIEFING_SCHEMA_NAME = 'openemr_clinical_briefing';
@@ -44,6 +44,12 @@ final class PromptRegistry
 
     /** Maximum number of entries in the KEY CONTEXT lists (problems / meds / allergies). */
     public const KEY_CONTEXT_MAX_ENTRIES = 8;
+
+    /** Maximum number of structured stat rows the model should place on one card. */
+    public const STAT_MAX_ITEMS = 6;
+
+    /** Maximum length for a compact stat value or unit. */
+    public const STAT_VALUE_MAX_LENGTH = 64;
 
     private const SYSTEM_BASE = <<<'PROMPT'
 You are a clinical chart assistant helping a physician prepare for an outpatient visit.
@@ -105,11 +111,25 @@ The JSON has three sections:
    - `last_vitals`: {date, bp, trend_summary} or null. `bp` is "systolic/diastolic" only if both numbers appear in chart data; otherwise null. `trend_summary` is null unless multiple BP readings appear.
    - `last_encounter_date`: ISO date or null when no prior encounter exists.
 
-Every `source_flag_kind` MUST be one of: "CriticalVitalSign", "ElevatedVitalSign", "PastDueReminder", "MissingReactionDetail", "MissingTemporalData", "NoteSourcedClaim", "NoEncounterBaseline", "StaleEvidence", "PatientContextLost", "Manual".
+Every `source_flag_kind` MUST be one of: "CriticalVitalSign", "ElevatedVitalSign", "PastDueReminder", "MissingReactionDetail", "MissingTemporalData", "NoteSourcedClaim", "NoEncounterBaseline", "StaleEvidence", "PatientContextLost", "HighRiskMedication", "DrugAllergyConflict", "CriticalHyperkalemia", "CriticalHypokalemia", "CriticalHyperglycemia", "CriticalHypoglycemia", "CriticalINR", "CriticalHyponatremia", "CriticalHypernatremia", "CriticalAnemia", "CriticalPolycythemia", "Manual".
 
 `source_record_id` is the integer record id from the chart data when the item is anchored to a specific row (medication.id, allergy.id, etc.); null otherwise.
 
 If a verification flag exists in the chart-data block, it MUST appear in either `today` (critical tier) or `attention` (urgent/standard tier). Verification flags MUST NOT be silently dropped.
+PROMPT;
+
+    private const BRIEFING_STATS_TASK = <<<'PROMPT'
+
+Optional `stats` rows:
+- When clinically relevant, a `today[]` or `attention[]` item MAY include a `stats` array with at most 6 rows.
+- Use stats only for exact lab or vital values that appear verbatim in CHART DATA. Never calculate, round, infer, or trend values yourself.
+- Each stat row has `label`, `value`, optional `unit`, optional `flag`, and optional `source_record_id`.
+- `flag` MUST be one of: "critical", "high", "low", "normal", "unknown". Use "unknown" when CHART DATA has no abnormal flag.
+- If a value is not present exactly in CHART DATA, omit the stat row and keep the prose item only.
+- If a chart row has no integer record id in CHART DATA, use null for `source_record_id`; never invent an id.
+
+Example stat row:
+{"label":"Fasting glucose","value":"108","unit":"mg/dL","flag":"high","source_record_id":null}
 PROMPT;
 
     private const CLARIFY_TASK = <<<'PROMPT'
@@ -122,9 +142,9 @@ Rules:
 - One direct answer, one suggested question if needed — nothing more.
 PROMPT;
 
-    public static function getVersion(): string
+    public static function getVersion(bool $briefingStatsEnabled = false): string
     {
-        return self::VERSION;
+        return self::VERSION . ($briefingStatsEnabled ? '+stats' : '');
     }
 
     /**
@@ -139,9 +159,9 @@ PROMPT;
     /**
      * S12: builds the JSON-schema-constrained briefing system prompt.
      */
-    public static function buildBriefingStructuredSystemPrompt(): string
+    public static function buildBriefingStructuredSystemPrompt(bool $statsEnabled = false): string
     {
-        return self::SYSTEM_BASE . self::BRIEFING_SCHEMA_TASK;
+        return self::SYSTEM_BASE . self::BRIEFING_SCHEMA_TASK . ($statsEnabled ? self::BRIEFING_STATS_TASK : '');
     }
 
     /**
@@ -160,10 +180,10 @@ PROMPT;
      *
      * @return list<array{role: string, content: string}>
      */
-    public static function buildBriefingMessages(VerifiedBundle $bundle): array
+    public static function buildBriefingMessages(VerifiedBundle $bundle, bool $statsEnabled = false): array
     {
         return [
-            ['role' => 'system', 'content' => self::buildBriefingStructuredSystemPrompt()],
+            ['role' => 'system', 'content' => self::buildBriefingStructuredSystemPrompt($statsEnabled)],
             ['role' => 'user',   'content' => self::buildChartDataBlock($bundle)],
         ];
     }
@@ -182,7 +202,7 @@ PROMPT;
      *   schema: array<string, mixed>
      * }
      */
-    public static function getBriefingSchema(): array
+    public static function getBriefingSchema(bool $statsEnabled = false): array
     {
         $itemSchema = [
             'type' => 'object',
@@ -212,6 +232,17 @@ PROMPT;
                         'NoEncounterBaseline',
                         'StaleEvidence',
                         'PatientContextLost',
+                        'HighRiskMedication',
+                        'DrugAllergyConflict',
+                        'CriticalHyperkalemia',
+                        'CriticalHypokalemia',
+                        'CriticalHyperglycemia',
+                        'CriticalHypoglycemia',
+                        'CriticalINR',
+                        'CriticalHyponatremia',
+                        'CriticalHypernatremia',
+                        'CriticalAnemia',
+                        'CriticalPolycythemia',
                         'Manual',
                     ],
                 ],
@@ -221,6 +252,38 @@ PROMPT;
             ],
             'required' => ['tier', 'text', 'source_flag_kind'],
         ];
+        if ($statsEnabled) {
+            $itemSchema['properties']['stats'] = [
+                'type' => 'array',
+                'maxItems' => self::STAT_MAX_ITEMS,
+                'items' => [
+                    'type' => 'object',
+                    'additionalProperties' => false,
+                    'properties' => [
+                        'label' => [
+                            'type' => 'string',
+                            'maxLength' => self::TEXT_MAX_LENGTH,
+                        ],
+                        'value' => [
+                            'type' => 'string',
+                            'maxLength' => self::STAT_VALUE_MAX_LENGTH,
+                        ],
+                        'unit' => [
+                            'type' => ['string', 'null'],
+                            'maxLength' => self::STAT_VALUE_MAX_LENGTH,
+                        ],
+                        'flag' => [
+                            'type' => ['string', 'null'],
+                            'enum' => ['critical', 'high', 'low', 'normal', 'unknown', null],
+                        ],
+                        'source_record_id' => [
+                            'type' => ['integer', 'null'],
+                        ],
+                    ],
+                    'required' => ['label', 'value'],
+                ],
+            ];
+        }
 
         return [
             'name' => self::BRIEFING_SCHEMA_NAME,

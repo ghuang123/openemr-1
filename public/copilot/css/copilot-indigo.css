@@ -860,6 +860,7 @@
 .cp-root .cp-answer-card__source {
     display: inline-flex;
     align-items: center;
+    margin-top: 2px;
     min-height: 22px;
     border-radius: 999px;
     background: #f2f4fb;
@@ -869,6 +870,13 @@
     line-height: 1.1;
     padding: 4px 7px;
     text-transform: uppercase;
+}
+
+.cp-root .cp-stat-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    margin: 8px 0;
 }
 
 .cp-root .cp-answer-context-section {
@@ -903,6 +911,10 @@
     padding: 7px 0 0;
 }
 
+.cp-root .cp-stat-row[hidden] {
+    display: none;
+}
+
 .cp-root .cp-stat-row__label {
     color: var(--cp-ink-3);
     font-size: 12px;
@@ -915,6 +927,56 @@
     font-weight: 900;
     text-align: right;
     white-space: nowrap;
+}
+
+.cp-root .cp-stat-row__flag {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    min-height: 18px;
+    margin-left: 6px;
+    border-radius: 999px;
+    background: #f5f7fb;
+    color: var(--cp-ink-3);
+    font-size: 10px;
+    font-weight: 900;
+    line-height: 1;
+}
+
+.cp-root .cp-stat-row--flag-critical .cp-stat-row__value,
+.cp-root .cp-stat-row--flag-critical .cp-stat-row__flag {
+    color: #9f1239;
+}
+
+.cp-root .cp-stat-row--flag-critical .cp-stat-row__flag {
+    background: #fff1f2;
+}
+
+.cp-root .cp-stat-row--flag-high .cp-stat-row__value,
+.cp-root .cp-stat-row--flag-low .cp-stat-row__value,
+.cp-root .cp-stat-row--flag-high .cp-stat-row__flag,
+.cp-root .cp-stat-row--flag-low .cp-stat-row__flag {
+    color: #7c4a03;
+}
+
+.cp-root .cp-stat-row--flag-high .cp-stat-row__flag,
+.cp-root .cp-stat-row--flag-low .cp-stat-row__flag {
+    background: #fff7df;
+}
+
+.cp-root .cp-stat-more {
+    align-self: flex-start;
+    min-height: 26px;
+    margin: 7px 0 0;
+    border: 1px solid #dfe3f3;
+    border-radius: 999px;
+    background: #ffffff;
+    color: var(--cp-indigo);
+    font-size: 12px;
+    font-weight: 800;
+    line-height: 1;
+    padding: 6px 10px;
 }
 
 .cp-root #cp-briefing-text > .cp-source-pills {

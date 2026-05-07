@@ -297,8 +297,14 @@ final class CoPilotService
                 }
 
                 // Cache check — skip LLM entirely when chart data is unchanged.
+                $jsonSchemaEnabled = $this->isJsonSchemaBriefingEnabled();
+                $briefingStatsEnabled = $jsonSchemaEnabled && $this->isBriefingStatsEnabled();
+                $this->setSafeCurrentSpanAttributes([
+                    'openemr.copilot.briefing_schema_enabled' => $jsonSchemaEnabled,
+                    'openemr.copilot.briefing_stats_enabled' => $briefingStatsEnabled,
+                ]);
                 $evidenceHash  = $evidence->evidenceHash();
-                $promptVersion = PromptRegistry::getVersion();
+                $promptVersion = PromptRegistry::getVersion($briefingStatsEnabled);
                 if ($this->cache !== null && !$skipCache) {
                     $this->addSafeEvent('clinical_copilot.cache_lookup', [
                         'openemr.copilot.request_type' => 'briefing',
@@ -407,11 +413,10 @@ final class CoPilotService
                 // S12: structured-output path is on by default for the
                 // hackathon. Set COPILOT_BRIEFING_JSON_SCHEMA_ENABLED=0 to opt
                 // back into the legacy free-prose path.
-                $jsonSchemaEnabled = $this->isJsonSchemaBriefingEnabled();
                 $structuredPayload = null;
                 if ($jsonSchemaEnabled) {
-                    $messages = PromptRegistry::buildBriefingMessages($bundle);
-                    $schema   = PromptRegistry::getBriefingSchema();
+                    $messages = PromptRegistry::buildBriefingMessages($bundle, $briefingStatsEnabled);
+                    $schema   = PromptRegistry::getBriefingSchema($briefingStatsEnabled);
                 } else {
                     $chartBlock = PromptRegistry::buildChartDataBlock($bundle);
                     $messages   = [
@@ -459,6 +464,7 @@ final class CoPilotService
                         'gen_ai.system' => self::LLM_PROVIDER_NAME,
                         self::semConvAttr('GEN_AI_OPERATION_NAME', 'gen_ai.operation.name') => self::semConvValue('GEN_AI_OPERATION_NAME_CHAT', 'chat'),
                         'openemr.copilot.briefing_schema_enabled' => $jsonSchemaEnabled,
+                        'openemr.copilot.briefing_stats_enabled' => $briefingStatsEnabled,
                     ],
                     self::spanKind('KIND_CLIENT'),
                 );
@@ -1062,6 +1068,20 @@ final class CoPilotService
             return true;
         }
         return !in_array(strtolower(trim($raw)), ['0', 'false', 'no', 'off'], true);
+    }
+
+    /**
+     * Phase E.1: gated rollout for LLM-populated structured lab/vital stat rows.
+     * Default-off keeps existing cached/demo briefing behaviour stable until
+     * COPILOT_BRIEFING_STATS_ENABLED=1 is set on Railway.
+     */
+    private function isBriefingStatsEnabled(): bool
+    {
+        $raw = getenv('COPILOT_BRIEFING_STATS_ENABLED');
+        if (!is_string($raw) || $raw === '') {
+            return false;
+        }
+        return in_array(strtolower(trim($raw)), ['1', 'true', 'yes', 'on'], true);
     }
 
     /**

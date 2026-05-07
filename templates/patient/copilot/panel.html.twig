@@ -6050,11 +6050,84 @@
             $('<p>').text(text).appendTo($content);
         }
 
+        CP._renderStructuredStats($content, item.stats);
+
         if (item.source_flag_kind) {
             $('<span class="cp-answer-card__source mono">')
                 .text(CP._sourceFlagLabel(item.source_flag_kind))
                 .appendTo($content);
         }
+    };
+
+    CP._renderStructuredStats = function ($host, stats) {
+        var template = document.getElementById('cp-stat-row-template');
+        var rows = [];
+        var maxVisible = 6;
+        var $list;
+
+        if (!Array.isArray(stats) || stats.length === 0) { return; }
+        stats.forEach(function (stat) {
+            var label;
+            var value;
+            if (!stat || typeof stat !== 'object') { return; }
+            label = (typeof stat.label === 'string') ? $.trim(stat.label) : '';
+            value = (typeof stat.value === 'string') ? $.trim(stat.value) : '';
+            if (!label || !value) { return; }
+            rows.push({
+                label: label,
+                value: value,
+                unit: (typeof stat.unit === 'string') ? $.trim(stat.unit) : '',
+                flag: CP._normalizeStatFlag(stat.flag)
+            });
+        });
+        if (rows.length === 0) { return; }
+
+        $list = $('<div class="cp-stat-list">').appendTo($host);
+        rows.forEach(function (stat, index) {
+            var $row = template && template.content && template.content.firstElementChild
+                ? $(template.content.firstElementChild.cloneNode(true))
+                : $('<div class="cp-stat-row"><span class="cp-stat-row__label"></span><span class="cp-stat-row__value"></span></div>');
+            var $value = $row.find('.cp-stat-row__value');
+            var displayValue = stat.value + (stat.unit ? ' ' + stat.unit : '');
+
+            $row.addClass('cp-stat-row--flag-' + stat.flag);
+            if (index >= maxVisible) {
+                $row.prop('hidden', true).attr('data-stat-extra', '1');
+            }
+            $row.find('.cp-stat-row__label').text(stat.label);
+            $value.text(displayValue);
+            if (stat.flag !== 'unknown' && stat.flag !== 'normal') {
+                $('<span class="cp-stat-row__flag mono">')
+                    .text(CP._statFlagLabel(stat.flag))
+                    .appendTo($value);
+            }
+            $row.appendTo($list);
+        });
+
+        if (rows.length > maxVisible) {
+            $('<button type="button" class="cp-stat-more">')
+                .text('Show all ' + rows.length)
+                .on('click', function () {
+                    $list.find('[data-stat-extra="1"]').prop('hidden', false);
+                    $(this).remove();
+                })
+                .appendTo($list);
+        }
+    };
+
+    CP._normalizeStatFlag = function (flag) {
+        var value = String(flag || 'unknown').toLowerCase();
+        if (value === 'critical' || value === 'high' || value === 'low' || value === 'normal' || value === 'unknown') {
+            return value;
+        }
+        return 'unknown';
+    };
+
+    CP._statFlagLabel = function (flag) {
+        if (flag === 'critical') { return 'C'; }
+        if (flag === 'high') { return 'H'; }
+        if (flag === 'low') { return 'L'; }
+        return '';
     };
 
     CP._renderStructuredKeyContextCard = function (keyContext, index) {
@@ -6166,6 +6239,17 @@
             NoEncounterBaseline: 'No encounter baseline',
             StaleEvidence: 'Stale chart evidence',
             PatientContextLost: 'Patient context flag',
+            HighRiskMedication: 'High-risk medication',
+            DrugAllergyConflict: 'Drug-allergy conflict',
+            CriticalHyperkalemia: 'Critical potassium',
+            CriticalHypokalemia: 'Critical potassium',
+            CriticalHyperglycemia: 'Critical glucose',
+            CriticalHypoglycemia: 'Critical glucose',
+            CriticalINR: 'Critical INR',
+            CriticalHyponatremia: 'Critical sodium',
+            CriticalHypernatremia: 'Critical sodium',
+            CriticalAnemia: 'Critical CBC',
+            CriticalPolycythemia: 'Critical CBC',
             Manual: 'Chart context'
         };
         return labels[kind] || String(kind || 'Chart context');

@@ -52,6 +52,15 @@ final class AnswerCardTemplateTest extends TestCase
         $this->assertStringContainsString('<button type="button"', $template);
     }
 
+    public function testStatTemplateExposesRendererSlots(): void
+    {
+        $template = $this->readTemplate('templates/patient/copilot/components/stat.html.twig');
+
+        $this->assertStringContainsString('id="cp-stat-row-template"', $template);
+        $this->assertStringContainsString('cp-stat-row__label', $template);
+        $this->assertStringContainsString('cp-stat-row__value', $template);
+    }
+
     public function testPanelIncludesAllPhaseEComponents(): void
     {
         $panel = $this->readTemplate('templates/patient/copilot/panel.html.twig');
