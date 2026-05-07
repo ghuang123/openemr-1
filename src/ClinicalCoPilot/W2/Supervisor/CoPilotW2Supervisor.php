@@ -81,7 +81,8 @@ final class CoPilotW2Supervisor
         // passes positional args still compiles — only named-argument callers
         // need updating when the logic phase wires a real CriticAdapter.
         private readonly CriticPort $critic,
-    ) {}
+    ) {
+    }
 
     /**
      * Executes one supervisor turn. Always wraps the run in a
@@ -112,6 +113,7 @@ final class CoPilotW2Supervisor
                 'openemr.copilot.w2.has_abnormal_labs'  => $context->hasAbnormalChartLabs,
                 'openemr.copilot.w2.unextracted_count'  => count($context->unextractedDocuments),
                 'openemr.copilot.w2.just_uploaded_doc'  => $context->justUploadedDocId ?? 0,
+                'openemr.copilot.w2.question_type'      => $context->questionType ?? '',
                 'openemr.copilot.w2.question_hash'      => $this->questionHash($context->doctorQuestion),
             ],
         );
@@ -233,18 +235,12 @@ final class CoPilotW2Supervisor
         //   4. RETRIEVAL_SKIPPED         — nothing to retrieve against (no new
         //      facts, no abnormal chart labs, no doctor question).
         // ------------------------------------------------------------------
-        $hasNewFacts      = $this->totalFactCount($extractedFacts) > 0;
-        $retrievalDecision = match (true) {
-            $context->hasAbnormalChartLabs    => RoutingDecision::RETRIEVAL_ABNORMAL_VALUES,
-            $context->hasDoctorQuestion()     => RoutingDecision::RETRIEVAL_DOCTOR_QUESTION,
-            $hasNewFacts                       => RoutingDecision::RETRIEVAL_NEW_EXTRACTION,
-            default                            => RoutingDecision::RETRIEVAL_SKIPPED,
-        };
+        $retrievalDecision = $this->determineRetrievalDecision($context);
 
         $retrievalStart = $this->nowMs();
         $retrievalResult = null;
 
-        if ($retrievalDecision !== RoutingDecision::RETRIEVAL_SKIPPED) {
+        if ($this->shouldRunRetriever($retrievalDecision)) {
             $query = $this->buildRetrievalQuery($context, $extractedFacts);
             $tracedRetrieval = $this->observability->trace(
                 $retrievalDecision->childSpanName(),
@@ -371,7 +367,6 @@ final class CoPilotW2Supervisor
                 'openemr.copilot.w2.decision_reason' => $criticDecision->value,
             ],
         );
-        assert($verdict instanceof CriticVerdict);
 
         $criticLatency = $this->nowMs() - $criticStart;
 
@@ -429,6 +424,56 @@ final class CoPilotW2Supervisor
             retrieval: $retrievalResult,
             handoffs: $handoffs,
         );
+    }
+
+    private function determineRetrievalDecision(SupervisorContext $context): RoutingDecision
+    {
+        if (!$context->hasDoctorQuestion()) {
+            return RoutingDecision::RETRIEVAL_NONE;
+        }
+
+        $question = (string) $context->doctorQuestion;
+        $questionType = $context->questionType !== null ? trim($context->questionType) : null;
+        $decision = match ($questionType) {
+            'lab_trend' => preg_match('/\bis\b|\bshould\b|\bnormal\b|\bin range\b|\bconcerning\b/i', $question) === 1
+                ? RoutingDecision::RETRIEVAL_GUIDELINES_ONLY
+                : RoutingDecision::RETRIEVAL_NONE,
+            'meds_adherence',
+            'prescribing_refusal' => RoutingDecision::RETRIEVAL_GUIDELINES_ONLY,
+            'top_risk' => RoutingDecision::RETRIEVAL_BOTH,
+            'out_of_scope' => RoutingDecision::REFUSE_OUT_OF_SCOPE,
+            'free_text',
+            null => RoutingDecision::RETRIEVAL_BOTH,
+            default => RoutingDecision::RETRIEVAL_BOTH,
+        };
+
+        if (
+            $context->hasAbnormalChartLabs
+            && $decision === RoutingDecision::RETRIEVAL_NONE
+        ) {
+            return RoutingDecision::RETRIEVAL_GUIDELINES_ONLY;
+        }
+
+        return $decision;
+    }
+
+    private function shouldRunRetriever(RoutingDecision $decision): bool
+    {
+        return match ($decision) {
+            RoutingDecision::RETRIEVAL_ABNORMAL_VALUES,
+            RoutingDecision::RETRIEVAL_DOCTOR_QUESTION,
+            RoutingDecision::RETRIEVAL_NEW_EXTRACTION,
+            RoutingDecision::RETRIEVAL_GUIDELINES_ONLY,
+            RoutingDecision::RETRIEVAL_PATIENT_FACTS_ONLY,
+            RoutingDecision::RETRIEVAL_BOTH => true,
+            RoutingDecision::EXTRACTION_DOCS_PENDING,
+            RoutingDecision::EXTRACTION_ALL_CACHED,
+            RoutingDecision::RETRIEVAL_SKIPPED,
+            RoutingDecision::RETRIEVAL_NONE,
+            RoutingDecision::REFUSE_OUT_OF_SCOPE,
+            RoutingDecision::SYNTHESIS_READY_TO_ANSWER,
+            RoutingDecision::CRITIC_RAN => false,
+        };
     }
 
     /**
