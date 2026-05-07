@@ -2152,11 +2152,20 @@ $oemr_ui = new OemrUI($arrOeUiSettings);
     if ($thisauth && isset($pid) && (int)$pid > 0 && (AclMain::aclCheckCore('patients', 'demo') || AclMain::aclCheckCore('patients', 'med'))) :
         $cpPatientName = trim(($patientData['fname'] ?? '') . ' ' . ($patientData['lname'] ?? ''));
         $cpSiteId = (string) ($session->get('site_id') ?? 'default');
+        $cpDobYmd  = (string) ($patientData['DOB_YMD'] ?? '');
+        $cpDob     = $cpDobYmd !== '' ? oeFormatShortDate($cpDobYmd) : '';
+        $cpAge     = $cpDobYmd !== '' ? getPatientAgeDisplay($cpDobYmd) : '';
+        $cpSex     = (string) ($patientData['sex'] ?? '');
+        $cpExtId   = (string) ($patientData['pubpid'] ?? '');
         echo $twig->getTwig()->render('patient/copilot/panel.html.twig', [
-            'pid'         => (int) $pid,
-            'csrf'        => $getCsrfToken(),
-            'ajaxUrl'     => 'clinical_copilot_ajax.php?site=' . urlencode($cpSiteId),
-            'patientName' => $cpPatientName,
+            'pid'              => (int) $pid,
+            'csrf'             => $getCsrfToken(),
+            'ajaxUrl'          => 'clinical_copilot_ajax.php?site=' . urlencode($cpSiteId),
+            'patientName'      => $cpPatientName,
+            'patientDob'       => $cpDob,
+            'patientAge'       => $cpAge,
+            'patientSex'       => $cpSex,
+            'patientExternalId' => $cpExtId,
             // Closed-loop edit-delta capture. Off by default; flip
             // COPILOT_EDIT_DELTA_ENABLED=1 to expose the per-action
             // Edit / Done / Discard controls and the AJAX endpoint.

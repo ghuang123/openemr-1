@@ -6,6 +6,10 @@
     csrf                string  CSRF token for POST requests
     ajaxUrl             string  URL to clinical_copilot_ajax.php
     patientName         string  Escaped display name (already text-escaped by PHP)
+    patientDob          string  Formatted DOB (e.g. "01/15/1980") — may be empty
+    patientAge          string  Human-readable age (e.g. "44 yrs") — may be empty
+    patientSex          string  Sex/gender string — may be empty
+    patientExternalId   string  Public/external patient ID (pubpid) — may be empty
     cpEditDeltaEnabled  bool    When true, render per-action Edit/Done/Discard
                                 controls that record edit-deltas via the
                                 record_action_edit AJAX endpoint. Off by
@@ -1939,45 +1943,71 @@
        aria-hidden="true"
        tabindex="-1">
 
-    {# Header #}
-    <header class="cp-panel-header">
-        <div class="cp-header-left">
-            <span class="cp-header-title">
-                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.5"/>
-                    <path d="M8 5v3.5l2 1.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-                </svg>
+    {# Header — Phase A redesign (v4 design, two-row layout) #}
+    <header class="cp-panel-header cp-drawer-header">
+        {# Radial indigo glow positioned top-right, behind content #}
+        <div class="cp-drawer-header__glow" aria-hidden="true"></div>
+
+        {# Top row: mono label (left) + new-chat + close (right) #}
+        <div class="cp-drawer-header__row cp-drawer-header__row--top">
+            <span class="cp-drawer-header__label mono" aria-label="Clinical Co-Pilot">
+                <span class="cp-drawer-header__pulse" aria-hidden="true"></span>
                 Clinical Co-Pilot
             </span>
-            <span class="cp-header-patient" id="cp-patient-name">{{ patientName }}</span>
+            <div class="cp-drawer-header__actions">
+                {# Hidden legacy elements — JS depends on their presence in DOM #}
+                <button type="button"
+                        id="cp-session-btn"
+                        class="cp-session-rec-btn cp-session-rec-btn--header"
+                        aria-label="Start session recording"
+                        hidden>
+                    <span class="cp-rec-dot" aria-hidden="true"></span>
+                    <span id="cp-session-btn-label">Start Session</span>
+                </button>
+                <span id="cp-session-timer" class="cp-session-timer cp-session-timer--header" hidden aria-live="polite"></span>
+                <span id="cp-session-badge"
+                      class="cp-session-badge cp-session-badge--loading"
+                      aria-live="polite"
+                      aria-atomic="true"
+                      hidden>Initializing</span>
+
+                {# "+ New chat" — shown only when an answer is on screen (Phase D will wire show/hide) #}
+                <button type="button"
+                        id="cp-new-chat-btn"
+                        class="cp-drawer-header__new-chat"
+                        aria-label="Start a new chat"
+                        hidden>
+                    + New chat
+                </button>
+
+                {# Close button — id and click handler must stay intact #}
+                <button id="cp-close-btn"
+                        class="cp-close-btn cp-drawer-header__close"
+                        type="button"
+                        aria-label="Close Co-Pilot panel">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M2 2l12 12M14 2 2 14" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+                    </svg>
+                </button>
+            </div>
         </div>
-        <div class="cp-header-right">
-            {# S18 (UI cleanup): Start Session button moved into the blue
-             # header bar (was previously a standalone gray bar below the
-             # trust rail). Hidden until the briefing renders — same gate
-             # as before, just a new home.
-             #}
-            <button type="button"
-                    id="cp-session-btn"
-                    class="cp-session-rec-btn cp-session-rec-btn--header"
-                    aria-label="Start session recording"
-                    hidden>
-                <span class="cp-rec-dot" aria-hidden="true"></span>
-                <span id="cp-session-btn-label">Start Session</span>
-            </button>
-            <span id="cp-session-timer" class="cp-session-timer cp-session-timer--header" hidden aria-live="polite"></span>
-            <span id="cp-session-badge"
-                  class="cp-session-badge cp-session-badge--loading"
-                  aria-live="polite"
-                  aria-atomic="true">Initializing</span>
-            <button id="cp-close-btn"
-                    class="cp-close-btn"
-                    type="button"
-                    aria-label="Close Co-Pilot panel">
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                    <path d="M1 1l12 12M13 1 1 13" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
-                </svg>
-            </button>
+
+        {# Bottom row: patient name + sub-line (left) + chart-synced pill (right) #}
+        <div class="cp-drawer-header__row cp-drawer-header__row--bottom">
+            <div class="cp-drawer-header__patient-info">
+                <span class="cp-drawer-header__patient-name display" id="cp-patient-name">{{ patientName }}</span>
+                {%- set subLineParts = [] -%}
+                {%- if patientExternalId %}{% set subLineParts = subLineParts|merge([patientExternalId]) %}{% endif -%}
+                {%- if patientDob %}{% set subLineParts = subLineParts|merge(['DOB ' ~ patientDob]) %}{% endif -%}
+                {%- if patientAge %}{% set subLineParts = subLineParts|merge(['Age ' ~ patientAge]) %}{% endif -%}
+                {%- if patientSex %}{% set subLineParts = subLineParts|merge([patientSex]) %}{% endif -%}
+                {% if subLineParts is not empty %}
+                <span class="cp-drawer-header__sub-line">{{ subLineParts|join(' · ') }}</span>
+                {% endif %}
+            </div>
+            <span class="cp-drawer-header__synced-pill mono" aria-label="Chart synced">
+                ● Chart synced
+            </span>
         </div>
     </header>
 

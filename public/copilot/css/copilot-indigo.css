@@ -162,3 +162,180 @@
     transform: translateX(2px);
 }
 
+/* ── Drawer header (Phase A) ─────────────────────────── */
+
+/* Override the legacy header shell — navy background, relative for glow */
+.cp-root .cp-drawer-header {
+    position: relative;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    padding: 18px 20px 16px;
+    background: #122056; /* --cp-navy */
+    overflow: hidden;
+}
+
+/* Radial indigo glow — 280×280, top-right, behind content */
+.cp-root .cp-drawer-header__glow {
+    position: absolute;
+    top: -80px;
+    right: -80px;
+    width: 280px;
+    height: 280px;
+    background: radial-gradient(circle, rgba(91, 101, 220, 0.45) 0%, transparent 70%);
+    pointer-events: none;
+    z-index: 0;
+}
+
+/* Both rows sit above the glow */
+.cp-root .cp-drawer-header__row {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.cp-root .cp-drawer-header__row--top {
+    margin-bottom: 10px;
+}
+
+.cp-root .cp-drawer-header__row--bottom {
+    align-items: flex-end;
+}
+
+/* Top-row left: mono caps label */
+.cp-root .cp-drawer-header__label {
+    font-size: 11px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.7);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    line-height: 1;
+}
+
+/* Indigo pulse dot */
+.cp-root .cp-drawer-header__pulse {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--cp-indigo);
+    flex-shrink: 0;
+    animation: cp-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes cp-pulse {
+    0%, 100% { opacity: 1; }
+    50%       { opacity: 0.35; }
+}
+
+/* Top-row right: actions cluster */
+.cp-root .cp-drawer-header__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+/* "+ New chat" button */
+.cp-root .cp-drawer-header__new-chat {
+    padding: 6px 12px;
+    border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background: transparent;
+    color: #ffffff;
+    font-family: 'Inter', sans-serif;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 140ms, border-color 140ms;
+    line-height: 1;
+}
+
+.cp-root .cp-drawer-header__new-chat:hover {
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.4);
+}
+
+.cp-root .cp-drawer-header__new-chat:focus-visible {
+    outline: 2px solid rgba(255, 255, 255, 0.5);
+    outline-offset: 2px;
+}
+
+/* Close button — override legacy sizing to match spec (34×34, radius 8, 18px icon) */
+.cp-root .cp-drawer-header__close {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.1);
+    font-size: 18px;
+}
+
+.cp-root .cp-drawer-header__close:hover {
+    background: rgba(255, 255, 255, 0.2);
+}
+
+/* Bottom-row left: patient name + sub-line */
+.cp-root .cp-drawer-header__patient-info {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+/* Patient name — Space Grotesk 30px / 600 */
+.cp-root .cp-drawer-header__patient-name {
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 30px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: #ffffff;
+    line-height: 1.1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: block;
+}
+
+/* Sub-line: externalId · DOB · Age · Sex */
+.cp-root .cp-drawer-header__sub-line {
+    font-family: 'Inter', sans-serif;
+    font-size: 13px;
+    font-weight: 400;
+    color: rgba(255, 255, 255, 0.78);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: block;
+    line-height: 1.4;
+}
+
+/* Bottom-row right: "Chart synced" pill */
+.cp-root .cp-drawer-header__synced-pill {
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    color: rgba(255, 255, 255, 0.75);
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    white-space: nowrap;
+    flex-shrink: 0;
+    margin-left: 12px;
+    align-self: flex-end;
+    line-height: 1.4;
+}
+
+/* Phase A — keep legacy session button hidden inside the new drawer
+ * header. _initSpeech() in panel.html.twig removes the `hidden` attr at
+ * runtime when Chrome's Web Speech API is detected; this rule overrides
+ * it for now. Phase C relocates #cp-session-btn into the scribe card
+ * and removes this override. */
+.cp-root .cp-drawer-header__actions #cp-session-btn,
+.cp-root .cp-drawer-header__actions #cp-session-timer,
+.cp-root .cp-drawer-header__actions #cp-session-badge {
+    display: none !important;
+}
