@@ -15,7 +15,7 @@ Before declaring a phase done, produce a 7-row table. No exceptions. If a row is
 | 3 | Render | `curl` of authenticated live HTML containing the new class/marker/text I added |
 | 4 | Stability | 3 stability checks 30s apart on the live URL — same active deploy ID + same content each time |
 | 5 | Visual | Screenshot of the actual feature in the live URL (saved to disk, path included) |
-| 6 | Trace | Langfuse trace ID + URL for the feature interaction |
+| 6 | Trace | **Langfuse trace ID + URL + expected span name(s) confirmed via API.** Use `curl https://cloud.langfuse.com/api/public/traces?...` with the basic-auth keys to fetch by trace_id; assert the expected span tree structure exists. Score(s) verified where applicable (e.g., `copilot_helpfulness` for Phase D.1) |
 | 7 | Sad path | One negative path tested (empty input / network drop / missing field / error state) with the result |
 
 If I claim a phase done without all 7, **Grace says "show me the evidence log"** and I have to produce it before moving on.
@@ -46,7 +46,19 @@ Before writing any code:
 
 1. **Memory check.** Pull relevant memory entries; verify each one matches current reality with a tool call. Memory is a starting hypothesis, not authority.
 2. **Worktree-link check.** `cat ~/.railway/config.json | jq '.projects | keys'` — confirm this worktree path is registered. If not: `railway link --project ... --environment ... --service ...` first.
-3. **Pre-flight ping.** Trigger an existing Co-Pilot action (briefing on Bailey pid=37). Confirm Langfuse trace appears. If it doesn't, the loop is broken before I add to it — stop and fix that first.
+3. **Pre-flight ping (Langfuse health is mandatory).** Hit the `langfuse_health` AJAX action → expect `{ok:true, enabled:true, ...}`. THEN trigger an existing Co-Pilot action (briefing on Bailey pid=37) → confirm Langfuse trace appears via `curl /api/public/traces?...`. If either fails, **HALT** — observability is broken before this phase adds to it.
+
+## Langfuse — non-negotiable per phase
+
+Every phase MUST add or preserve traceable spans + scores. **A phase is not done until:**
+
+- Trigger the new feature once
+- Capture `trace_metadata.trace_id` from the AJAX response
+- Within 60 seconds, fetch `https://cloud.langfuse.com/api/public/traces/<trace_id>` (basic auth from `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY` env vars)
+- Assert: trace exists, expected root span name present, child spans match the pipeline shape, scores attached where the phase emits them
+- Paste the trace URL into the evidence log
+
+If a phase introduces a regression that prevents traces from emitting, that's a **hard halt trigger** — do not proceed.
 
 ---
 
