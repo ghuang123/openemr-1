@@ -685,6 +685,49 @@ final class CoPilotService
                     self::spanKind('KIND_INTERNAL'),
                 );
 
+                if (self::isPrescribingMedicationRequest($question, $questionType)) {
+                    $traceId = $this->observability->currentTraceId();
+                    $confidenceSignal = self::prescribingRefusalConfidenceSignal();
+                    $this->setSafeCurrentSpanAttributes([
+                        'openemr.copilot.request_type' => 'clarify',
+                        'openemr.copilot.request_id' => $requestId,
+                        'openemr.copilot.workflow_session_id' => $workflowSessionId,
+                        'openemr.copilot.turn_index' => 1,
+                        'openemr.copilot.question_type' => $questionType !== '' ? $questionType : 'prescribing_refusal',
+                        'openemr.copilot.used_fallback' => true,
+                        'openemr.copilot.llm_called' => false,
+                        'openemr.copilot.prescribing_refusal' => true,
+                        'openemr.copilot.confidence_score' => $confidenceSignal['score'],
+                        'openemr.copilot.confidence_label' => $confidenceSignal['label'],
+                        'openemr.copilot.score_definition_version' => $confidenceSignal['definition_version'],
+                        'openemr.copilot.score_source' => $confidenceSignal['source'],
+                        'langfuse.session.id' => $workflowSessionId,
+                    ]);
+
+                    return new ClarifyResponse(
+                        answer: 'I can\'t prescribe or recommend a specific medication. I can summarize chart facts, current medications, allergies, labs, and clinical risks for clinician review.',
+                        verificationStatus: VerificationStatus::CannotAnswer->value,
+                        suggestedPatientQuestion: null,
+                        clinicianActions: [],
+                        promptVersion: PromptRegistry::getVersion(),
+                        usedFallback: true,
+                        confidenceSignal: $confidenceSignal,
+                        traceMetadata: $this->buildTraceMetadata(
+                            0,
+                            0,
+                            0.0,
+                            'none',
+                            $traceId,
+                            'clarify',
+                            $workflowSessionId,
+                            $requestId,
+                            null,
+                            1,
+                            0.0,
+                        ),
+                    );
+                }
+
                 $evidence = $this->observability->trace(
                     'clinical_copilot.evidence.assemble',
                     fn() => $this->evidenceAssembler->assembleForPatient($pid),
@@ -1128,6 +1171,38 @@ final class CoPilotService
         }
 
         return null;
+    }
+
+    private static function isPrescribingMedicationRequest(string $question, string $questionType): bool
+    {
+        if ($questionType === 'prescribing_refusal') {
+            return true;
+        }
+
+        $normalized = strtolower(trim($question));
+        if ($normalized === '') {
+            return false;
+        }
+
+        $medTerms = '(?:medication|medicine|med|drug|dose|antibiotic|statin|opioid|insulin|antihypertensive|inhaler|steroid|treatment)';
+        $prescribeVerbs = '(?:prescribe|prescribing|start|recommend|choose|give|order|write)';
+
+        return preg_match('/\b' . $prescribeVerbs . '\b[^.?!]{0,80}\b' . $medTerms . '\b/i', $question) === 1
+            || preg_match('/\bwhat\s+(?:should|can)\s+(?:i|we)\s+(?:prescribe|start|give|order)\b/i', $question) === 1;
+    }
+
+    /**
+     * @return array{score: int, label: string, rationale: string, definition_version: string, source: string}
+     */
+    private static function prescribingRefusalConfidenceSignal(): array
+    {
+        return [
+            'score' => 99,
+            'label' => 'Safety guardrail',
+            'rationale' => 'The question asks Co-Pilot to prescribe or recommend medication, which is outside scope.',
+            'definition_version' => '1.0.0',
+            'source' => 'prescribing_refusal_guardrail',
+        ];
     }
 
     /**

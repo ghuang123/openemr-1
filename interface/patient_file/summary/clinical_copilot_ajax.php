@@ -1627,11 +1627,11 @@ try {
 
         // ── W2 source detection + extraction ──────────────────────────────
         // V8b endpoints. CSRF + global ACL gates already ran above.
-        // Doc-specific ACL (`patients/docs`) and pid-vs-session-pid identity
-        // are enforced inline here; document-vs-pid ownership is enforced by
-        // PatientDocumentLocator. Failures collapse to a generic 403 with
-        // status=patient_mismatch so callers cannot enumerate which check
-        // failed.
+        // Doc-specific ACL (`patients/docs`) is enforced inline here;
+        // document-vs-pid ownership is enforced by PatientDocumentLocator.
+        // `list_sources` is read-only and uses the pid from the chart frame:
+        // OpenEMR's active-session pid can lag when a doctor switches patient
+        // charts in tabs, so a mismatch is logged but not treated as fatal.
 
         case 'list_sources':
             if (!AclMain::aclCheckCore('patients', 'docs')) {
@@ -1640,12 +1640,11 @@ try {
 
             $rawSessionPid = $session->get('pid');
             $sessionPid = is_numeric($rawSessionPid) ? (int) $rawSessionPid : 0;
-            if ($sessionPid !== $pid) {
-                $logger->warning('W2: list_sources patient mismatch', [
+            if ($sessionPid > 0 && $sessionPid !== $pid) {
+                $logger->info('W2: list_sources tolerated active-patient mismatch', [
                     'pid_hash'         => SourceListService::pidHash($pid),
                     'session_pid_hash' => SourceListService::pidHash($sessionPid),
                 ]);
-                copilot_error(403, 'ERR_PATIENT_MISMATCH', 'patient_mismatch');
             }
 
             try {

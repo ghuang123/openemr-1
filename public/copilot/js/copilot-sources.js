@@ -183,7 +183,17 @@
                                 reject(new Error('Could not parse sources response.'));
                             }
                         } else {
-                            reject(new Error('Sources request failed (status ' + xhr.status + ').'));
+                            var err = new Error('Sources request failed (status ' + xhr.status + ').');
+                            try {
+                                var parsed = JSON.parse(xhr.responseText || '{}');
+                                if (parsed && parsed.error_code) {
+                                    err.code = String(parsed.error_code);
+                                    err.serverMessage = String(parsed.error || parsed.message || '');
+                                }
+                            } catch (e) {
+                                /* Keep the generic transport error. */
+                            }
+                            reject(err);
                         }
                     };
                     xhr.ontimeout = function () { reject(new Error('Sources request timed out.')); };
@@ -208,6 +218,10 @@
         },
 
         _renderError: function (err) {
+            if (err && err.code === 'ERR_PATIENT_MISMATCH') {
+                SourcesController._renderEmpty();
+                return;
+            }
             SourcesController._setBadge([
                 { kind: 'error', text: 'Error' }
             ]);
@@ -275,10 +289,10 @@
 
         _renderEmpty: function () {
             SourcesController._setBadge([
-                { kind: 'empty', text: 'No sources yet' }
+                { kind: 'empty', text: 'No sources found' }
             ]);
             SourcesController._setMsg(
-                'No documents attached. Upload via the Documents tab to enable extraction.',
+                'No document sources are attached for this patient.',
                 false
             );
             SourcesController._clearActions();
