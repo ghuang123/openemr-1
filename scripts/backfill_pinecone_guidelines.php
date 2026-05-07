@@ -89,6 +89,7 @@ function w2PineconeGuidelinesMain(array $argv): int
             'id'       => 'gl-' . $id,
             'values'   => $client->embed($text, 'passage'),
             'metadata' => [
+                'chunk_text'      => $text,
                 'source_doc'      => w2PineconeGuidelinesString($row['source_doc'] ?? null),
                 'page_or_section' => w2PineconeGuidelinesString($row['page_or_section'] ?? null),
             ],

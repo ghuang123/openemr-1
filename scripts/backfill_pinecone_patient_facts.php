@@ -343,6 +343,7 @@ function w2PineconeFact(
             'unit'        => $unit,
             'observed_at' => $observedAt,
             'abnormal'    => $abnormal,
+            'text'        => $text,
         ],
     ];
 }
