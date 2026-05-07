@@ -4109,7 +4109,7 @@
         CP.$stateLoading.prop('hidden', !(phase === 'session-loading' || phase === 'briefing-loading'));
         CP.$stateError.prop('hidden', phase !== 'error');
         CP.$stateExpired.prop('hidden', phase !== 'expired');
-        CP.$stateBriefed.prop('hidden', phase !== 'briefed');
+        CP.$stateBriefed.prop('hidden', !(phase === 'briefed' || phase === 'clarifying'));
 
         switch (phase) {
             case 'session-loading':
