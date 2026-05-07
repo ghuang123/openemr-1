@@ -101,8 +101,48 @@ final class CoPilotW2SupervisorTest extends TestCase
             doctorQuestion: 'Diagnose this patient',
         );
 
-        self::assertSame(RoutingDecision::REFUSE_OUT_OF_SCOPE, $run['result']->decisionPath()[1]);
+        self::assertSame(RoutingDecision::REFUSE_OUT_OF_SCOPE, $run['result']->decisionPath()[0]);
         self::assertSame(0, $run['retriever']->getCallCount());
+    }
+
+    public function test_REFUSE_OUT_OF_SCOPE_skips_all_LLM_nodes(): void
+    {
+        $extractor = new FakeIntakeExtractor([$this->normalLabFacts()]);
+        $retriever = new FakeEvidenceRetriever([
+            ['id' => 'chunk-1', 'chunk_text' => '...', 'source' => 'ADA', 'score' => 0.8],
+        ]);
+        $synth = new FakeBriefingSynthesizer();
+        $observer = new SpyObservabilityService();
+        $critic = new FakeCritic(passed: true);
+
+        $result = $this->makeSupervisor($extractor, $retriever, $synth, $observer, $critic)->run(
+            new SupervisorContext(
+                pid: 42,
+                doctorQuestion: 'Diagnose this patient',
+                justUploadedDocId: 9001,
+                unextractedDocuments: [
+                    new DocumentToExtract('/tmp/p.pdf', ExtractedFacts::DOC_TYPE_LAB_PDF, 9001),
+                ],
+                hasAbnormalChartLabs: true,
+                questionType: 'out_of_scope',
+            )
+        );
+
+        self::assertSame(0, $extractor->getCallCount(), 'Extractor must be skipped');
+        self::assertSame(0, $retriever->getCallCount(), 'Retriever must be skipped');
+        self::assertSame(0, $synth->getCallCount(), 'Synthesizer must be skipped');
+        self::assertSame(1, $critic->getCallCount(), 'Critic still records a refusal verdict');
+        self::assertSame(0, $result->llmCallCount(), 'Canned refusal path must cost zero LLM calls');
+        self::assertSame(
+            [RoutingDecision::REFUSE_OUT_OF_SCOPE, RoutingDecision::CRITIC_RAN],
+            $result->decisionPath(),
+        );
+        self::assertStringContainsString('outside the scope', strtolower($result->synthesis->briefingText));
+        self::assertStringContainsString('I can help', $result->synthesis->briefingText);
+        self::assertSame([], $observer->spansByName('w2.extractor'));
+        self::assertSame([], $observer->spansByName('w2.retriever'));
+        self::assertSame([], $observer->spansByName('w2.synthesis'));
+        self::assertCount(1, $observer->spansByName('w2.critic'));
     }
 
     public function test_routes_free_text_to_BOTH(): void
