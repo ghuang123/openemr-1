@@ -92,7 +92,7 @@ final class BM25Retriever implements RetrieverInterface
     public function __construct(
         array $corpus,
         private readonly float $k1 = self::DEFAULT_K1,
-        private readonly float $b  = self::DEFAULT_B,
+        private readonly float $b = self::DEFAULT_B,
     ) {
         if ($k1 <= 0.0) {
             throw new \DomainException('BM25Retriever: k1 must be positive');
@@ -186,6 +186,7 @@ final class BM25Retriever implements RetrieverInterface
                 sourceDoc:     $doc['source_doc'],
                 pageOrSection: $doc['page_or_section'],
                 score:         $score,
+                bm25Score:     $score,
             );
         }
 

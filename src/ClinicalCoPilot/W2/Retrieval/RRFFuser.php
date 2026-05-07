@@ -65,9 +65,13 @@ final class RRFFuser
         );
 
         $fused = [];
+        $rank = 1;
         foreach (array_slice(array_keys($scores), 0, $topN) as $chunkId) {
             $base = $baseResults[$chunkId];
-            $fused[] = $base->withScoreAndRationale($scores[$chunkId], $base->rationale);
+            $fused[] = $base
+                ->withScoreAndRationale($scores[$chunkId], $base->rationale)
+                ->withFusionScore($rank, $scores[$chunkId]);
+            $rank++;
         }
 
         return $fused;

@@ -125,6 +125,7 @@ final class PineconeRetriever implements DenseRetrieverInterface
             sourceDoc:     $sourceDoc !== '' ? $sourceDoc : 'guidelines',
             pageOrSection: $pageOrSection !== '' ? $pageOrSection : $match['id'],
             score:         $match['score'],
+            denseScore:    $match['score'],
         );
     }
 
@@ -153,6 +154,7 @@ final class PineconeRetriever implements DenseRetrieverInterface
             sourceDoc:     $docId !== '' ? 'patient_fact:' . $docId : 'patient_fact',
             pageOrSection: $factId !== '' ? $factId : $match['id'],
             score:         $match['score'],
+            denseScore:    $match['score'],
         );
     }
 
