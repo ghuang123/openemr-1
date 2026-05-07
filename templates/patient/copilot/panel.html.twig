@@ -2465,6 +2465,7 @@
         CP.$stateError     = $('#cp-state-error');
         CP.$stateExpired   = $('#cp-state-expired');
         CP.$stateBriefed   = $('#cp-state-briefed');
+        CP.$starterChips   = $('[data-cp-starter]');
         CP.$loadingMsg     = $('#cp-loading-msg');
         CP.$errorMsg       = $('#cp-error-msg');
         CP.$statusBadge    = $('#cp-status-badge');
@@ -2565,19 +2566,21 @@
             if (q.length > 0) { CP._sendClarify(q); }
         });
 
-        /* Drawer redesign — starter chip dispatch (empty-state grid).
+        /* Drawer redesign — starter chip dispatch (empty-state pills).
          * v1 wires only the "brief" chip to the existing /briefing path.
          * The other four (meds_adherence / lab_trend / top_risk /
          * safe_prescribe) become functional in a follow-up commit once the
          * chat-bubble renderer + _sendStarterClarify method are in place. */
         $(document).on('click.copilot', '[data-cp-starter]', function () {
             var kind = $(this).attr('data-cp-starter');
+            if ($(this).prop('disabled')) { return; }
             if (kind === 'brief') {
+                if (CP.$starterChips) { CP.$starterChips.prop('disabled', true); }
                 CP._startBriefing();
                 return;
             }
             // TODO: wire meds_adherence / lab_trend / top_risk / safe_prescribe
-            // in the next commit (Phase 1 step 7 — Path B chat-bubble renderer).
+            // in Phase D once the Path B chat-bubble renderer lands.
             console.info('[copilot] starter not yet wired:', kind);
         });
 
@@ -3813,13 +3816,18 @@
                 // that a session exists.
                 CP._updateSessionBadge('active', '');
                 CP.$generateBtn.prop('disabled', false);
+                if (CP.$starterChips) { CP.$starterChips.prop('disabled', false); }
                 if (CP.autoGeneratePending) {
                     CP.autoGeneratePending = false;
                     window.setTimeout(function () {
                         CP._startBriefing();
                     }, 60);
                 } else {
-                    CP.$generateBtn.focus();
+                    if (CP.$starterChips && CP.$starterChips.length) {
+                        CP.$starterChips.first().focus();
+                    } else {
+                        CP.$generateBtn.focus();
+                    }
                 }
                 break;
 
@@ -3827,6 +3835,7 @@
                 CP.$loadingMsg.text('Assembling chart evidence…');
                 CP.$statePregen.prop('hidden', true);
                 CP.$stateLoading.prop('hidden', false);
+                if (CP.$starterChips) { CP.$starterChips.prop('disabled', true); }
                 CP._generateBriefing();
                 break;
 
@@ -3878,6 +3887,7 @@
         CP.$stateExpired.prop('hidden', true);
         CP.$stateBriefed.prop('hidden', true);
         CP.$generateBtn.prop('disabled', true);
+        if (CP.$starterChips) { CP.$starterChips.prop('disabled', false); }
         CP.$clarifyLog.empty();
         CP.$briefingText.empty();
         CP.$patientQuestionsCard.prop('hidden', true);
@@ -3938,7 +3948,7 @@
                 CP.expiresAt = data.expires_at ? new Date(data.expires_at) : null;
                 CP._scheduleExpiry();
                 CP._startHeartbeat();
-                CP.autoGeneratePending = true;
+                CP.autoGeneratePending = false;
                 CP._transitionTo('ready');
             } else {
                 CP.errorMsg      = 'Failed to create a co-pilot session.';
