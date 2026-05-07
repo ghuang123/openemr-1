@@ -84,15 +84,12 @@ COPY library/ajax/track_events.php \
 COPY library/ajax/upload.php \
      /var/www/localhost/htdocs/openemr/library/ajax/upload.php
 
-# ── OAuth2 login: AuthorizationController.php (overlay master's version) ─────
-# The base image ships a pre-refactor AuthorizationController.php that calls
-# CsrfUtils::collectCsrfToken('oauth2', $session) — old (subject, session) arg
-# order. The fork's CsrfUtils now expects (session, subject), so the OAuth
-# provider login form throws a TypeError on every submit. Master's version of
-# this controller already uses the new arg order and is compatible with the
-# fork's broadened signature. Same overlay pattern as upload.php / track_events.
-COPY src/RestControllers/AuthorizationController.php \
-     /var/www/localhost/htdocs/openemr/src/RestControllers/AuthorizationController.php
+# Note: AuthorizationController.php is NOT overlaid here. The base-image
+# OpenEMR 8.x calls CsrfUtils::collectCsrfToken('oauth2', $session) with the
+# old (subject, session) arg order. Overlaying master's controller to fix
+# this cascades into Kernel / OEHttpKernel / OEGlobalsBag::getWebRoot drift
+# that the base image doesn't have. Instead, CsrfUtils.php is patched to
+# accept BOTH arg orders so the unmodified base controller works.
 
 # ── Patient finder parity with local ─────────────────────────────────────────
 COPY interface/main/finder/dynamic_finder.php \
