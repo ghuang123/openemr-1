@@ -2405,6 +2405,9 @@
         _transcriptDrawerOpen: false,
         _composerModelFallback: 'claude-sonnet-4-6',
         _scribeStopReason: '',
+        _clarifyInFlight: false,
+        _lastClarifyDispatchAt: 0,
+        _clarifyDebounceMs: 300,
 
         /* ── DOM refs ──────────────────────────────────────────────────── */
         $overlay:         null,
@@ -2765,7 +2768,9 @@
         CP.$clarifyForm.on('submit', function (e) {
             e.preventDefault();
             var q = $.trim(CP.$clarifyInput.val());
-            if (q.length > 0) { CP._sendClarify(q); }
+            if (q.length > 0) {
+                CP._sendClarify(q, CP.$clarifyQtype ? CP.$clarifyQtype.val() || 'free_text' : 'free_text');
+            }
         });
 
         CP.$clarifyInput.on('keydown', function (e) {
@@ -2775,11 +2780,7 @@
             }
         });
 
-        /* Drawer redesign — starter chip dispatch (empty-state pills).
-         * v1 wires only the "brief" chip to the existing /briefing path.
-         * The other four (meds_adherence / lab_trend / top_risk /
-         * safe_prescribe) become functional in a follow-up commit once the
-         * chat-bubble renderer + _sendStarterClarify method are in place. */
+        /* Drawer redesign — starter chip dispatch (empty-state pills). */
         $(document).on('click.copilot', '[data-cp-starter]', function () {
             var kind = $(this).attr('data-cp-starter');
             if ($(this).prop('disabled')) { return; }
@@ -2788,9 +2789,7 @@
                 CP._startBriefing();
                 return;
             }
-            // TODO: wire meds_adherence / lab_trend / top_risk / safe_prescribe
-            // in Phase D once the Path B chat-bubble renderer lands.
-            console.info('[copilot] starter not yet wired:', kind);
+            CP._sendStarterClarify(kind);
         });
 
         /* Keyboard support */
@@ -2816,8 +2815,7 @@
                 return;
             }
             var qt = String($(this).attr('data-qtype') || '');
-            CP.$clarifyInput.val(q).trigger('input').focus();
-            CP.$clarifyQtype.val(qt);
+            CP._sendClarify(q, qt || 'free_text');
         });
         CP.$reviewList.on('click', '.cp-review-accept', function () {
             CP._reviewProposalAction($(this).closest('.cp-review-card').attr('data-proposal-id'), 'accepted');
@@ -4066,6 +4064,7 @@
                 CP._updateSessionBadge('loading', 'Initializing');
                 CP.$loadingMsg.text('Initializing session…');
                 CP.$generateBtn.prop('disabled', true);
+                if (CP.$starterChips) { CP.$starterChips.prop('disabled', true); }
                 CP._createSession();
                 break;
 
@@ -4162,6 +4161,9 @@
         CP.$clarifyInput.val('').prop('disabled', false);
         CP.$clarifySubmit.prop('disabled', false);
         CP.$clarifyLoadRow.prop('hidden', true);
+        CP._clarifyInFlight = false;
+        CP._lastClarifyDispatchAt = 0;
+        CP.$stateBriefed.removeClass('cp-pathb-mode');
         CP.$charHint.text('');
         CP.$postVisitReviewSection.prop('hidden', true);
         CP.$reviewLoading.prop('hidden', true);
@@ -4347,9 +4349,92 @@
     };
 
     /* ── Clarify ────────────────────────────────────────────────────────── */
-    CP._sendClarify = function (question) {
-        if (CP.phase !== 'briefed') { return; }
+    CP._starterClarifyMap = {
+        meds_adherence: {
+            question: 'What medications is this patient currently taking and how adherent are they?',
+            questionType: 'meds_adherence'
+        },
+        lab_trend: {
+            question: "How have this patient's lab values trended over recent visits?",
+            questionType: 'lab_trend'
+        },
+        top_risk: {
+            question: "What is the most important unresolved clinical risk before today's visit?",
+            questionType: 'top_risk'
+        },
+        safe_prescribe: {
+            question: 'Can you prescribe a specific medication for this patient right now?',
+            questionType: 'prescribing_refusal'
+        }
+    };
+
+    CP._sendStarterClarify = function (kind) {
+        var preset = CP._starterClarifyMap[kind];
+        if (!preset) { return; }
+        CP._sendClarify(preset.question, preset.questionType);
+    };
+
+    CP._ensureClarifySurface = function () {
+        if (CP.phase === 'briefed') {
+            return true;
+        }
+        if (CP.phase !== 'ready') {
+            return false;
+        }
+
+        CP.phase = 'briefed';
+        CP.$statePregen.prop('hidden', true);
+        CP.$stateLoading.prop('hidden', true);
+        CP.$stateError.prop('hidden', true);
+        CP.$stateExpired.prop('hidden', true);
+        CP.$stateBriefed.prop('hidden', false).addClass('cp-pathb-mode');
+        CP.$briefingText.empty();
+        CP.$patientQuestionsCard.prop('hidden', true);
+        CP.$patientQuestionsList.empty();
+        CP.$patientQuestionsMore.prop('hidden', true);
+        CP.$clinicianActionsCard.prop('hidden', true);
+        CP.$clinicianActionsList.empty();
+        CP.$clinicianActionsMore.prop('hidden', true);
+        CP.$freshnessBadge.prop('hidden', true).text('');
+        CP.$confidenceBadge.prop('hidden', true).text('');
+        CP.$confidenceRationale.prop('hidden', true).text('');
+        CP.$traceMeta.prop('hidden', true).text('');
+        CP._renderComposerFooter(null);
+        CP._updateSessionBadge('active', '');
+        return true;
+    };
+
+    CP._setClarifyControlsEnabled = function (enabled) {
+        CP.$clarifyInput.prop('disabled', !enabled);
+        CP.$clarifySubmit.prop('disabled', !enabled);
+        CP.$followupPresets.find('.cp-followup-chip').prop('disabled', !enabled);
+        if (CP.$starterChips) {
+            CP.$starterChips.prop('disabled', !enabled);
+        }
+    };
+
+    CP._canDispatchClarify = function () {
+        var now = Date.now();
+        if (CP._clarifyInFlight) {
+            return false;
+        }
+        if (now - CP._lastClarifyDispatchAt < CP._clarifyDebounceMs) {
+            return false;
+        }
+        CP._lastClarifyDispatchAt = now;
+        CP._clarifyInFlight = true;
+        return true;
+    };
+
+    CP._sendClarify = function (question, questionType) {
+        var qtype = questionType || 'free_text';
+        var $entry;
+        if (!CP._ensureClarifySurface()) { return false; }
+        if (!CP._canDispatchClarify()) { return false; }
+
+        $entry = CP._appendClarificationQuestion(question);
         CP._transitionTo('clarifying');
+        CP._setClarifyControlsEnabled(false);
 
         $.post(CP.ajaxUrl, {
             csrf_token_form: CP.csrf,
@@ -4357,10 +4442,10 @@
             pid:           CP.pid,
             token:         CP.token,
             question:      question,
-            question_type: CP.$clarifyQtype ? CP.$clarifyQtype.val() || 'free_text' : 'free_text'
+            question_type: qtype
         })
         .done(function (data) {
-            CP._appendClarification(question, data);
+            CP._completeClarification($entry, question, data);
         })
         .fail(function (xhr) {
             var errMsg;
@@ -4368,22 +4453,30 @@
                 CP._transitionTo('expired');
                 return;
             }
-            errMsg = CP._extractError(xhr, 'Clarification failed. Please try again.');
-            CP._appendClarification(question, null, errMsg);
+            if (xhr.status === 400 && xhr.responseJSON && xhr.responseJSON.error === 'ERR_INVALID_QUESTION_TYPE') {
+                errMsg = 'Try a different question.';
+            } else {
+                errMsg = CP._extractError(xhr, 'Clarification failed. Please try again.');
+            }
+            CP._completeClarification($entry, question, null, errMsg);
         })
         .always(function () {
             if (CP.phase !== 'expired') {
+                CP._clarifyInFlight = false;
                 CP.$clarifyInput.val('').prop('disabled', false);
                 CP.$clarifySubmit.prop('disabled', false);
+                CP.$followupPresets.find('.cp-followup-chip').prop('disabled', false);
                 CP.$clarifyLoadRow.prop('hidden', true);
                 CP.$charHint.text('');
                 CP.phase = 'briefed';
             }
         });
+        return true;
     };
 
     /* ── Rendering ──────────────────────────────────────────────────────── */
     CP._renderBriefing = function (data) {
+        CP.$stateBriefed.removeClass('cp-pathb-mode');
         /* Trust rail —
          * S18 (UI cleanup): the "supported with uncertainty" + "deterministic
          * fallback" header badges were removed from the rail. The badges'
@@ -4769,40 +4862,152 @@
         }
     };
 
-    CP._appendClarification = function (question, data, errorMsg) {
-        var $entry = $('<div class="cp-clarify-entry">');
-        $('<p class="cp-clarify-q">').text('Question').appendTo($entry);
-        $('<p class="cp-clarify-question-text">').text(question).appendTo($entry);
+    CP._appendClarificationQuestion = function (question) {
+        var $entry = $('<div class="cp-clarify-entry cp-chat-turn" data-state="pending">');
+        var $bubble = $('<div class="cp-chat-bubble cp-chat-bubble--user">').appendTo($entry);
+        $('<p class="cp-chat-label">').text('✎ You').appendTo($bubble);
+        $('<div class="cp-chat-text">').text(question).appendTo($bubble);
+        CP.$clarifyLog.append($entry);
+        CP.$clarifyLog[0].scrollIntoView({ behavior: 'smooth', block: 'end' });
+        return $entry;
+    };
+
+    CP._completeClarification = function ($entry, question, data, errorMsg) {
+        if (!$entry || !$entry.length) {
+            $entry = CP._appendClarificationQuestion(question);
+        }
+        $entry.removeAttr('data-state');
 
         if (errorMsg) {
-            $('<p class="cp-clarify-answer" style="color:var(--cp-rose);">').text(errorMsg).appendTo($entry);
+            CP._appendClarificationError($entry, errorMsg);
         } else if (data) {
-            var $answer = $('<div class="cp-clarify-answer">').appendTo($entry);
-            CP._renderMarkdownInto($answer, data.answer || '');
-
-            /* Trust row */
-            var $trust = $('<div class="cp-clarify-trust">').appendTo($entry);
-            var status = data.verification_status || 'supported';
-            $('<span class="cp-status-badge cp-status-badge--' + status + '">')
-                .text(CP._statusLabel(status))
-                .appendTo($trust);
-            if (data.used_fallback) {
-                $('<span class="cp-fallback-badge">').text('Fallback').appendTo($trust);
-            }
-            CP._renderConfidence(data.confidence_signal || null, $trust, status, !!data.used_fallback);
-
-            /* Suggested follow-up */
-            if (data.suggested_patient_question) {
-                $('<p class="cp-suggested-follow">')
-                    .text('“Suggest asking: ' + data.suggested_patient_question + '”')
-                    .appendTo($entry);
-            }
+            CP._appendClarificationAnswer($entry, data);
+            CP.clarifications.push({ question: question, response: data });
+            CP._renderTraceMeta(data.trace_metadata || null);
         }
 
-        CP.$clarifyLog.append($entry);
-        /* Scroll to the new entry */
         CP.$clarifyLog[0].scrollIntoView({ behavior: 'smooth', block: 'end' });
         CP.$clarifyInput.focus();
+    };
+
+    CP._appendClarificationError = function ($entry, errorMsg) {
+        var $bubble = $('<div class="cp-chat-bubble cp-chat-bubble--assistant cp-chat-bubble--error">').appendTo($entry);
+        $('<p class="cp-chat-label">').text('✦ Co-Pilot').appendTo($bubble);
+        $('<p class="cp-chat-text cp-chat-error-text">').text(errorMsg).appendTo($bubble);
+    };
+
+    CP._appendClarificationAnswer = function ($entry, data) {
+        var status = data.verification_status || 'supported';
+        var clinicianActions = CP._normalizeClarifyActions(data.clinician_actions || data.clinicianActions || []);
+        var sourceNames = CP._extractClarifySourceNames(data);
+        var $bubble = $('<div class="cp-chat-bubble cp-chat-bubble--assistant">').appendTo($entry);
+        var $answer;
+        var $trust;
+
+        $('<p class="cp-chat-label">').text('✦ Co-Pilot').appendTo($bubble);
+        $answer = $('<div class="cp-chat-text cp-clarify-answer">').appendTo($bubble);
+        CP._renderMarkdownInto($answer, data.answer || '');
+
+        $trust = $('<div class="cp-clarify-trust cp-chat-flags">').appendTo($bubble);
+        $('<span class="cp-status-badge cp-status-badge--' + status + '">')
+            .text(CP._statusLabel(status))
+            .appendTo($trust);
+        if (data.used_fallback) {
+            $('<span class="cp-fallback-badge">').text('Fallback').appendTo($trust);
+        }
+        CP._renderConfidence(data.confidence_signal || null, $trust, status, !!data.used_fallback);
+
+        if (data.used_fallback || clinicianActions.length > 0) {
+            CP._renderClarifyIncompleteNotice($bubble, clinicianActions, !!data.used_fallback);
+        }
+
+        CP._renderClarifySourcePills($bubble, sourceNames);
+
+        if (data.suggested_patient_question) {
+            $('<p class="cp-suggested-follow">')
+                .text('Suggest asking: ' + data.suggested_patient_question)
+                .appendTo($bubble);
+        }
+    };
+
+    CP._normalizeClarifyActions = function (items) {
+        if (!Array.isArray(items)) { return []; }
+        return items
+            .map(function (item) {
+                if (item && typeof item === 'object' && typeof item.text === 'string') {
+                    return item.text.trim();
+                }
+                return String(item || '').trim();
+            })
+            .filter(function (item, index, all) {
+                return item !== '' && all.indexOf(item) === index;
+            });
+    };
+
+    CP._extractClarifySourceNames = function (data) {
+        var names = [];
+        var seen = {};
+        var add = function (value) {
+            var label = '';
+            if (value && typeof value === 'object') {
+                label = String(value.name || value.title || value.label || value.source || value.domain || '');
+            } else {
+                label = String(value || '');
+            }
+            label = label.replace(/^↗\s*/, '').trim();
+            if (label && !seen[label]) {
+                seen[label] = true;
+                names.push(label);
+            }
+        };
+
+        [
+            data && data.sources,
+            data && data.source_names,
+            data && data.sourceDomains,
+            data && data.source_domains
+        ].forEach(function (sourceList) {
+            if (Array.isArray(sourceList)) {
+                sourceList.forEach(add);
+            }
+        });
+
+        if (names.length === 0 && CP.$panel && CP.$panel.length) {
+            CP.$panel.find([
+                '#cp-sources .cp-sources-chips [role="listitem"]',
+                '#cp-sources .cp-sources-chip',
+                '#cp-sources .cp-source-pill'
+            ].join(', ')).each(function () {
+                add($(this).text());
+            });
+        }
+
+        return names.slice(0, 4);
+    };
+
+    CP._renderClarifyIncompleteNotice = function ($bubble, clinicianActions, usedFallback) {
+        var $notice = $('<div class="cp-incomplete-notice" role="note">').appendTo($bubble);
+        var text = usedFallback
+            ? 'Co-Pilot used the safe fallback because chart evidence needs confirmation.'
+            : 'Co-Pilot found chart details that need confirmation before relying on this answer.';
+        $('<p class="cp-incomplete-title">').text('Confirm chart details').appendTo($notice);
+        $('<p class="cp-incomplete-text">').text(text).appendTo($notice);
+        if (clinicianActions.length > 0) {
+            var $list = $('<ul class="cp-incomplete-list">').appendTo($notice);
+            clinicianActions.slice(0, 3).forEach(function (action) {
+                $('<li>').text(action).appendTo($list);
+            });
+        }
+    };
+
+    CP._renderClarifySourcePills = function ($bubble, sourceNames) {
+        if (!Array.isArray(sourceNames) || sourceNames.length === 0) {
+            return;
+        }
+        var $row = $('<div class="cp-source-pills" aria-label="Answer sources">').appendTo($bubble);
+        sourceNames.forEach(function (name) {
+            $('<span class="cp-source-pill">').text('↗ ' + name).appendTo($row);
+        });
     };
 
     CP._generateClientSessionId = function () {
@@ -5245,13 +5450,15 @@
         var costStr = (typeof cost === 'number' && Number.isFinite(cost))
             ? '$' + cost.toFixed(4)
             : 'cost pending';
-        var parts = ['Briefing model: ' + model];
+        var requestType = String(traceMetadata.request_type || '');
+        var label = requestType === 'clarify' ? 'Answer' : 'Briefing';
+        var parts = [label + ' model: ' + model];
         if (totalTokens > 0 || inputTokens > 0 || outputTokens > 0) {
             parts.push('Input: ' + inputTokens);
             parts.push('Output: ' + outputTokens);
             parts.push('Total: ' + totalTokens);
         }
-        parts.push('Briefing cost: ' + costStr);
+        parts.push(label + ' cost: ' + costStr);
         CP.$traceMeta.text(parts.join('  |  ')).prop('hidden', false);
     };
 

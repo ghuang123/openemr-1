@@ -359,7 +359,16 @@ try {
                 'free_text',
             ];
             $rawQuestionType = is_string($_POST['question_type'] ?? null) ? $_POST['question_type'] : '';
-            $questionType    = in_array($rawQuestionType, $questionTypeAllowList, true) ? $rawQuestionType : '';
+            if ($rawQuestionType !== '' && !in_array($rawQuestionType, $questionTypeAllowList, true)) {
+                copilot_error(
+                    400,
+                    'ERR_INVALID_QUESTION_TYPE',
+                    'Try a different question.',
+                    false,
+                    ['allowed_question_types' => $questionTypeAllowList]
+                );
+            }
+            $questionType = $rawQuestionType;
             echo json_encode($service->clarify($token, $userId, $pid, $question, $questionType)->toArray());
             break;
 

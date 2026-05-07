@@ -708,6 +708,11 @@
     background: var(--cp-indigo-soft);
 }
 
+.cp-root .cp-composer-card .cp-followup-chip:disabled {
+    cursor: wait;
+    opacity: 0.58;
+}
+
 .cp-root .cp-composer-card .cp-clarify-log {
     margin-bottom: 10px;
 }
@@ -718,6 +723,138 @@
 
 .cp-root .cp-composer-card .cp-clarify-form {
     margin: 0;
+}
+
+.cp-root #cp-state-briefed.cp-pathb-mode .cp-content > .cp-section-eyebrow,
+.cp-root #cp-state-briefed.cp-pathb-mode #cp-briefing-text,
+.cp-root #cp-state-briefed.cp-pathb-mode #cp-patient-questions-card,
+.cp-root #cp-state-briefed.cp-pathb-mode #cp-clinician-actions-card,
+.cp-root #cp-state-briefed.cp-pathb-mode .cp-content > .cp-divider {
+    display: none;
+}
+
+.cp-root .cp-composer-card .cp-chat-turn {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+}
+
+.cp-root .cp-composer-card .cp-chat-turn[data-state="pending"] .cp-chat-bubble--user {
+    box-shadow: 0 0 0 2px rgba(91, 101, 220, 0.08);
+}
+
+.cp-root .cp-composer-card .cp-chat-bubble {
+    max-width: 85%;
+    border-radius: 10px;
+    padding: 10px 12px;
+    line-height: 1.5;
+}
+
+.cp-root .cp-composer-card .cp-chat-bubble--user {
+    align-self: flex-end;
+    background: var(--cp-indigo-soft);
+    color: var(--cp-ink);
+}
+
+.cp-root .cp-composer-card .cp-chat-bubble--assistant {
+    align-self: flex-start;
+    border: 1px solid #dbe1ef;
+    background: #ffffff;
+    color: var(--cp-ink);
+    box-shadow: 0 2px 8px rgba(18, 32, 86, 0.06);
+}
+
+.cp-root .cp-composer-card .cp-chat-bubble--error {
+    border-color: #f1c6ce;
+    background: #fff8f8;
+}
+
+.cp-root .cp-composer-card .cp-chat-label {
+    margin: 0 0 5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0;
+    line-height: 1.2;
+    text-transform: uppercase;
+    color: #54607a;
+}
+
+.cp-root .cp-composer-card .cp-chat-bubble--user .cp-chat-label {
+    color: var(--cp-indigo);
+}
+
+.cp-root .cp-composer-card .cp-chat-text {
+    margin: 0;
+    font-size: 13px;
+    word-break: break-word;
+}
+
+.cp-root .cp-composer-card .cp-chat-error-text {
+    color: var(--cp-rose);
+}
+
+.cp-root .cp-composer-card .cp-chat-flags {
+    margin-top: 9px;
+}
+
+.cp-root .cp-composer-card .cp-incomplete-notice {
+    margin-top: 10px;
+    padding: 9px 10px;
+    border-left: 3px solid #c98216;
+    border-radius: 8px;
+    background: #fff7df;
+    color: #5e3d05;
+}
+
+.cp-root .cp-composer-card .cp-incomplete-title {
+    margin: 0 0 3px;
+    font-size: 12px;
+    font-weight: 800;
+}
+
+.cp-root .cp-composer-card .cp-incomplete-text {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.cp-root .cp-composer-card .cp-incomplete-list {
+    margin: 6px 0 0;
+    padding-left: 18px;
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.cp-root .cp-composer-card .cp-source-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+}
+
+.cp-root .cp-composer-card .cp-source-pill {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    min-height: 24px;
+    border: 1px solid #d8dfef;
+    border-radius: 999px;
+    background: #f8fbff;
+    color: #34415e;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0;
+    line-height: 1.2;
+    overflow: hidden;
+    padding: 4px 8px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .cp-root .cp-composer-input-wrap {
