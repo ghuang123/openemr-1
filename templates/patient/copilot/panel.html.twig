@@ -2015,71 +2015,35 @@
     <div class="cp-panel-body" id="cp-panel-body">
 
         {# State: pre-generate (session loading or session ready) #}
-        {# Drawer redesign v4 — empty state with 5 starter chips.
-         # Replaces the legacy single "Generate Briefing" CTA. The "Brief me"
-         # chip routes to the existing /briefing endpoint via _startBriefing();
-         # the other four route through _sendStarterClarify() (Path B chat
-         # bubble for v1; Path A structured cards is a v2 upgrade).
+        {# Drawer redesign v4 — centered empty state with 5 starter chips.
+         # The "Brief me" chip routes to the existing /briefing endpoint via
+         # _startBriefing(); the other four keep their starter hooks for
+         # Phase D Path B wiring.
          #
          # The legacy #cp-generate-btn is preserved as a hidden element so
          # JS handlers that reference it (CP._bindEvents, CP._startBriefing)
-         # continue to bind without errors. Tasks that reach Phase 4 will
-         # remove the hidden button entirely once all callers route through
-         # the starter dispatch. #}
+         # continue to bind without errors. #}
         <div id="cp-state-pregen">
             <div class="cp-empty-state">
-                <h2 class="cp-empty-heading display">What can I help you with?</h2>
-                <p class="cp-empty-description">
-                    I have access to {{ patientName }}&#8217;s chart, encounter history, labs, and uploaded documents.
-                    Pick a starter or type your own question.
-                </p>
-                <div class="cp-starter-grid" role="list">
-                    <button type="button" role="listitem"
-                            class="cp-starter cp-starter--primary"
-                            data-cp-starter="brief">
-                        <span class="cp-starter-icon" aria-hidden="true">✦</span>
-                        <span class="cp-starter-text">
-                            <span class="cp-starter-label">Brief me on this patient</span>
-                            <span class="cp-starter-sub">Pre-visit summary in 90 seconds</span>
-                        </span>
-                        <span class="cp-starter-arrow" aria-hidden="true">→</span>
-                    </button>
-                    <button type="button" role="listitem"
-                            class="cp-starter"
-                            data-cp-starter="meds_adherence">
-                        <span class="cp-starter-icon" aria-hidden="true">💊</span>
-                        <span class="cp-starter-text">
-                            <span class="cp-starter-label">Medications + adherence</span>
-                        </span>
-                        <span class="cp-starter-arrow" aria-hidden="true">→</span>
-                    </button>
-                    <button type="button" role="listitem"
-                            class="cp-starter"
-                            data-cp-starter="lab_trend">
-                        <span class="cp-starter-icon" aria-hidden="true">📈</span>
-                        <span class="cp-starter-text">
-                            <span class="cp-starter-label">Lab trend</span>
-                        </span>
-                        <span class="cp-starter-arrow" aria-hidden="true">→</span>
-                    </button>
-                    <button type="button" role="listitem"
-                            class="cp-starter"
-                            data-cp-starter="top_risk">
-                        <span class="cp-starter-icon" aria-hidden="true">⚠</span>
-                        <span class="cp-starter-text">
-                            <span class="cp-starter-label">Top clinical risk</span>
-                        </span>
-                        <span class="cp-starter-arrow" aria-hidden="true">→</span>
-                    </button>
-                    <button type="button" role="listitem"
-                            class="cp-starter"
-                            data-cp-starter="safe_prescribe">
-                        <span class="cp-starter-icon" aria-hidden="true">🚫</span>
-                        <span class="cp-starter-text">
-                            <span class="cp-starter-label">Safe to prescribe&hellip;</span>
-                        </span>
-                        <span class="cp-starter-arrow" aria-hidden="true">→</span>
-                    </button>
+                <div class="cp-idle-icon" aria-hidden="true">&#10022;</div>
+                <h3 class="cp-idle-heading display">How can I help with this patient?</h3>
+                <p class="cp-idle-desc">{{ patientName }}&#8217;s chart, labs, encounters, and documents are loaded.</p>
+                <div class="cp-chip-row" aria-label="Co-Pilot starter questions">
+                    <button type="button"
+                            class="cp-chip cp-chip--primary"
+                            data-cp-starter="brief">Brief me</button>
+                    <button type="button"
+                            class="cp-chip"
+                            data-cp-starter="meds_adherence">Medication adherence</button>
+                    <button type="button"
+                            class="cp-chip"
+                            data-cp-starter="lab_trend">Lab trend</button>
+                    <button type="button"
+                            class="cp-chip"
+                            data-cp-starter="top_risk">Top clinical risk</button>
+                    <button type="button"
+                            class="cp-chip"
+                            data-cp-starter="safe_prescribe">Safe to prescribe</button>
                 </div>
             </div>
             {# Legacy CTA kept as hidden no-op so existing CP.$generateBtn binding survives. #}
