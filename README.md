@@ -189,6 +189,9 @@ Review each proposal card: **Accept** writes it to the chart, **Edit** lets you 
 | `LANGFUSE_PUBLIC_KEY` | No (if enabled) | — | Langfuse public key (`pk-lf-...`) |
 | `LANGFUSE_SECRET_KEY` | No (if enabled) | — | Langfuse secret key (`sk-lf-...`) |
 | `COPILOT_EVIDENCE_SOURCE` | No | `sql` | Evidence adapter: `sql` (default), `fhir`, or `hybrid` |
+| `COPILOT_CLARIFY_VIA_W2` | No | `0` | Set to `1` to route typed clarify questions through the W2 supervisor |
+| `PINECONE_API_KEY` | No (unless dense enabled) | — | Pinecone API key for W2 dense retrieval and backfill scripts |
+| `PINECONE_INDEX_HOST` | No (unless dense enabled) | — | Pinecone index data-plane host, e.g. `https://...svc...pinecone.io` |
 | `COPILOT_BRIEFING_JSON_SCHEMA_ENABLED` | No | `0` | Set to `1` to enable structured JSON briefing output (S12) |
 | `COPILOT_VOICE_SCRIBE_ENABLED` | No | `0` | Set to `1` to enable persisted voice scribe mode |
 

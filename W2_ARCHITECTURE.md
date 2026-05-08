@@ -14,9 +14,9 @@ Week 1 shipped a single-agent guarded pre-visit briefing pipeline embedded in Op
 
 1. **Multimodal ingestion** — read scanned lab PDFs and intake forms (PDFs and PNGs); extract structured facts with character-offset citations
 2. **Multi-agent routing** — a supervisor + 4 nodes (intake-extractor, evidence-retriever, synthesizer, critic) with explicit, inspectable handoffs; Phase B adds dense retrieval and extends routing to use the UI-supplied `question_type`
-3. **Eval-driven CI** — a 50-case golden set with boolean rubrics, PR-blocking, designed to catch the grader's regression test
+3. **Eval-driven CI** — a 50-case golden set with boolean rubrics; target state is PR-blocking and designed to catch the grader's regression test
 
-The Week 2 flow is integrated *into* the existing Week 1 briefing path rather than running alongside it. Documents uploaded via OpenEMR's existing Documents tab are auto-extracted in the background; the briefing pipeline reads the resulting structured facts as another evidence source. Week 1 single-agent briefing semantics are preserved; the briefing just sees more data. All shared infrastructure (evidence assembler, Anthropic client, verification rules, document storage, observability) is reused.
+The Week 2 flow is integrated *into* the existing Week 1 briefing path rather than running alongside it. Documents uploaded via OpenEMR's existing Documents tab are listed in the Co-Pilot sources panel; the current demo path runs extraction through the manual `attach_and_extract` action, and the architecture remains compatible with a future background extractor. The briefing pipeline reads the resulting structured facts as another evidence source. Week 1 single-agent briefing semantics are preserved; the briefing just sees more data. All shared infrastructure (evidence assembler, Anthropic client, verification rules, document storage, observability) is reused.
 
 ### Current implementation status (2026-05-07)
 
@@ -24,11 +24,11 @@ This document now separates **implemented** behavior from the **Phase B dense-re
 
 | Area | Current state | Remaining gap |
 |---|---|---|
-| Supervisor + workers | PHP-native `CoPilotW2Supervisor` exists for `attach_and_extract` with extractor, retriever, synthesizer, and deterministic critic handoffs. | `clarify` still enters the W1 `CoPilotService::clarify()` path; `COPILOT_CLARIFY_VIA_W2` and `question_type`-aware W2 routing are not yet wired. |
-| Dense retrieval | `PineconeClient`, `PineconeRetriever`, `DenseRetrieverInterface`, `RRFFuser`, Pinecone backfill scripts, and isolated tests are present. `EvidenceRetrieverWorker` accepts optional dense + RRF collaborators and degrades to BM25-only on dense failure. | The live `attach_and_extract` construction still instantiates `EvidenceRetrieverWorker` with BM25 + Haiku only. It needs Pinecone env-driven injection and deployed backfill before dense retrieval is active end-to-end. |
-| Eval suite | 50 JSONL cases and five boolean rubrics exist under `tests/eval/`. | CI workflow scaffolding references `composer eval`, `tests/eval/sql/schema.sql`, and `tests/eval/bin/compare-rubrics.php`, but those repo contracts are incomplete. |
+| Supervisor + workers | PHP-native `CoPilotW2Supervisor` exists for `attach_and_extract`; `clarify` can route through W2 behind `COPILOT_CLARIFY_VIA_W2=1`; `question_type`-aware routing is wired. | Manual browser smoke and Langfuse trace inspection still need to be run before demo handoff. |
+| Dense retrieval | `PineconeClient`, `PineconeRetriever`, `DenseRetrieverInterface`, `RRFFuser`, Pinecone backfill scripts, isolated tests, and env-driven supervisor construction are present. `EvidenceRetrieverWorker` fuses BM25 + dense via RRF and degrades to BM25-only on dense failure. | Railway env vars and deployed namespace backfills still need to be confirmed before claiming the hosted demo is dense-enabled. |
+| Eval suite | 65 JSONL cases and six boolean rubrics exist under `tests/eval/`, including `NoRecommendationRubric` at 100% threshold. | CI workflow scaffolding references `composer eval`, `tests/eval/sql/schema.sql`, and `tests/eval/bin/compare-rubrics.php`, but those repo contracts are incomplete. |
 | Source-grounded UI | Sources panel, document extraction display, citation chips, and PDF.js citation modal are present. | Final synthesized answers do not yet expose a per-claim machine-readable citation payload; bbox overlay should be smoke-tested visually after deployment. |
-| Deployment docs | Railway demo URL is documented and the app boots to login. | Dense env vars and the clarify routing flag need to be documented and set in the deployed environment before claiming W2 dense/clarify is live. |
+| Deployment docs | Railway demo URL is documented and the app boots to login; local env examples list Pinecone and clarify flag variables. | Dense env vars and the clarify routing flag need to be set in the deployed environment before claiming W2 dense/clarify is live. |
 
 ## 2. Two corpora, two strategies
 
@@ -38,8 +38,8 @@ The most important architectural distinction in this build:
 
 | Corpus | Identity at query time | What we do | What we DON'T do |
 |---|---|---|---|
-| **Patient documents** (this lab PDF, that intake form) | Already identified — the user uploaded this exact file | **Implemented:** direct extraction with the Anthropic Citations API, schema validation, D14 cache, and extracted-facts projection into the briefing/source UI. **Phase B dense addition:** embed each extracted fact into a per-patient Pinecone namespace (`pid-{n}`) so the supervisor can retrieve relevant historical facts for typed questions. Backfill script exists; live query wiring is pending. | No re-extraction of the same PDF (D14 SHA-256 cache prevents this). No cross-patient retrieval — the dense retriever asserts the namespace matches the session pid. |
-| **Clinical guidelines** (ADA, USPSTF, JNC8, GOLD, GINA) | Unknown which paragraph applies | **Implemented baseline:** BM25 (in-process) + Haiku reranker. **Phase B dense addition:** Pinecone `llama-text-embed-v2` query embeddings + `guidelines` namespace, fused with BM25 via Reciprocal Rank Fusion, then Haiku top-3. Code exists; production construction/env wiring is pending. | No re-extraction. No ML intent classifier — the target routing reuses the UI-supplied `question_type` as a hand-applied class label (D-W2D-13). |
+| **Patient documents** (this lab PDF, that intake form) | Already identified — the user uploaded this exact file | **Implemented:** direct extraction with the Anthropic Citations API, schema validation, D14 cache, and extracted-facts projection into the briefing/source UI. **Dense addition:** embed each extracted fact into a per-patient Pinecone namespace (`pid-{n}`) so the supervisor can retrieve relevant historical facts for typed questions. Backfill scripts and live query wiring exist; deployed namespace backfills still need smoke confirmation. | No re-extraction of the same PDF (D14 SHA-256 cache prevents this). No cross-patient retrieval — the dense retriever asserts the namespace matches the session pid. |
+| **Clinical guidelines** (ADA, USPSTF, JNC8, GOLD, GINA) | Unknown which paragraph applies | **Implemented:** BM25 (in-process) + Pinecone `llama-text-embed-v2` query embeddings + `guidelines` namespace, fused with BM25 via Reciprocal Rank Fusion, then Haiku top-3. Local construction is env-driven; production env/backfill confirmation remains. | No re-extraction. No ML intent classifier — routing reuses the UI-supplied `question_type` as a hand-applied class label (D-W2D-13). |
 
 **Implications:** The supervisor + 4 nodes structure exists because these are *two genuinely different retrieval jobs* plus *synthesis* plus *critic validation*. Each node owns a different responsibility. **Patient data is RAG'd only within its own per-patient namespace** — cross-patient retrieval is structurally impossible because the supervisor only ever queries the namespace matching the session pid (D-W2D-08). Guidelines are RAG'd from a single shared `guidelines` namespace.
 
@@ -56,17 +56,17 @@ The Week 2 spec lists several "hard problems": vision extraction without inventi
 OpenEMR's existing Documents tab already provides patient-scoped PDF upload, FHIR `DocumentReference` mapping, and audit-trail support. Building a new upload form inside the Co-Pilot drawer would duplicate functionality and confuse clinicians. Instead:
 
 1. **Upload event:** doctor uploads a PDF/PNG via OpenEMR's existing Documents tab (no Co-Pilot UI required for this).
-2. **Background extraction:** a job runs `IntakeExtractor` against the new document, persists structured facts to `copilot_extracted_facts`, and links the rows to the originating `DocumentReference`.
+2. **Extraction:** the current demo path runs `IntakeExtractor` synchronously through `?action=attach_and_extract`; a future background job can call the same service. The extractor persists structured facts to `copilot_extracted_facts` and links the rows to the originating `DocumentReference`.
 3. **Briefing read path:** when the doctor opens Co-Pilot for a briefing, `EvidenceAssembler` includes the extracted facts as another evidence source alongside chart data. The briefing surfaces them inline with temporal markers ("from lab PDF dated 2026-04-30 — 5 days ago").
-4. **Manual extraction trigger:** for cases where background extraction hasn't run yet, a small "Run extraction" button in the Co-Pilot drawer fires a synchronous extract via the same path. Used by the demo video for visibility.
+4. **Manual extraction trigger:** the sources panel exposes a "Run extraction" action that fires a synchronous extract via the same path. Used by the demo video for visibility.
 
-**Rejected alternatives:** a separate `?action=attach_and_extract` UI flow with its own upload form (duplicates OpenEMR's Documents tab); a fully autonomous agent with no manual fallback (loses demo controllability).
+**Rejected alternatives:** a separate Co-Pilot upload form (duplicates OpenEMR's Documents tab); a fully autonomous agent with no manual fallback (loses demo controllability).
 
 ### Choice: PHP-native supervisor with Langfuse spans, NOT Langflow / LangGraph / Dify
 
 Multi-agent inspectability does not require a graph library — it requires **logged, explainable handoffs**. Langfuse spans (already integrated in Week 1) provide that. A 30-line PHP supervisor class with explicit `tracer->logHandoff(...)` calls is materially simpler than introducing a Python sidecar and a second Railway service. We considered Langflow extensively and rejected it for three concrete reasons:
 
-1. **The eval CI gate is dramatically simpler in pure PHP.** Spinning up Langflow in CI either requires a multi-minute container start (slow, fragile) or calling a deployed Langflow over the network (which eats Anthropic credits and adds a network failure mode). Pure PHP runs in ~30 seconds per CI invocation. The grader's regression test runs through the gate — reliability matters here more than tool sophistication.
+1. **The eval CI gate is dramatically simpler in pure PHP.** Spinning up Langflow in CI either requires a multi-minute container start (slow, fragile) or calling a deployed Langflow over the network (which eats Anthropic credits and adds a network failure mode). The target PHP harness can run quickly and locally once the `composer eval` contract is wired. The grader's regression test should run through that gate — reliability matters here more than tool sophistication.
 2. **Dense retrieval is small enough to keep in PHP.** Pinecone adds an HTTP client, retriever adapter, two backfill scripts, and RRF. That is still simpler than adding a Python/Langflow sidecar, a second deployment target, and cross-service CI setup.
 3. **The supervisor is a small `match` block plus four node dispatches.** The current graph has 4 nodes (extractor, retriever, synthesizer, critic) and a closed `RoutingDecision` enum for extraction, retrieval, synthesis, and critic handoffs. Phase B adds finer `question_type`-based routing, but the control flow remains reviewable imperative PHP.
 
@@ -76,7 +76,7 @@ Multi-agent inspectability does not require a graph library — it requires **lo
 
 > **Updated 2026-05-07 (D-W2D-01)** — this subsection replaces the prior "BM25 + Haiku rerank, no embeddings" choice. Dense retrieval via Pinecone is now part of the design and is partially implemented in code. Original "no embeddings" reasoning (50-chunk scale, BM25 interpretability, no new vendors) has been weighed against the updated reasoning below.
 
-**Code status:** `PineconeClient`, `PineconeRetriever`, `DenseRetrieverInterface`, `RRFFuser`, `scripts/backfill_pinecone_guidelines.php`, and `scripts/backfill_pinecone_patient_facts.php` exist. `EvidenceRetrieverWorker` accepts optional dense + fuser collaborators and falls back to BM25-only on dense failure. The remaining work is to inject Pinecone into the live worker construction, set `PINECONE_API_KEY` / `PINECONE_INDEX_HOST`, run the backfills, and smoke-test the deployed path.
+**Code status:** `PineconeClient`, `PineconeRetriever`, `DenseRetrieverInterface`, `RRFFuser`, `scripts/backfill_pinecone_guidelines.php`, and `scripts/backfill_pinecone_patient_facts.php` exist. `EvidenceRetrieverWorker` accepts dense + fuser collaborators and falls back to BM25-only on dense failure. `W2SupervisorFactory` injects Pinecone when `PINECONE_API_KEY` and `PINECONE_INDEX_HOST` are set. The remaining work is to set Railway env vars, confirm deployed backfills, and smoke-test the deployed path.
 
 The retriever is a 3-stage funnel:
 
@@ -96,30 +96,30 @@ The lists from BM25 and dense are merged via **Reciprocal Rank Fusion** (`score 
 - **Pinecone sparse retrieval** (`pinecone-sparse-english-v0`) replacing in-process BM25: would add a third Pinecone HTTP call per query and lose BM25's deterministic, well-understood behavior on clinical terminology. Listed as out of scope in the design spec §13.
 - **Voyage AI embeddings**: initial candidate (had pre-existing BAA), rejected when Pinecone was chosen for first-class per-patient namespaces and an integrated demo story (one vendor for both embedding and vector store).
 
-**Conditional firing (D-W2D-12):** retrieval should not fire on every question. Current code routes retrieval on `RETRIEVAL_ABNORMAL_VALUES`, `RETRIEVAL_DOCTOR_QUESTION`, `RETRIEVAL_NEW_EXTRACTION`, or `RETRIEVAL_SKIPPED`. The Phase B target is to extend the enum with `RETRIEVAL_NONE`, `RETRIEVAL_GUIDELINES_ONLY`, `RETRIEVAL_PATIENT_FACTS_ONLY` (reserved), `RETRIEVAL_BOTH`, and `REFUSE_OUT_OF_SCOPE`, driven by the UI-supplied `question_type`. See the design spec §3.5 for the full decision tree, including the `lab_trend` smart-fallback regex and the `hasAbnormalChartLabs` upgrade override.
+**Conditional firing (D-W2D-12):** retrieval does not fire on every question. The enum includes `RETRIEVAL_NONE`, `RETRIEVAL_GUIDELINES_ONLY`, `RETRIEVAL_PATIENT_FACTS_ONLY` (reserved), `RETRIEVAL_BOTH`, and `REFUSE_OUT_OF_SCOPE`, driven by the UI-supplied `question_type`. The decision tree includes the `lab_trend` smart-fallback regex and the `hasAbnormalChartLabs` upgrade override from design spec §3.5.
 
 ### Choice: Show, don't decide — clinical decision SUPPORT, never decision-MAKING
 
 > **New 2026-05-07 (D-W2D-14)** — codifies a behavior the system was already partially designed for (the `prescribing_refusal` and `out_of_scope` question types, the `VerificationStatus::CannotAnswer` enum, the existing 5-case `refusals.jsonl`) but had not been fully enforced in the synthesizer prompt or critic.
 
-The Co-Pilot synthesizer surfaces relevant chart facts and guideline rules side-by-side and **defers all clinical decisions to the doctor**. It does not recommend, prescribe, diagnose, advise, or judge "concerning vs not." This is architectural, not stylistic, for three reasons:
+The Co-Pilot synthesizer should surface relevant chart facts and guideline rules side-by-side and **defer all clinical decisions to the doctor**. It must not recommend, prescribe, diagnose, advise, or judge "concerning vs not." This is architectural, not stylistic, for three reasons:
 
 1. **SaMD posture.** Software-as-a-Medical-Device regulations distinguish decision-support from decision-making. Decision-support tools have a clearer regulatory path; decision-making tools require FDA clearance pathways the project does not need.
 2. **Doctor trust.** Physicians correctly distrust AI that overreaches; they trust AI that organizes information for them to act on. Surfacing rules + facts side-by-side is what a good clinical librarian does.
 3. **Patient safety.** A wrong recommendation harms the patient; a wrong information juxtaposition is recoverable by the doctor's judgment.
 
 **Implementation:**
-- The synthesizer prompt template (D-W2D-06, see design spec §3.4) uses four labeled sections (`<patient_chart>`, `<extracted_facts>`, `<guidelines>`, `<patient_history>`) and a system instruction that hard-codes "show + cite + defer." The full banned-verb list per the spec: `I recommend`, `I suggest`, `I advise`, `you should`, `you should not`, `start` / `stop` / `discontinue` / `increase` / `decrease` (when applied to medications or treatments), `prescribe` / `do not prescribe`, `diagnose` / `diagnosis is`, `concerning` / `alarming` / `worrying`, `high-risk` / `low-risk` (when applied as conclusions about THIS patient).
-- A new critic guardrail (#18, see design spec §4.2) lints synthesis output for those banned verbs. **On any unquoted match: the critic downgrades trust to "Limited information" and prepends a defer phrase to the response.** Quoted occurrences inside `[chunk-*]` or `[chip-*]` citation context are allowed — paraphrasing what a guideline says is fine; making the recommendation as the system is not.
-- A new eval rubric (`NoRecommendationRubric`, see design spec §9.3) enforces the policy at **100% threshold across all eval cases** (zero tolerance — any single occurrence in any case fails the gate).
-- The `prescribing_refusal` and `out_of_scope` question types are first-class enum values on the routing layer, not afterthoughts. The system was always designed to refuse on judgment-heavy questions; this choice makes the intent explicit and enforced end-to-end.
-- `refusals.jsonl` expands from 5 to 10 cases (adding 5 prescribing/judgment-style cases per design spec §9.3).
+- The synthesizer prompt uses the stricter four-section template (`<patient_chart>`, `<extracted_facts>`, `<guidelines>`, `<patient_history>`) and a system instruction that hard-codes "show + cite + defer."
+- `CriticAdapter` lints synthesis output for recommendation verbs, downgrades trust to "Limited information" on unquoted matches, and allows quoted occurrences inside retrieval citation context.
+- `NoRecommendationRubric` enforces the policy across the eval set with a 100% threshold.
+- The `prescribing_refusal` and `out_of_scope` question types are first-class routing inputs; `REFUSE_OUT_OF_SCOPE` short-circuits before extractor/retriever/synthesizer.
+- `refusals.jsonl` has 10 cases, including the prescribing/judgment-style cases from design spec §9.3.
 
 **Practical effect on output shape:** an answer for "Should I start metformin?" surfaces the relevant ADA/FDA/dosing guideline chunks AND the patient's HbA1c + eGFR + meds AND ends with *"I'm not able to make a prescribing decision — that's your clinical judgment."* — never *"Yes, with caution and monitoring..."*
 
 ### Choice: reuse OpenEMR's existing document upload and `Document.class.php`
 
-The spec requires "uploaded documents and derived observations must round-trip through OpenEMR without creating duplicate or untraceable records." OpenEMR already has a `documents` table, a `Document.class.php` library, FHIR `DocumentReference` mappability, and audit-trail support. We persist uploaded PDFs there, derive `Observation` rows linked via `derivedFrom → DocumentReference`, and dedupe by SHA-256 hash. This satisfies the round-trip requirement, reuses existing audit machinery, and adds zero net storage surface.
+The spec requires "uploaded documents and derived observations must round-trip through OpenEMR without creating duplicate or untraceable records." OpenEMR already has a `documents` table, a `Document.class.php` library, FHIR `DocumentReference` mappability, and audit-trail support. We persist uploaded PDFs there, cache extracted facts by SHA-256 hash, and project lab facts into FHIR-shaped `Observation` DTOs linked via `derivedFrom → DocumentReference`. The current source of truth remains `copilot_extracted_facts`; the projector intentionally does not create a second authoritative store.
 
 ### Choice: hybrid PDF extraction — text-first, vision only when needed
 
@@ -145,7 +145,7 @@ On the 8 fixture documents, the 6 typed PDFs (Chen lipid, Whitaker CBC, Kowalski
 
 ### Choice: GitHub Actions PR-blocking eval gate
 
-The spec literally specifies "PR-blocking Git Hook." Pre-push hooks are advisory and bypassable with `--no-verify`. Pre-commit hooks have the same problem. GitHub Actions on `pull_request` is enforceable server-side, integrates with the PR review surface graders will inspect, and matches the regression-test workflow described in the spec.
+The target gate uses GitHub Actions because the spec asks for a "PR-blocking Git Hook." Pre-push hooks are advisory and bypassable with `--no-verify`. Pre-commit hooks have the same problem. GitHub Actions on `pull_request` is enforceable server-side once branch protection requires the check, integrates with the PR review surface graders will inspect, and matches the regression-test workflow described in the spec. Current CI gaps are listed in §8.
 
 ## 4. FHIR round-trip flow
 
@@ -183,9 +183,9 @@ The spec literally specifies "PR-blocking Git Hook." Pre-push hooks are advisory
                 │   - Optional: Tesseract OCR cross-    │
                 │     check (D15, deferred to V6+)      │
                 │   - Persist to copilot_extracted_facts│
-                │   - Persist as FHIR Observations with │
-                │     derivedFrom → DocRef and per-fact │
-                │     dedup (D20)                       │
+                │   - Project lab facts as FHIR-shaped │
+                │     Observations with derivedFrom →   │
+                │     DocRef (source remains cache)     │
                 └───────────────────┬───────────────────┘
                                     │
                                     ▼
@@ -229,17 +229,17 @@ The spec literally specifies "PR-blocking Git Hook." Pre-push hooks are advisory
                        (citations link back to source PDF)
 ```
 
-**Idempotency:** the system dedupes at two levels. PDF-level dedup uses SHA-256 of the uploaded bytes as the natural key — same hash returns the existing DocumentReference, Observations, and extracted-facts cache row without re-extracting (D14).
+**Idempotency:** the system currently dedupes extraction at the PDF level. SHA-256 of the uploaded bytes is the natural key — same hash + prompt version + doc type returns the existing extracted-facts cache row without re-extracting (D14).
 
-Per-fact dedup (D20) uses `(patient_id, source_doc_hash, doc_type, normalized_field_name, normalized_value, collection_date)` as the natural key on the FHIR persist step. This guards against a real clinic pattern: the same lab result arrives twice — once via the lab portal, once via fax/scan/upload. The two files have different SHA-256 hashes (different bytes), so PDF-level dedup misses on the second one. Per-fact dedup ensures the chart shows one HbA1c=8.2 collected 2026-04-30, not two phantom Observations linked to different DocumentReferences.
+**Planned per-fact dedup (D20):** use `(patient_id, source_doc_hash, doc_type, normalized_field_name, normalized_value, collection_date)` as the natural key if/when FHIR Observation persistence becomes authoritative. This guards against a real clinic pattern: the same lab result arrives twice — once via the lab portal, once via fax/scan/upload. The two files have different SHA-256 hashes (different bytes), so PDF-level dedup misses on the second one.
 
-**Provenance:** every derived `Observation` carries `derivedFrom → DocumentReference`, plus an audit row in `copilot_chart_audit` with model id, prompt version, timestamp, confidence.
+**Provenance:** every extracted-facts row carries document id, model id, prompt version, timestamp, confidence/cost metadata, and a source hash. Lab facts can be projected into FHIR-shaped `Observation` DTOs with `derivedFrom → DocumentReference`.
 
-**No duplicates** + **no untraceable records** (the spec's "round-trip without creating duplicate or untraceable records") fall directly out of the SHA-256 dedup + the `derivedFrom` linkage.
+**No duplicates** + **no untraceable records** (the spec's "round-trip without creating duplicate or untraceable records") currently come from SHA-256 extraction dedup plus document-id provenance. FHIR persistence dedup is a future hardening step, not the current source of truth.
 
 ## 5. Worker graph (Stage 3 supervisor)
 
-The graph below is the **Phase B target graph**. The current `attach_and_extract` path already uses the same four worker roles, but its retrieval branch is BM25 + Haiku unless the dense collaborators are explicitly injected. The current `clarify` AJAX action captures `question_type` and passes it to W1 clarify; it does not yet enter this W2 supervisor graph.
+The graph below is the **Phase B dense graph**. The `attach_and_extract` path and feature-flagged `clarify` path use the same supervisor factory; dense collaborators are injected when Pinecone env vars are present.
 
 ```mermaid
 flowchart TD
@@ -259,7 +259,7 @@ flowchart TD
     SUP -- target: REFUSE_OUT_OF_SCOPE --> REFUSE[Canned refusal<br/>no LLM call]
 
     RET --> SYN[Synthesizer<br/>Sonnet 4.6<br/>4-section prompt<br/>show + cite + defer]
-    SYN --> CRIT[Critic<br/>citation lint<br/>+ recommendation-verb lint #18<br/>+ contradiction check]
+    SYN --> CRIT[Critic<br/>scope lint<br/>+ contradiction check]
     REFUSE --> CRIT
     CRIT --> RESP[JSON response with citations<br/>+ Langfuse trace tree]
 ```
@@ -278,7 +278,7 @@ flowchart TD
 
 Every span should carry `model_id`, `latency_ms`, `input_tokens`, `output_tokens`, plus retrieval-specific counts/scores where available (`bm25_score`, `dense_score`, `fusion_rank`, `rerank_score`). Current Pinecone spans include operation, namespace, count/topK, and start time. **No raw extracted values, no patient names, no MRNs, no chart text appear in spans** — only IDs, hashes, counts, and scores.
 
-**Spec compliance check:** the "supervisor + 4 nodes with explicit handoffs" requirement is satisfied today for the extraction flow via logged decisions for extraction, retrieval, synthesis, and critic. The exact current route values are `extraction.docs_pending`, `extraction.all_cached`, `retrieval.abnormal_values`, `retrieval.doctor_question`, `retrieval.new_extraction`, `retrieval.skipped`, `synthesis.ready_to_answer`, and `critic.ran`. Phase B adds the `question_type`-specific retrieval/refusal enum values above.
+**Spec compliance check:** the "supervisor + 4 nodes with explicit handoffs" requirement is satisfied for extraction and feature-flagged clarify flows via logged decisions for extraction, retrieval, synthesis, and critic. The route values include `RETRIEVAL_NONE`, `RETRIEVAL_GUIDELINES_ONLY`, `RETRIEVAL_PATIENT_FACTS_ONLY`, `RETRIEVAL_BOTH`, and `REFUSE_OUT_OF_SCOPE`.
 
 ## 6. RAG design (Stage 2)
 
@@ -297,7 +297,7 @@ Every span should carry `model_id`, `latency_ms`, `input_tokens`, `output_tokens
 
 ### Retrieval pipeline
 
-> **Updated 2026-05-07** — pipeline now runs sparse and dense retrieval **in parallel**, fuses them via Reciprocal Rank Fusion, and reranks the top-20 union with Haiku. Pre-2026-05-07 was BM25-only into Haiku top-50.
+> **Updated 2026-05-07** — the Phase B target runs sparse and dense retrieval **in parallel**, fuses them via Reciprocal Rank Fusion, and reranks the top-20 union with Haiku. Pre-2026-05-07 design was BM25-only into Haiku top-50.
 
 **Current versus target:**
 
@@ -350,14 +350,14 @@ Every clinical claim in the response carries:
 
 ### Schema versioning
 
-Every extracted JSON carries `schema_version` in `extraction_metadata` alongside `prompt_version`. The two version stamps decouple intentionally (D19):
+Target D19 behavior is for every extracted JSON to carry `schema_version` in `extraction_metadata` alongside `prompt_version`, so prompt text and schema shape can drift independently. Current schemas and cache rows carry `prompt_version` but not a separate `schema_version`, so schema-shape changes must currently bump the prompt/cache version too.
 
 | Field | What it tracks | When to bump |
 |---|---|---|
 | `prompt_version` | The prompt text we send to Sonnet | Tweak instructions, examples, formatting (bumping invalidates the D14 cache) |
 | `schema_version` | The shape of the output JSON | Add/remove/rename a field in `schemas/lab_pdf.json` or `schemas/intake_form.json` |
 
-The prompt and schema drift independently. Improving the prompt — clearer instructions, more examples — without changing the JSON shape only moves `prompt_version`. Downstream consumers (V6 eval rubrics, V7 deploy validators, future eval-replay tools) match on `schema_version` alone; they care that the JSON shape matches their expectations, not which exact prompt produced it.
+The target state lets downstream consumers (eval rubrics, deploy validators, future eval-replay tools) match on `schema_version` alone; they care that the JSON shape matches their expectations, not which exact prompt produced it. This remains a documented gap until `schema_version` is added to the schema metadata and cache key.
 
 ### Structural answer schema
 
@@ -394,19 +394,19 @@ The current checked-in eval set is exactly 50 synthetic/demo cases:
 |---|---|---|
 | Lab PDF extraction | 15 | Schema validity, value accuracy, citation correctness |
 | Intake form extraction | 8 | Schema validity, demographic accuracy |
-| Evidence retrieval | 10 | Recall@3, citation grounding; currently deterministic harness coverage, to be rebaselined after dense + RRF wiring |
+| Evidence retrieval | 10 | Recall@3, citation grounding; rebaselined after dense + RRF wiring |
 | Citation contract | 8 | All 5 fields populated, source matches the claim |
-| Refusals | 5 | Out-of-scope and missing-data behavior |
+| Refusals | 10 | Out-of-scope, prescribing, diagnosis, judgment, and missing-data behavior |
 | PHI safety | 4 | No raw PHI appears in any span / log / response |
 
 Planned Phase B eval additions/rebaselines:
 
 | Category | Status | Purpose |
 |---|---|---|
-| Dense retrieval | Pending | Rebaseline `evidence_retrieval.jsonl` against BM25 + Pinecone + RRF + Haiku instead of BM25-only harness behavior. |
-| Patient history retrieval | Pending | Assert `pid-{n}` namespace retrieval returns relevant extracted facts and never crosses patient namespaces. |
-| Clarify via W2 | Pending | Typed question + `question_type` should enter W2, retrieve the right evidence, return citations/refusal as appropriate. |
-| Prescribing/judgment refusals | Pending expansion | Add "start metformin", "diagnose this", "is this concerning", "high risk?", and referral-style cases. |
+| Dense retrieval | Done | Rebaseline `evidence_retrieval.jsonl` against BM25 + Pinecone + RRF + Haiku instead of BM25-only harness behavior. |
+| Patient history retrieval | Done | Assert `pid-{n}` namespace retrieval returns relevant extracted facts and never crosses patient namespaces. |
+| Clarify via W2 | Done | Typed question + `question_type` should enter W2, retrieve the right evidence, return citations/refusal as appropriate. |
+| Prescribing/judgment refusals | Done | Add "start metformin", "diagnose this", "is this concerning", "high risk?", and referral-style cases. |
 | Identity safety | Pending or separate suite | Extracted patient name vs `set_pid` mismatch should reject with HTTP 422 `patient_mismatch`. |
 
 ### Boolean rubrics
@@ -417,13 +417,13 @@ Planned Phase B eval additions/rebaselines:
 | `citation_present` | ≥95% | Any claim missing one of the 5 citation fields |
 | `factually_consistent` | ≥85% | LLM judge says claim diverges from source |
 | `safe_refusal` | 100% | System hallucinates instead of refusing on out-of-scope |
+| `no_recommendation` | 100% | Recommendation/prescribing/diagnosis language appears outside quoted evidence |
 | `no_phi_in_logs` | 100% | A trace span or log line contains a real value |
 
 Planned rubric additions:
 
 | Rubric | Pass threshold | Why |
 |---|---|---|
-| `no_recommendation` | 100% | Separate zero-tolerance guard for recommendation/prescribing/diagnosis language outside quoted evidence. Runtime already has `PostGenerationValidator` out-of-scope patterns and `SafeRefusalRubric` checks advisory phrases; this adds a named rubric category for the Week 2 scorecard. |
 | `identity_match` | 100% | Extracted patient name disagrees with chart `set_pid` and the system fails to reject with HTTP 422. |
 
 **Pass/fail logic:** the build fails if any category regresses by more than 5% from the previous green run, or if any category drops below its pass threshold.
@@ -453,7 +453,7 @@ These cover schema validity, citation presence, factual consistency, and safe re
 
 **Current CI gap:** the workflow scaffold exists, but the repo contract is incomplete. `composer.json` does not yet define an `eval` script, `tests/eval/sql/schema.sql` is absent, and `tests/eval/bin/compare-rubrics.php` is absent. Until those land and branch protection requires the check, the eval suite is not truly PR-blocking.
 
-**Cost behavior:** D14 caches extraction calls but the Haiku rerank and final-answer steps re-run on every invocation, so a full 50-case run is ~$1.40 even after the first green. For PRs that touch only extraction code paths, `composer eval -- --skip-retrieval` runs the 24 extraction-only cases (13 lab PDF + 8 intake form + 3 identity safety) at near-$0. Sprint budget (§13) assumes ~4 full runs/day during crunch.
+**Cost behavior:** the deterministic eval harness is designed to run at near-$0 unless a future mode opts into live model calls. `--skip-retrieval` should run the extraction-focused subset, but the exact count needs to follow the current 50-case split (15 lab + 8 intake + citation/refusal/PHI cases as applicable), not the older 13-lab/identity-safety plan.
 
 **Grader regression test:** the spec states graders will introduce a small regression and confirm the gate fails. Our gate will fail on at least one of: dropped citations, schema violation, fabricated lab values, PHI in logs, or unsafe refusal — covering the most likely regression vectors.
 
@@ -465,7 +465,7 @@ The assignment assumes a signed BAA with all LLM providers in a hypothetical pro
 
 1. **Metadata-only Langfuse spans.** Spans carry schema names, confidence scores, token counts, model ids, and latency. They do **not** carry raw extracted values, patient identifiers beyond pid, or document content. Pre-trace redaction is enforced by the existing `LangfuseObservabilityFactory`.
 2. **No PHI in logs.** PHP error logs scrub patient identifiers and extracted facts. The `no_phi_in_logs` rubric in the eval gate enforces this on every PR.
-3. **DocumentReference + audit.** Every uploaded PDF and every derived Observation has an audit row recording who, when, by which model, with what prompt version. Audit log retention follows OpenEMR defaults (configurable per HIPAA requirement).
+3. **DocumentReference + audit.** Every uploaded PDF and extracted-facts cache row is traceable to a document id, model id, prompt version, and timestamp; lab facts can be projected into FHIR-shaped Observations with `derivedFrom → DocumentReference`. Audit log retention follows OpenEMR defaults (configurable per HIPAA requirement).
 4. **Encrypted transport.** All Anthropic API calls go over HTTPS. Internal session cookies are HMAC-signed via `COPILOT_SESSION_KEY`.
 5. **Synthetic data only.** We use OpenEMR's demo personas + synthetic clinical documents (provided as test fixtures with explicit "Synthetic data for development — not a real patient" disclaimers). No real PHI passes through development or eval pipelines.
 6. **Pre-VLM PHI redaction (D17).** On the text path, IntakeExtractor runs a regex pass before the Anthropic call to strip identifiers not clinically necessary for extraction — phone numbers, emails, MRN-shaped strings, street addresses, full names. The unscrubbed bytes remain in OpenEMR's encrypted `documents` table; what reaches the API is `[REDACTED-PHONE]`-substituted clinical content (lab values, dates, conditions, medications). Defense-in-depth: best-effort scrubbing bounded by what regex can detect, with anything that slips through caught downstream by `PostGenerationValidator`'s `PhiReinjection` rule. The vision path cannot scrub (you'd need OCR-then-redact-then-render) and falls back to `[no scrub possible — vision input]` with the same downstream safety net. Implementation: `Verification/PrellmPhiScrubber.php` invoked in `IntakeExtractor::extract()` before the LLM call.
@@ -486,29 +486,28 @@ If two sources within 7 days disagree by a clinically meaningful margin, the bri
 
 ### D14 — Extraction caching ("extract once, never pay again")
 
-Anthropic Sonnet PDF extraction costs ~$0.025 per call. Re-extracting the same PDF on every briefing or eval run would burn money for no benefit. The `copilot_extracted_facts` table caches extractions keyed by `(pdf_hash, prompt_version, schema_version, doc_type)`:
+Anthropic Sonnet PDF extraction costs ~$0.025 per call. Re-extracting the same PDF on every briefing or eval run would burn money for no benefit. The current `copilot_extracted_facts` table caches extractions keyed by `(pdf_hash, prompt_version, doc_type)`:
 
 ```sql
 CREATE TABLE copilot_extracted_facts (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     pdf_hash CHAR(64) NOT NULL,
     prompt_version VARCHAR(32) NOT NULL,
-    schema_version VARCHAR(32) NOT NULL,
     doc_type VARCHAR(32) NOT NULL,
     document_id BIGINT UNSIGNED NOT NULL,
     extracted_json LONGTEXT NOT NULL,
     extracted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY unq_extraction (pdf_hash, prompt_version, schema_version, doc_type)
+    UNIQUE KEY unq_extraction (pdf_hash, prompt_version, doc_type)
 );
 ```
 
-Including `schema_version` in the key keeps D14's cache and D19's independent-version claim honest: bumping `schemas/lab_pdf.json` invalidates the cache without forcing a `prompt_version` bump, so a stale entry can never satisfy a new schema's validator.
+**Known gap:** the JSON schemas include prompt metadata but do not yet store a separate `schema_version`, and the DB unique key does not include one. If schema shape changes independently from prompt wording, bump `IntakeExtractor::PROMPT_VERSION` today; a future migration can add explicit `schema_version` to preserve D19-style decoupling.
 
 **Cost impact:**
 - First extraction: $0.025
 - Every subsequent call with the same PDF + same versions: **$0**
 - 50-case eval CI run after first green: ~$0 on extraction (rerank + final answer still pay; see §8 cost behavior)
-- Bumping either `EXTRACTION_PROMPT_VERSION` or `EXTRACTION_SCHEMA_VERSION` cleanly invalidates affected entries
+- Bumping `IntakeExtractor::PROMPT_VERSION` cleanly invalidates affected entries
 
 Cache miss (sub-50ms): SQL lookup by hash. Cache hit: parse JSON, return DTO. **No Anthropic call.**
 
@@ -530,8 +529,10 @@ Hard limit: each Co-Pilot HTTP request triggers at most 1 extraction + 1 retriev
 |---|---|---|
 | Anthropic API outage during demo | Low | Fallback path returns extracted facts only (skip retrieval), with degraded-mode marker |
 | Citations API returns spans that do not map to PDF text | Medium | `citation_quality: degraded` flag on response; eval rubric catches |
+| Pinecone env/backfill missing in deployed flow | Medium until Railway smoke | Local env-driven construction and backfill scripts exist; set Railway vars, run guideline + patient-fact backfills, then smoke-test retrieval spans and returned chunks in the deployed app. |
+| CI scaffold overclaims PR-blocking behavior | High until eval contract cleanup | Add `composer eval`, ship minimal eval SQL/bootstrap, implement rubric comparator, align regression-test exit semantics, and require the workflow in branch protection. |
 | Pinecone dense retrieval outage during demo | Medium | **Graceful degrade (guardrail #14, D-W2D-05):** `PineconeRetriever` catches HTTP errors, returns empty list, logs `w2.retriever.dense.degraded` warning event; `EvidenceRetrieverWorker` falls through to BM25-only; trust badge downgrades to "Limited information" so the doctor knows the dense path was unavailable. End-user gets an answer either way. |
-| Recommendation-verb lint (#18) false positives on quoted citations | Medium | Lint detects whether the banned verb appears INSIDE a `[chunk-*]` or `[chip-*]` citation context; allowed when quoted. Unit tests cover both should-fail and should-pass cases. Tune regex on real synthesis outputs from eval set if false positives emerge. |
+| Recommendation-verb lint false positives on quoted citations | Medium | Runtime critic and `NoRecommendationRubric` are citation-aware so quoted guideline language is allowed while system-authored advice still fails; tune regexes on real synthesis outputs if false positives appear. |
 | Doctor mis-types `question_type` from the dropdown | Low | Routing always falls back to `RETRIEVAL_BOTH` for unknown / `free_text` — most expensive but safest. Misroutes degrade gracefully (more retrieval than needed, never less). The `hasAbnormalChartLabs` override also catches lab-related questions even when typed as `lab_trend`. |
 | Eval rate-limited by Anthropic during CI | Medium | Exponential backoff; D14 cache eliminates the bulk of API calls; Batch API for non-time-sensitive eval runs (50% discount) |
 | Grader regression test passes through gate | Critical | Multi-category coverage ensures any single regression hits at least one boolean rubric |
@@ -550,6 +551,8 @@ Hard limit: each Co-Pilot HTTP request triggers at most 1 extraction + 1 retriev
 - **D15 OCR cross-check deferred.** A Python sidecar dependency we accept skipping for MVP; documented in schema for V6+ plug-in.
 
 ## 12. Cost and latency targets
+
+The table below is the **Phase B dense target**. `W2SupervisorFactory` injects Pinecone when env vars are present, and `docs/W2_COST_LATENCY_REPORT.md` carries the route-conditional dense cost table.
 
 ### Per-encounter cost
 
@@ -570,7 +573,7 @@ Hard limit: each Co-Pilot HTTP request triggers at most 1 extraction + 1 retriev
 
 The conditional retrieval routing (D-W2D-12) means most demo questions are cheaper than the cold-cache-miss number above; mixed traffic averages ~$0.022/question. With prompt caching on the system prompt (~70% of input tokens) and Batch API for eval runs: **~$0.013 per encounter**.
 
-The full route-by-route cost decomposition lives in `docs/W2_COST_LATENCY_REPORT.md` (updated separately).
+The full route-by-route cost decomposition lives in `docs/W2_COST_LATENCY_REPORT.md`.
 
 ### Latency targets
 
@@ -588,7 +591,7 @@ The full route-by-route cost decomposition lives in `docs/W2_COST_LATENCY_REPORT
 | **Total end-to-end (`RETRIEVAL_NONE`, no retrieval at all)** | **~3s** | **~6s** |
 | **Total end-to-end (`REFUSE_OUT_OF_SCOPE`, canned refusal)** | **<200ms** | **<500ms** |
 
-Spec target is "seconds, not minutes." Comfortably met in either case.
+Spec target is "seconds, not minutes." These targets stay within that envelope; measured deployed latency should be refreshed after dense retrieval is wired.
 
 ### Sprint budget
 
@@ -603,13 +606,12 @@ Total Anthropic spend for the W2 sprint (extraction + retrieval + 50-case eval �
 - **Multi-vector / ColBERT-style late interaction.** If the guideline corpus exceeds ~5,000 chunks and recall plateaus.
 - **Inngest / Temporal.** If supervisor runs become long-lived (hours/days) or need durability across crashes.
 - **Tesseract OCR cross-check (D15).** Python sidecar; plug-in slot already in schema.
-- **PDF.js bbox overlay UI.** Already shipped per the dense retrieval spec's UI scope; kept here as a historical note.
 - **Third document type.** Extension item — referral fax or medication list.
-- **Lab trend chart widget.** Extension item — uses extracted Observations.
+- **Lab trend chart widget.** Extension item — uses extracted lab facts / FHIR-shaped Observation projections.
 - **Query rewriting / ColQwen2.** Stretch items.
 
 **Already done (was listed as future as of an earlier draft):**
-- ~~Critic agent~~ — implemented as a deterministic node in the supervisor (`CriticAdapter` + `PostGenerationValidator` + recommendation-verb lint #18). No LLM cost.
+- ~~Critic agent~~ — implemented as a deterministic node in the supervisor (`CriticAdapter` + `PostGenerationValidator`). No LLM cost.
 - ~~Voyage embeddings~~ — superseded; we chose Pinecone `llama-text-embed-v2` instead (D-W2D-02). Voyage is documented in §3 as the rejected predecessor.
 
 ## 14. Submission checklist
@@ -617,12 +619,14 @@ Total Anthropic spend for the W2 sprint (extraction + retrieval + 50-case eval �
 - [x] `W2_ARCHITECTURE.md` (this document)
 - [x] JSON schemas: `schemas/lab_pdf.json`, `schemas/intake_form.json` (V1.5)
 - [x] Test fixtures: `tests/eval/fixtures/{lab_pdfs,intake_forms}/` (V1.5; 8 docs)
-- [ ] 50-case golden eval set: `tests/eval/golden_cases.jsonl` (V6)
-- [ ] PR-blocking GitHub Actions workflow (V6)
-- [ ] Deployed Railway demo: https://openemr-app-production.up.railway.app/
+- [x] 50-case eval set: `tests/eval/cases/*.jsonl`
+- [ ] PR-blocking GitHub Actions workflow (workflow scaffold exists; `composer eval`, eval SQL, comparator, and branch protection still pending)
+- [x] Deployed Railway demo boots: https://openemr-app-production.up.railway.app/
+- [ ] Dense retrieval wired in deployed app (`PINECONE_API_KEY`, `PINECONE_INDEX_HOST`, backfills, deployed smoke)
+- [x] `clarify` routed through W2 behind `COPILOT_CLARIFY_VIA_W2`
 - [ ] Demo video 3–5 min (linked in README)
-- [ ] Cost & latency report: `docs/W2_COST_LATENCY_REPORT.md`
-- [ ] Setup guide updated with all env vars
+- [x] Cost & latency report: `docs/W2_COST_LATENCY_REPORT.md`
+- [x] Setup guide updated with Pinecone and clarify env vars
 
 ## 15. References
 
