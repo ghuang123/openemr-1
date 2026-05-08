@@ -97,6 +97,52 @@
         },
 
         /* ── Event wiring ────────────────────────────────────────────────── */
+        _emitStatus: function (name, detail) {
+            SourcesController._syncHeaderPill(name);
+            if (!name || typeof document === 'undefined' || typeof CustomEvent !== 'function') {
+                return;
+            }
+            try {
+                document.dispatchEvent(new CustomEvent('copilot:sources-' + name, {
+                    detail: detail || {}
+                }));
+            } catch (e) {
+                /* Status events are best-effort UI synchronization only. */
+            }
+        },
+
+        _syncHeaderPill: function (name) {
+            var state = '';
+            var text = '';
+            if (name === 'loading') {
+                state = 'syncing';
+                text = '● Chart loading';
+            } else if (name === 'synced') {
+                state = 'ready';
+                text = '● Chart synced';
+            } else if (name === 'error') {
+                state = 'error';
+                text = '● Sync issue';
+            }
+            if (!state) {
+                return;
+            }
+
+            var pill = document.getElementById('cp-chart-sync-pill');
+            if (!pill) {
+                return;
+            }
+            pill.classList.remove(
+                'cp-drawer-header__synced-pill--ready',
+                'cp-drawer-header__synced-pill--syncing',
+                'cp-drawer-header__synced-pill--error',
+                'cp-drawer-header__synced-pill--expired'
+            );
+            pill.classList.add('cp-drawer-header__synced-pill--' + state);
+            pill.setAttribute('aria-label', text.replace(/^●\s*/, ''));
+            pill.textContent = text;
+        },
+
         _detectStubMode: function () {
             try {
                 var search = (window.location && window.location.search) || '';
@@ -165,6 +211,7 @@
 
         /* ── State transitions ──────────────────────────────────────────── */
         load: function () {
+            SourcesController._emitStatus('loading', { pid: SourcesController.pid || '' });
             SourcesController._renderLoading();
 
             /* Compute stub mode lazily so tests can flip the toggle after init. */
@@ -177,10 +224,30 @@
             fetcher().then(function (data) {
                 SourcesController._data = data;
                 SourcesController._render();
+                SourcesController._emitStatus('synced', SourcesController._statusDetailFromData(data));
                 SourcesController._flushPendingToast();
             }).catch(function (err) {
                 SourcesController._renderError(err);
+                if (err && err.code === 'ERR_PATIENT_MISMATCH') {
+                    SourcesController._emitStatus('synced', { pid: SourcesController.pid || '', source_count: 0 });
+                    return;
+                }
+                SourcesController._emitStatus('error', {
+                    pid: SourcesController.pid || '',
+                    code: err && err.code ? String(err.code) : ''
+                });
             });
+        },
+
+        _statusDetailFromData: function (data) {
+            data = data || {};
+            var sources = Array.isArray(data.sources) ? data.sources : [];
+            return {
+                pid: SourcesController.pid || '',
+                source_count: sources.length,
+                new_count: parseInt(data.new_count, 10) || 0,
+                retrieved_count: parseInt(data.retrieved_count, 10) || 0
+            };
         },
 
         _fetchViaStub: function () {

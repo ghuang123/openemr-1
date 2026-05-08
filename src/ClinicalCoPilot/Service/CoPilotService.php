@@ -70,6 +70,9 @@ final class CoPilotService
         'clinical_copilot.token_budget_exhausted',
     ];
 
+    /** @var \Closure(string, array<string, mixed>): void|null */
+    private ?\Closure $progressCallback = null;
+
     private static function semConvAttr(string $name, string $fallback): string
     {
         if (class_exists(TraceAttributes::class) && defined(TraceAttributes::class . '::' . $name)) {
@@ -134,6 +137,47 @@ final class CoPilotService
     private function resolvedEvidenceSource(): string
     {
         return $this->evidenceSourceFactory?->lastResolved() ?? 'sql';
+    }
+
+    /**
+     * @param array<string, mixed> $detail PHI-free progress metadata.
+     */
+    private function emitProgress(string $message, string $stage, array $detail = []): void
+    {
+        if ($this->progressCallback === null) {
+            return;
+        }
+
+        ($this->progressCallback)($message, array_merge(['stage' => $stage], $detail));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function evidenceProgressDetail(\OpenEMR\ClinicalCoPilot\Evidence\EvidenceBundle $evidence): array
+    {
+        $counts = [
+            'medications' => count($evidence->medications),
+            'allergies' => count($evidence->allergies),
+            'problems' => count($evidence->problems),
+            'encounters' => count($evidence->encounters),
+            'notes' => count($evidence->notes),
+            'labs' => count($evidence->labs),
+            'reminders' => count($evidence->reminders),
+            'vitals' => $evidence->vitals === null ? 0 : 1,
+        ];
+
+        $summaryParts = [
+            $counts['medications'] . ' medications',
+            $counts['problems'] . ' problems',
+            $counts['labs'] . ' labs',
+            $counts['encounters'] . ' encounters',
+        ];
+
+        return [
+            'counts' => $counts,
+            'summary' => implode(' · ', $summaryParts),
+        ];
     }
 
     /**
@@ -248,6 +292,7 @@ final class CoPilotService
                 $this->observability->setCurrentSpanAttributes([
                     'langfuse.user.id' => (string) $userId,
                 ]);
+                $this->emitProgress('Validating Co-Pilot session…');
                 $this->observability->trace(
                     'clinical_copilot.session.validate',
                     fn() => $this->sessionManager->validate($token, $userId, $pid),
@@ -255,12 +300,14 @@ final class CoPilotService
                     self::spanKind('KIND_INTERNAL'),
                 );
 
+                $this->emitProgress('Reading chart evidence…');
                 $evidence = $this->observability->trace(
                     'clinical_copilot.evidence.assemble',
                     fn() => $this->evidenceAssembler->assembleForPatient($pid),
                     ['openemr.copilot.request_type' => 'briefing'],
                     self::spanKind('KIND_INTERNAL'),
                 );
+                $this->emitProgress('Checking evidence safety…');
                 $bundle = $this->observability->trace(
                     'clinical_copilot.verification.run',
                     fn() => $this->verificationLayer->verify($evidence, $pid),
@@ -307,6 +354,7 @@ final class CoPilotService
                 $evidenceHash  = $evidence->evidenceHash();
                 $promptVersion = PromptRegistry::getVersion($briefingStatsEnabled);
                 if ($this->cache !== null && !$skipCache) {
+                    $this->emitProgress('Checking briefing cache…');
                     $this->addSafeEvent('clinical_copilot.cache_lookup', [
                         'openemr.copilot.request_type' => 'briefing',
                     ]);
@@ -325,6 +373,7 @@ final class CoPilotService
                         }
                     }
                     if ($cached !== null) {
+                        $this->emitProgress('Using current cached briefing…');
                         $cachedTraceId = is_string(($cached['trace_metadata']['trace_id'] ?? null))
                             ? $cached['trace_metadata']['trace_id']
                             : null;
@@ -400,6 +449,7 @@ final class CoPilotService
                         'openemr.copilot.cache_hit' => false,
                     ]);
                 } elseif ($skipCache) {
+                    $this->emitProgress('Bypassing briefing cache…');
                     $this->addSafeEvent('clinical_copilot.cache_skip_requested', [
                         'openemr.copilot.request_type' => 'briefing',
                         'openemr.copilot.cache_hit' => false,
@@ -409,6 +459,7 @@ final class CoPilotService
                 // Track 7 #1 Phase 2.1: enforce the chart-context token budget.
                 // Compresses oversized slices in tier order; throws on Critical
                 // exhaustion (routed to CannotAnswer below).
+                $this->emitProgress('Preparing chart context…');
                 $bundle = $this->applyTokenBudget($bundle, 'briefing');
 
                 // S12: structured-output path is on by default for the
@@ -429,6 +480,7 @@ final class CoPilotService
 
                 $providerFallback = false;
                 try {
+                    $this->emitProgress('Synthesizing briefing…');
                     $llmResponse = $this->observability->trace(
                         'clinical_copilot.llm.complete',
                         function () use ($messages, $schema): LlmResponse {
@@ -471,6 +523,7 @@ final class CoPilotService
                         ],
                         self::spanKind('KIND_CLIENT'),
                     );
+                    $this->emitProgress('Validating briefing output…');
                 } catch (CoPilotException $e) {
                     $providerFallback = true;
                     $this->logger->warning('ClinicalCoPilot: LLM unavailable; using deterministic briefing fallback', [
@@ -695,10 +748,12 @@ final class CoPilotService
         callable $onProgress,
         bool $skipCache = false,
     ): BriefingResponse {
+        $this->progressCallback = \Closure::fromCallable($onProgress);
         $this->llmClient->setProgressCallback($onProgress);
         try {
             return $this->getBriefing($token, $userId, $pid, $skipCache);
         } finally {
+            $this->progressCallback = null;
             $this->llmClient->setProgressCallback(null);
         }
     }

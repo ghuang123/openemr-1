@@ -74,10 +74,22 @@ final class UnifiedProofSurfaceTest extends TestCase
     public function testHeaderUsesLoadingCopyAndBriefingAvoidsDuplicateSourcePills(): void
     {
         $panel = $this->read('templates/patient/copilot/panel.html.twig');
+        $sources = $this->read('public/copilot/js/copilot-sources.js');
 
         self::assertStringContainsString('aria-label="Chart loading"', $panel);
         self::assertStringContainsString('● Chart loading', $panel);
-        self::assertStringNotContainsString('Chart synced', $panel);
+        self::assertStringContainsString('● Chart synced', $panel);
+        self::assertStringNotContainsString('● Chart loaded', $panel);
+        self::assertStringNotContainsString('● Syncing chart', $panel);
+        self::assertStringContainsString("CP._setChartSyncPill('syncing', '● Chart loading')", $panel);
+        self::assertStringContainsString("CP._setChartSyncPill('ready', '● Chart synced')", $panel);
+        self::assertStringContainsString('CP._isChartSyncReady', $panel);
+        self::assertStringContainsString("copilot:sources-' + name", $sources);
+        self::assertStringContainsString("SourcesController._syncHeaderPill(name)", $sources);
+        self::assertStringContainsString("text = '● Chart synced'", $sources);
+        self::assertStringContainsString("SourcesController._emitStatus('loading'", $sources);
+        self::assertStringContainsString("SourcesController._emitStatus('synced'", $sources);
+        self::assertStringContainsString("SourcesController._emitStatus('error'", $sources);
         self::assertStringContainsString(
             'Rendering the same trace/PDF/fact chips under the briefing made',
             $panel

@@ -2135,7 +2135,11 @@
                 <span class="cp-drawer-header__sub-line">{{ subLineParts|join(' · ') }}</span>
                 {% endif %}
             </div>
-            <span class="cp-drawer-header__synced-pill mono" aria-label="Chart loading">
+            <span id="cp-chart-sync-pill"
+                  class="cp-drawer-header__synced-pill mono"
+                  aria-live="polite"
+                  aria-atomic="true"
+                  aria-label="Chart loading">
                 ● Chart loading
             </span>
         </div>
@@ -2179,10 +2183,58 @@
 
         {# State: loading #}
         <div id="cp-state-loading" hidden>
-            <div class="cp-loading">
-                <div class="cp-spinner" role="status" aria-label="Loading"></div>
+            <div class="cp-loader-deluxe"
+                 id="cp-loader-deluxe"
+                 role="status"
+                 aria-label="Co-Pilot is reading the chart"
+                 data-active-step="0">
+                <div class="cp-loader-orbit" aria-hidden="true">
+                    <span class="cp-loader-ring cp-loader-ring--one"></span>
+                    <span class="cp-loader-ring cp-loader-ring--two"></span>
+                    <span class="cp-loader-ring cp-loader-ring--three"></span>
+                    <span class="cp-loader-crest">✦</span>
+                    <span class="cp-loader-spoke cp-loader-spoke--chart"></span>
+                    <span class="cp-loader-spoke cp-loader-spoke--pdf"></span>
+                    <span class="cp-loader-spoke cp-loader-spoke--transcript"></span>
+                    <span class="cp-loader-spoke cp-loader-spoke--guideline"></span>
+                    <span class="cp-loader-source cp-loader-source--chart" data-cp-loader-chip="0">Session</span>
+                    <span class="cp-loader-source cp-loader-source--pdf" data-cp-loader-chip="1">Evidence</span>
+                    <span class="cp-loader-source cp-loader-source--transcript" data-cp-loader-chip="2">Safety</span>
+                    <span class="cp-loader-source cp-loader-source--guideline" data-cp-loader-chip="3">Briefing</span>
+                </div>
+
+                <p class="cp-loader-kicker mono">Co-Pilot is preparing the briefing</p>
+                <h3 class="cp-loader-headline display" id="cp-loader-headline">Opening Co-Pilot session</h3>
+                <p class="cp-loader-subtext" id="cp-loader-subtext">Confirming access for this patient chart.</p>
+
+                <div class="cp-loader-steps" aria-label="Evidence assembly progress">
+                    <div class="cp-loader-step" data-cp-loader-step="0">
+                        <span class="cp-loader-step__dot" aria-hidden="true"></span>
+                        <span class="cp-loader-step__label">Validate session</span>
+                        <span class="cp-loader-step__status"></span>
+                    </div>
+                    <div class="cp-loader-step" data-cp-loader-step="1">
+                        <span class="cp-loader-step__dot" aria-hidden="true"></span>
+                        <span class="cp-loader-step__label">Assemble evidence</span>
+                        <span class="cp-loader-step__status"></span>
+                    </div>
+                    <div class="cp-loader-step" data-cp-loader-step="2">
+                        <span class="cp-loader-step__dot" aria-hidden="true"></span>
+                        <span class="cp-loader-step__label">Run safety checks</span>
+                        <span class="cp-loader-step__status"></span>
+                    </div>
+                    <div class="cp-loader-step" data-cp-loader-step="3">
+                        <span class="cp-loader-step__dot" aria-hidden="true"></span>
+                        <span class="cp-loader-step__label">Build briefing</span>
+                        <span class="cp-loader-step__status"></span>
+                    </div>
+                </div>
+
+                <p class="cp-loader-trust">
+                    We do not show insights until evidence is fully assembled. You will never see a brief built on half a chart.
+                </p>
                 <p class="cp-loading-msg" id="cp-loading-msg" aria-live="polite" aria-atomic="true">
-                    Assembling chart evidence&#8230;
+                    Assembling chart evidence...
                 </p>
             </div>
         </div>
@@ -2554,6 +2606,28 @@
         _lastClarifyDispatchAt: 0,
         _clarifyDebounceMs: 300,
         _briefingSkipCache: false,
+        _chartSyncState: 'syncing',
+        _loadingStepIndex: 0,
+        _loadingStepTimer: null,
+        _receivedBackendProgress: false,
+        _loadingSteps: [
+            {
+                label: 'Opening Co-Pilot session',
+                subtext: 'Confirming access for this patient chart.'
+            },
+            {
+                label: 'Reading chart evidence',
+                subtext: 'Assembling the chart data used for this briefing.'
+            },
+            {
+                label: 'Checking evidence safety',
+                subtext: 'Verifying that the evidence is strong enough to brief.'
+            },
+            {
+                label: 'Building the briefing',
+                subtext: 'Checking cache, preparing context, and synthesizing the answer.'
+            }
+        ],
 
         /* ── DOM refs ──────────────────────────────────────────────────── */
         $overlay:         null,
@@ -2561,6 +2635,7 @@
         $launchBtn:       null,
         $closeBtn:        null,
         $sessionBadge:    null,
+        $chartSyncPill:   null,
         $generateBtn:     null,
         $retryBtn:        null,
         $renewBtn:        null,
@@ -2569,6 +2644,11 @@
         $stateError:      null,
         $stateExpired:    null,
         $stateBriefed:    null,
+        $loader:          null,
+        $loaderHeadline:  null,
+        $loaderSubtext:   null,
+        $loaderSteps:     null,
+        $loaderChips:     null,
         $loadingMsg:      null,
         $errorMsg:        null,
         $statusBadge:     null,
@@ -2661,6 +2741,7 @@
         CP.$launchBtn      = $('#cp-launch-btn');
         CP.$closeBtn       = $('#cp-close-btn');
         CP.$sessionBadge   = $('#cp-session-badge');
+        CP.$chartSyncPill  = $('#cp-chart-sync-pill');
         CP.$generateBtn    = $('#cp-generate-btn');
         CP.$retryBtn       = $('#cp-retry-btn');
         CP.$renewBtn       = $('#cp-renew-btn');
@@ -2670,6 +2751,11 @@
         CP.$stateExpired   = $('#cp-state-expired');
         CP.$stateBriefed   = $('#cp-state-briefed');
         CP.$starterChips   = $('[data-cp-starter]');
+        CP.$loader         = $('#cp-loader-deluxe');
+        CP.$loaderHeadline = $('#cp-loader-headline');
+        CP.$loaderSubtext  = $('#cp-loader-subtext');
+        CP.$loaderSteps    = $('[data-cp-loader-step]');
+        CP.$loaderChips    = $('[data-cp-loader-chip]');
         CP.$loadingMsg     = $('#cp-loading-msg');
         CP.$errorMsg       = $('#cp-error-msg');
         CP.$statusBadge    = $('#cp-status-badge');
@@ -2739,6 +2825,7 @@
         CP.$qaSessionFeedbackStatus = $('#cp-qa-session-feedback-status');
 
         CP._bindEvents();
+        CP._bindSourceStatusEvents();
         CP._placeButton();
         CP._renderScribeWaveform();
         CP._renderComposerFooter(null);
@@ -2897,6 +2984,26 @@
     };
 
     /* ── Event Binding ──────────────────────────────────────────────────── */
+    CP._bindSourceStatusEvents = function () {
+        $(document)
+            .off('copilot:sources-loading.copilotChartSync')
+            .on('copilot:sources-loading.copilotChartSync', function () {
+                CP._setChartSyncPill('syncing', '● Chart loading');
+            });
+
+        $(document)
+            .off('copilot:sources-synced.copilotChartSync')
+            .on('copilot:sources-synced.copilotChartSync', function () {
+                CP._setChartSyncPill('ready', '● Chart synced');
+            });
+
+        $(document)
+            .off('copilot:sources-error.copilotChartSync')
+            .on('copilot:sources-error.copilotChartSync', function () {
+                CP._setChartSyncPill('error', '● Sync issue');
+            });
+    };
+
     CP._bindEvents = function () {
         CP.$launchBtn.on('click', function () { CP.open(); });
         CP.$overlay.on('click', function () { CP.close(); });
@@ -4435,6 +4542,9 @@
     /* ── State Machine ──────────────────────────────────────────────────── */
     CP._transitionTo = function (phase) {
         CP.phase = phase;
+        if (phase !== 'session-loading' && phase !== 'briefing-loading') {
+            CP._stopLoadingDeluxe();
+        }
 
         /* Show/hide states */
         CP.$statePregen.prop('hidden', !(phase === 'ready' || phase === 'briefed-pregen'));
@@ -4445,6 +4555,8 @@
 
         switch (phase) {
             case 'session-loading':
+                CP._setChartSyncPill('syncing', '● Chart loading');
+                CP._startLoadingDeluxe(0);
                 CP._updateSessionBadge('loading', 'Initializing');
                 CP.$loadingMsg.text('Initializing session…');
                 CP.$generateBtn.prop('disabled', true);
@@ -4456,6 +4568,9 @@
                 // Session badge intentionally suppressed (2026-05-02): "Session active"
                 // pill was visual noise; the panel being open is itself the affordance
                 // that a session exists.
+                if (!CP._isChartSyncReady()) {
+                    CP._setChartSyncPill('syncing', '● Chart loading');
+                }
                 CP._updateSessionBadge('active', '');
                 CP.$generateBtn.prop('disabled', false);
                 if (CP.$starterChips) { CP.$starterChips.prop('disabled', false); }
@@ -4474,6 +4589,8 @@
                 break;
 
             case 'briefing-loading':
+                CP._setChartSyncPill('syncing', '● Chart loading');
+                CP._startLoadingDeluxe(0);
                 CP.$loadingMsg.text('Assembling chart evidence…');
                 CP.$statePregen.prop('hidden', true);
                 CP.$stateLoading.prop('hidden', false);
@@ -4482,6 +4599,7 @@
                 break;
 
             case 'briefed':
+                CP._setChartSyncPill('ready', '● Chart synced');
                 CP._updateSessionBadge('active', '');
                 CP._renderBriefing(CP.briefingData);
                 break;
@@ -4493,11 +4611,13 @@
                 break;
 
             case 'error':
+                CP._setChartSyncPill('error', '● Sync issue');
                 CP._updateSessionBadge('loading', '—');
                 CP.$errorMsg.text(CP.errorMsg || 'An unexpected error occurred.');
                 break;
 
             case 'expired':
+                CP._setChartSyncPill('expired', '● Session expired');
                 CP._updateSessionBadge('expired', 'Expired');
                 break;
         }
@@ -4528,6 +4648,10 @@
         CP.$stateError.prop('hidden', true);
         CP.$stateExpired.prop('hidden', true);
         CP.$stateBriefed.prop('hidden', true);
+        CP._stopLoadingDeluxe();
+        CP._loadingStepIndex = 0;
+        CP._receivedBackendProgress = false;
+        CP._updateLoadingDeluxe();
         CP.$generateBtn.prop('disabled', true);
         if (CP.$starterChips) { CP.$starterChips.prop('disabled', false); }
         CP.$clarifyLog.empty();
@@ -4585,6 +4709,7 @@
         if (CP.$qaSessionFeedbackNote) { CP.$qaSessionFeedbackNote.val(''); }
         if (CP.$qaSessionFeedbackStatus) { CP.$qaSessionFeedbackStatus.text(''); }
         CP._voiceRenderedInsightIds = {};
+        CP._setChartSyncPill('syncing', '● Chart loading');
         CP._updateSessionBadge('loading', 'Initializing');
     };
 
@@ -4703,6 +4828,7 @@
                         try {
                             var data = JSON.parse(line.slice(6));
                             if (currentEvent === 'progress' && data.message) {
+                                CP._applyBackendProgress(data.message);
                                 CP._updateSessionBadge('loading', data.message);
                             } else if (currentEvent === 'result') {
                                 CP.briefingData = data;
@@ -5886,6 +6012,129 @@
     };
 
     /* ── Helpers ────────────────────────────────────────────────────────── */
+    CP._setChartSyncPill = function (state, text) {
+        if (!CP.$chartSyncPill || !CP.$chartSyncPill.length) { return; }
+        var label = String(text || '').replace(/^●\s*/, '');
+        CP._chartSyncState = state || '';
+        CP.$chartSyncPill
+            .removeClass('cp-drawer-header__synced-pill--ready cp-drawer-header__synced-pill--syncing cp-drawer-header__synced-pill--error cp-drawer-header__synced-pill--expired')
+            .addClass('cp-drawer-header__synced-pill--' + state)
+            .attr('aria-label', label)
+            .text(text || '');
+    };
+
+    CP._isChartSyncReady = function () {
+        if (CP._chartSyncState === 'ready') { return true; }
+        if (!CP.$chartSyncPill || !CP.$chartSyncPill.length) { return false; }
+        return CP.$chartSyncPill.hasClass('cp-drawer-header__synced-pill--ready')
+            || CP.$chartSyncPill.text().indexOf('Chart synced') !== -1;
+    };
+
+    CP._startLoadingDeluxe = function (initialStep) {
+        if (!CP.$loader || !CP.$loader.length) { return; }
+        CP._receivedBackendProgress = false;
+        CP._loadingStepIndex = typeof initialStep === 'number' ? initialStep : 0;
+        CP._updateLoadingDeluxe();
+    };
+
+    CP._stopLoadingDeluxe = function () {
+        if (CP._loadingStepTimer) {
+            window.clearInterval(CP._loadingStepTimer);
+            CP._loadingStepTimer = null;
+        }
+    };
+
+    CP._updateLoadingDeluxe = function () {
+        if (!CP.$loader || !CP.$loader.length) { return; }
+        var active = CP._loadingStepIndex % CP._loadingSteps.length;
+        var step = CP._loadingSteps[active] || CP._loadingSteps[0];
+
+        CP.$loader.attr('data-active-step', String(active));
+        if (CP.$loaderHeadline && CP.$loaderHeadline.length) {
+            CP.$loaderHeadline.text(step.label);
+        }
+        if (CP.$loaderSubtext && CP.$loaderSubtext.length) {
+            CP.$loaderSubtext.text(step.subtext);
+        }
+
+        CP.$loaderSteps.each(function (i, el) {
+            var $step = $(el);
+            var isDone = i < active;
+            var isActive = i === active;
+            $step
+                .toggleClass('is-done', isDone)
+                .toggleClass('is-active', isActive)
+                .toggleClass('is-pending', !isDone && !isActive);
+            $step.find('.cp-loader-step__status').text(isDone ? 'done' : (isActive ? '...' : ''));
+        });
+
+        CP.$loaderChips.each(function (i, el) {
+            $(el)
+                .toggleClass('is-done', i < active)
+                .toggleClass('is-active', i === active);
+        });
+    };
+
+    CP._setLoadingDeluxeStep = function (stepIndex, message, subtext) {
+        CP._loadingStepIndex = Math.max(0, Math.min(CP._loadingSteps.length - 1, stepIndex));
+        CP._updateLoadingDeluxe();
+        if (message && CP.$loaderHeadline && CP.$loaderHeadline.length) {
+            CP.$loaderHeadline.text(message);
+        }
+        if (subtext && CP.$loaderSubtext && CP.$loaderSubtext.length) {
+            CP.$loaderSubtext.text(subtext);
+        }
+    };
+
+    CP._applyBackendProgress = function (message) {
+        var text = $.trim(String(message || ''));
+        var lower = text.toLowerCase();
+        if (!text) { return; }
+
+        CP._receivedBackendProgress = true;
+        if (!CP._isChartSyncReady()) {
+            CP._setChartSyncPill('syncing', '● Chart loading');
+        }
+
+        if (lower.indexOf('validating briefing') !== -1) {
+            CP._setLoadingDeluxeStep(3, text, 'Checking the generated response before it is shown.');
+            return;
+        }
+
+        if (lower.indexOf('session') !== -1 || lower.indexOf('token') !== -1 || lower.indexOf('access') !== -1) {
+            CP._setLoadingDeluxeStep(0, text, 'Checking the Co-Pilot token and patient-chart access.');
+            return;
+        }
+
+        if (lower.indexOf('analyzing') !== -1) {
+            CP._setLoadingDeluxeStep(3, text, 'The model is synthesizing the checked chart context.');
+            return;
+        }
+
+        if (lower.indexOf('reading') !== -1 || lower.indexOf('evidence') !== -1 || lower.indexOf('chart') !== -1) {
+            CP._setLoadingDeluxeStep(1, text, 'Assembling the chart data used for this briefing.');
+            return;
+        }
+
+        if (lower.indexOf('safety') !== -1 || lower.indexOf('verification') !== -1 || lower.indexOf('verifying') !== -1) {
+            CP._setLoadingDeluxeStep(2, text, 'Confirming the evidence can support a safe physician-facing brief.');
+            return;
+        }
+
+        if (
+            lower.indexOf('cache') !== -1 ||
+            lower.indexOf('context') !== -1 ||
+            lower.indexOf('synthes') !== -1 ||
+            lower.indexOf('validating briefing') !== -1 ||
+            lower.indexOf('briefing') !== -1
+        ) {
+            CP._setLoadingDeluxeStep(3, text, 'Checking cache, preparing context, and finishing the brief.');
+            return;
+        }
+
+        CP._setLoadingDeluxeStep(CP._loadingStepIndex, text, 'Working through the backend briefing pipeline.');
+    };
+
     CP._updateSessionBadge = function (type, text) {
         CP.$sessionBadge
             .removeClass('cp-session-badge--active cp-session-badge--loading cp-session-badge--expired')
