@@ -308,6 +308,15 @@ class CoPilotSourcesPanelTest extends PantherTestCase
                 $newBadgeCount,
                 "New-source badge should render for {$firstName} {$lastName} (expect {$expectedNew})."
             );
+            $newBadgeTag = $this->execStringScript(
+                'var el = document.querySelector("#cp-sources .cp-sources-badge--new");'
+                . 'return el ? el.tagName : "";'
+            );
+            $this->assertSame(
+                'BUTTON',
+                $newBadgeTag,
+                'New-source badge should be actionable so doctors can extract citations from the badge.'
+            );
 
             $hasExtractBtn = $this->execBoolScript(
                 'return document.querySelector("#cp-sources .cp-sources-extract-btn") !== null;'

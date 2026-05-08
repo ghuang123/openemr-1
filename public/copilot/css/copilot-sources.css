@@ -89,6 +89,21 @@
   white-space: nowrap;
 }
 
+button.cp-sources-badge {
+  appearance: none;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+button.cp-sources-badge:hover {
+  filter: brightness(0.98);
+}
+
+button.cp-sources-badge:disabled {
+  cursor: wait;
+  opacity: 0.72;
+}
+
 .cp-sources-badge--new {
   background: #fff5e6;
   color: #9a3412;

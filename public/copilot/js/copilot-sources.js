@@ -43,6 +43,7 @@
         $msg:         null,
         $actions:     null,
         $extractBtn:  null,
+        $newBadgeBtn: null,
         $retryBtn:    null,
         $uploadBtn:   null,
         $uploadInput: null,
@@ -248,9 +249,19 @@
                 return;
             }
 
+            var newSources = sources.filter(function (s) { return s && s.status === 'new'; });
+            var availableNewSources = newSources.filter(function (s) { return s && s.available !== false; });
+            var unavailableNewSources = newSources.filter(function (s) { return s && s.available === false; });
+            var retrievedSources = sources.filter(function (s) { return s && s.status === 'retrieved'; });
+
             var badges = [];
             if (newCount > 0) {
-                badges.push({ kind: 'new', text: '📄 ' + newCount + ' new source' + (newCount === 1 ? '' : 's') + ' detected' });
+                badges.push({
+                    kind: 'new',
+                    text: '📄 ' + newCount + ' new source' + (newCount === 1 ? '' : 's') + ' detected',
+                    action: 'extract_new',
+                    sources: availableNewSources
+                });
             }
             if (retrievedCount > 0) {
                 badges.push({ kind: 'retrieved', text: '✅ ' + retrievedCount + ' source' + (retrievedCount === 1 ? '' : 's') + ' retrieved' });
@@ -259,10 +270,6 @@
 
             /* Compose message + actions. */
             var msgParts = [];
-            var newSources = sources.filter(function (s) { return s && s.status === 'new'; });
-            var availableNewSources = newSources.filter(function (s) { return s && s.available !== false; });
-            var unavailableNewSources = newSources.filter(function (s) { return s && s.available === false; });
-            var retrievedSources = sources.filter(function (s) { return s && s.status === 'retrieved'; });
             var pid = SourcesController.pid || '';
             if (availableNewSources.length > 0) {
                 var first = availableNewSources[0];
@@ -535,6 +542,22 @@
             });
         },
 
+        _extractFromNewBadge: function (sources) {
+            if (SourcesController._extractInFlight || SourcesController._uploadInFlight) {
+                return;
+            }
+            var candidates = Array.isArray(sources)
+                ? sources.filter(function (s) {
+                    return s && s.available !== false && s.document_id;
+                })
+                : [];
+            if (candidates.length === 0) {
+                SourcesController._showToast('Source file unavailable. Upload the PDF again.', 'error');
+                return;
+            }
+            SourcesController._performExtract(candidates[0]);
+        },
+
         /* ── Upload flow ─────────────────────────────────────────────────── */
         _performUpload: function (file) {
             if (SourcesController._uploadInFlight) {
@@ -700,7 +723,8 @@
         _afterExtractFailure: function (err) {
             if (SourcesController.$extractBtn) {
                 SourcesController.$extractBtn.disabled = false;
-                SourcesController.$extractBtn.textContent = 'Extracting';
+                SourcesController.$extractBtn.textContent =
+                    SourcesController.$extractBtn.getAttribute('data-label') || 'Extract & cite';
             }
             SourcesController._showToast(SourcesController._messageForError(err, 'extract'), 'error');
             if (window.console && console.warn) {
@@ -714,12 +738,30 @@
                 return;
             }
             SourcesController.$badges.innerHTML = '';
+            SourcesController.$newBadgeBtn = null;
             for (var i = 0; i < badges.length; i++) {
                 var b = badges[i];
-                var span = document.createElement('span');
-                span.className = 'cp-sources-badge cp-sources-badge--' + b.kind;
-                span.textContent = b.text;
-                SourcesController.$badges.appendChild(span);
+                var el = b.action === 'extract_new'
+                    ? document.createElement('button')
+                    : document.createElement('span');
+                el.className = 'cp-sources-badge cp-sources-badge--' + b.kind;
+                el.textContent = b.text;
+                if (b.action === 'extract_new') {
+                    el.type = 'button';
+                    el.title = 'Extract citation facts from the newest available source';
+                    el.setAttribute('aria-label', b.text + '. Extract and cite.');
+                    el.setAttribute('data-label', b.text);
+                    el.disabled = SourcesController._extractInFlight || SourcesController._uploadInFlight;
+                    (function (badgeSources) {
+                        el.addEventListener('click', function (event) {
+                            event.preventDefault();
+                            SourcesController.$extractBtn = event.currentTarget;
+                            SourcesController._extractFromNewBadge(badgeSources || []);
+                        });
+                    })(b.sources);
+                    SourcesController.$newBadgeBtn = el;
+                }
+                SourcesController.$badges.appendChild(el);
             }
         },
 
