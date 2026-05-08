@@ -270,11 +270,11 @@ class CoPilotSourcesPanelTest extends PantherTestCase
 
             // First chip must expose the citation data attrs V8i's modal hooks.
             $firstChipPage = $this->execStringScript(
-                'var el = document.querySelector("#cp-sources .cp-sources-chip");'
+                'var el = document.querySelector("#cp-sources-detail .cp-sources-chip");'
                 . 'return el ? (el.getAttribute("data-page") || "") : "";'
             );
             $firstChipRegion = $this->execStringScript(
-                'var el = document.querySelector("#cp-sources .cp-sources-chip");'
+                'var el = document.querySelector("#cp-sources-detail .cp-sources-chip");'
                 . 'return el ? (el.getAttribute("data-region") || "") : "";'
             );
             $this->assertNotSame(
@@ -289,7 +289,7 @@ class CoPilotSourcesPanelTest extends PantherTestCase
             );
 
             $tooltip = $this->execStringScript(
-                'var el = document.querySelector("#cp-sources .cp-sources-chip");'
+                'var el = document.querySelector("#cp-sources-detail .cp-sources-chip");'
                 . 'return el ? (el.getAttribute("title") || "") : "";'
             );
             $this->assertStringContainsString(
@@ -345,7 +345,7 @@ class CoPilotSourcesPanelTest extends PantherTestCase
             );
 
             $chips = $this->execIntScript(
-                'return document.querySelectorAll("#cp-sources .cp-sources-chip").length;'
+                'return document.querySelectorAll("#cp-sources-detail .cp-sources-chip").length;'
             );
             $this->assertSame(0, $chips, 'No chips should render in empty state.');
         }

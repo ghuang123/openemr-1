@@ -222,6 +222,76 @@ button.cp-sources-badge:disabled {
   border-radius: 4px;
 }
 
+.cp-sources-detail {
+  margin: 10px 0 18px;
+  padding: 10px 12px;
+  background: #ffffff;
+  border: 1px solid #d8e1ef;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 4%);
+}
+
+.cp-sources-detail__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 7px;
+}
+
+.cp-sources-detail__title {
+  color: #53647d;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.cp-sources-detail__meta {
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cp-sources-detail__list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: #475569;
+  font-size: 12px;
+}
+
+.cp-sources-detail__list:empty {
+  display: none;
+}
+
+.cp-sources-detail__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.cp-sources-detail__chips:empty {
+  display: none;
+}
+
+.cp-sources-detail__toggle {
+  appearance: none;
+  background: none;
+  border: 0;
+  color: #2563eb;
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 2px 0;
+  margin-top: 4px;
+}
+
+.cp-sources-detail__toggle:hover {
+  text-decoration: underline;
+}
+
 .cp-sources-chips {
   display: flex;
   flex-wrap: wrap;

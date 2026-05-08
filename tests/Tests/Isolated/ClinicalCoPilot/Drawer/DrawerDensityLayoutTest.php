@@ -35,6 +35,8 @@ final class DrawerDensityLayoutTest extends TestCase
         self::assertStringContainsString('.cp-sources-msg:has(.cp-sources-filename)', $panel);
         self::assertStringContainsString('.cp-trust-row #cp-sources .cp-sources-chips', $panel);
         self::assertStringContainsString('.cp-trust-row #cp-sources .cp-sources-actions', $panel);
+        self::assertStringContainsString('id="cp-sources-detail"', $panel);
+        self::assertStringContainsString('class="cp-sources-detail__chips"', $panel);
         self::assertStringContainsString('display: none;', $panel);
         self::assertStringContainsString('class="cp-citation-modal__panel"', $panel);
     }
@@ -51,5 +53,19 @@ final class DrawerDensityLayoutTest extends TestCase
         self::assertIsInt($confidencePos);
         self::assertGreaterThan($freshnessPos, $sourcesPos);
         self::assertLessThan($confidencePos, $sourcesPos);
+    }
+
+    public function testSourceDetailsLiveUnderBriefing(): void
+    {
+        $panel = $this->panel();
+        $briefingPos = strpos($panel, 'id="cp-briefing-text"');
+        $detailPos = strpos($panel, 'id="cp-sources-detail"');
+        $questionsPos = strpos($panel, 'id="cp-patient-questions-card"');
+
+        self::assertIsInt($briefingPos);
+        self::assertIsInt($detailPos);
+        self::assertIsInt($questionsPos);
+        self::assertGreaterThan($briefingPos, $detailPos);
+        self::assertLessThan($questionsPos, $detailPos);
     }
 }

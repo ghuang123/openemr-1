@@ -2150,6 +2150,21 @@
             <div class="cp-content">
                 <p class="cp-section-eyebrow">Pre-Visit Briefing</p>
                 <div id="cp-briefing-text" class="cp-briefing-text" aria-live="polite"></div>
+                <section id="cp-sources-detail"
+                         class="cp-sources-detail"
+                         aria-label="PDF sources used for this briefing"
+                         hidden>
+                    <div class="cp-sources-detail__header">
+                        <span class="cp-sources-detail__title">PDF sources</span>
+                        <span class="cp-sources-detail__meta"></span>
+                    </div>
+                    <div class="cp-sources-detail__list"></div>
+                    <div class="cp-sources-detail__chips" role="list"></div>
+                    <button type="button"
+                            class="cp-sources-detail__toggle"
+                            aria-expanded="false"
+                            hidden></button>
+                </section>
 
                 {# Patient questions to ask (verifier-driven) — hidden when empty #}
                 <section id="cp-patient-questions-card"
@@ -5101,6 +5116,10 @@
 
         if (names.length === 0 && CP.$panel && CP.$panel.length) {
             CP.$panel.find([
+                '#cp-sources-detail .cp-sources-detail__chips [role="listitem"]',
+                '#cp-sources-detail .cp-sources-chip',
+                '#cp-sources-detail .cp-source-pill',
+                '#cp-sources-detail .cp-sources-filename',
                 '#cp-sources .cp-sources-chips [role="listitem"]',
                 '#cp-sources .cp-sources-chip',
                 '#cp-sources .cp-source-pill'
@@ -5178,6 +5197,10 @@
         if (!CP.$panel || !CP.$panel.length || !normalized) { return; }
 
         CP.$panel.find([
+            '#cp-sources-detail .cp-sources-detail__chips [role="listitem"]',
+            '#cp-sources-detail .cp-sources-chip',
+            '#cp-sources-detail .cp-source-pill',
+            '#cp-sources-detail .cp-sources-filename',
             '#cp-sources .cp-sources-chips [role="listitem"]',
             '#cp-sources .cp-sources-chip',
             '#cp-sources .cp-source-pill',
@@ -6436,6 +6459,10 @@
         });
 
         CP.$panel.find([
+            '#cp-sources-detail .cp-sources-detail__chips [role="listitem"]',
+            '#cp-sources-detail .cp-sources-chip',
+            '#cp-sources-detail .cp-source-pill',
+            '#cp-sources-detail .cp-sources-filename',
             '#cp-sources .cp-sources-chips [role="listitem"]',
             '#cp-sources .cp-sources-chip',
             '#cp-sources .cp-source-pill'

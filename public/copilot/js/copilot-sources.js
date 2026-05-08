@@ -6,8 +6,8 @@
  *      a sub-panel below the briefing prose with state-driven UI:
  *        LOADING / EMPTY / HAS_NEW / HAS_RETRIEVED / MIXED / ERROR.
  *   2. Keep the trust rail compact: source-count badges + a single Upload PDF
- *      action. Fact chips are still available to the citation modal contract
- *      when emitted elsewhere, but the drawer header no longer renders them.
+ *      action. Retrieved PDF links + citation fact chips render under the
+ *      briefing body where the citation modal can open them.
  *   3. On upload, POST `upload_source`, then immediately POST
  *      `attach_and_extract`; on success, refresh the source badge and trigger
  *      the existing W1 briefing-regen handler (CP._regenerateBriefing or
@@ -50,6 +50,11 @@
         $chips:       null,
         $toggle:      null,
         $toast:       null,
+        $detail:      null,
+        $detailMeta:  null,
+        $detailList:  null,
+        $detailChips: null,
+        $detailToggle: null,
 
         /* ── Runtime state ───────────────────────────────────────────────── */
         _data:           null,
@@ -74,6 +79,13 @@
             SourcesController.$chips      = rootEl.querySelector('.cp-sources-chips');
             SourcesController.$toggle     = rootEl.querySelector('.cp-sources-toggle');
             SourcesController.$toast      = rootEl.querySelector('.cp-sources-toast');
+            SourcesController.$detail     = document.getElementById('cp-sources-detail');
+            if (SourcesController.$detail) {
+                SourcesController.$detailMeta   = SourcesController.$detail.querySelector('.cp-sources-detail__meta');
+                SourcesController.$detailList   = SourcesController.$detail.querySelector('.cp-sources-detail__list');
+                SourcesController.$detailChips  = SourcesController.$detail.querySelector('.cp-sources-detail__chips');
+                SourcesController.$detailToggle = SourcesController.$detail.querySelector('.cp-sources-detail__toggle');
+            }
 
             /* Configuration injected via data-* attributes on the root <section>. */
             SourcesController.ajaxUrl = rootEl.getAttribute('data-ajax-url') || '';
@@ -110,12 +122,20 @@
 
         _wireToggle: function () {
             if (!SourcesController.$toggle) {
-                return;
+                if (!SourcesController.$detailToggle) {
+                    return;
+                }
             }
-            SourcesController.$toggle.addEventListener('click', function () {
+            var onToggle = function () {
                 SourcesController._expanded = !SourcesController._expanded;
                 SourcesController._renderChips();
-            });
+            };
+            if (SourcesController.$toggle) {
+                SourcesController.$toggle.addEventListener('click', onToggle);
+            }
+            if (SourcesController.$detailToggle) {
+                SourcesController.$detailToggle.addEventListener('click', onToggle);
+            }
         },
 
         _wireDrawerOpen: function () {
@@ -177,6 +197,7 @@
                     + 'action=list_sources&pid=' + encodeURIComponent(SourcesController.pid)
                     + '&csrf_token_form=' + encodeURIComponent(SourcesController.csrf || '');
                 try {
+                    SourcesController._restoreOpenEmrSession();
                     xhr.open('GET', url, true);
                     xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
                     xhr.timeout = 8000;
@@ -188,6 +209,10 @@
                             try {
                                 resolve(JSON.parse(xhr.responseText));
                             } catch (e) {
+                                if (SourcesController._isSessionTimeoutResponse(xhr)) {
+                                    reject(SourcesController._sessionExpiredError());
+                                    return;
+                                }
                                 reject(new Error('Could not parse sources response.'));
                             }
                         } else {
@@ -215,6 +240,7 @@
                 + 'Detecting sources&hellip;', false);
             SourcesController._clearActions();
             SourcesController._clearChips();
+            SourcesController._clearDetailSources();
             SourcesController._clearToast();
         },
 
@@ -226,9 +252,16 @@
             SourcesController._setBadge([
                 { kind: 'error', text: 'Error' }
             ]);
-            SourcesController._setMsg('Couldn&rsquo;t load sources. Retry?', true);
+            if (err && err.code === 'ERR_OPENEMR_SESSION_EXPIRED') {
+                SourcesController._setMsg('OpenEMR session expired. Refresh this chart, then reopen Co-Pilot.', true);
+                SourcesController._clearActions();
+                SourcesController._renderRefreshAction();
+            } else {
+                SourcesController._setMsg('Couldn&rsquo;t load sources. Retry?', true);
+                SourcesController._renderRetryAction();
+            }
             SourcesController._clearChips();
-            SourcesController._renderRetryAction();
+            SourcesController._clearDetailSources();
             SourcesController._clearToast();
 
             if (window.console && console.warn) {
@@ -297,7 +330,9 @@
             SourcesController._clearActions();
             SourcesController._renderUploadAction();
 
-            /* Fact chips. */
+            SourcesController._renderDetailSources(sources, pid);
+
+            /* Citation fact chips render in the briefing detail block. */
             SourcesController._renderChips();
         },
 
@@ -312,6 +347,7 @@
             SourcesController._clearActions();
             SourcesController._renderUploadAction();
             SourcesController._clearChips();
+            SourcesController._clearDetailSources();
         },
 
         _renderRetryAction: function () {
@@ -322,6 +358,24 @@
             btn.textContent = 'Retry';
             btn.addEventListener('click', function () {
                 SourcesController.load();
+            });
+            SourcesController.$actions.appendChild(btn);
+            SourcesController.$retryBtn = btn;
+        },
+
+        _renderRefreshAction: function () {
+            SourcesController._clearActions();
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'cp-sources-retry-btn';
+            btn.textContent = 'Refresh chart';
+            btn.addEventListener('click', function () {
+                try {
+                    SourcesController._restoreOpenEmrSession();
+                    window.location.reload();
+                } catch (e) {
+                    window.location.href = window.location.href;
+                }
             });
             SourcesController.$actions.appendChild(btn);
             SourcesController.$retryBtn = btn;
@@ -365,7 +419,9 @@
 
         _renderChips: function () {
             SourcesController._clearChips();
-            if (SourcesController._isCompactRail()) {
+            var chipsHost = SourcesController._chipsHost();
+            var toggleHost = SourcesController._toggleHost();
+            if (!chipsHost) {
                 return;
             }
             var data = SourcesController._data || {};
@@ -382,28 +438,28 @@
             }
 
             if (allFacts.length === 0) {
-                if (SourcesController.$toggle) {
-                    SourcesController.$toggle.hidden = true;
+                if (toggleHost) {
+                    toggleHost.hidden = true;
                 }
                 return;
             }
 
-            var COLLAPSED_LIMIT = 4;
+            var COLLAPSED_LIMIT = SourcesController.$detailChips ? 8 : 4;
             var visible = SourcesController._expanded ? allFacts.length : Math.min(COLLAPSED_LIMIT, allFacts.length);
             for (var k = 0; k < visible; k++) {
                 var entry = allFacts[k];
-                SourcesController.$chips.appendChild(SourcesController._buildChip(entry.fact, entry.source));
+                chipsHost.appendChild(SourcesController._buildChip(entry.fact, entry.source));
             }
 
-            if (SourcesController.$toggle) {
+            if (toggleHost) {
                 if (allFacts.length > COLLAPSED_LIMIT) {
-                    SourcesController.$toggle.hidden = false;
-                    SourcesController.$toggle.textContent = SourcesController._expanded
+                    toggleHost.hidden = false;
+                    toggleHost.textContent = SourcesController._expanded
                         ? 'Show fewer'
                         : 'Show all ' + allFacts.length + ' facts';
-                    SourcesController.$toggle.setAttribute('aria-expanded', SourcesController._expanded ? 'true' : 'false');
+                    toggleHost.setAttribute('aria-expanded', SourcesController._expanded ? 'true' : 'false');
                 } else {
-                    SourcesController.$toggle.hidden = true;
+                    toggleHost.hidden = true;
                 }
             }
         },
@@ -506,6 +562,7 @@
             return new Promise(function (resolve, reject) {
                 var xhr = new XMLHttpRequest();
                 try {
+                    SourcesController._restoreOpenEmrSession();
                     xhr.open('POST', SourcesController.ajaxUrl, true);
                     xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
                     xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
@@ -518,6 +575,10 @@
                             try {
                                 resolve(JSON.parse(xhr.responseText));
                             } catch (e) {
+                                if (SourcesController._isSessionTimeoutResponse(xhr)) {
+                                    reject(SourcesController._sessionExpiredError());
+                                    return;
+                                }
                                 reject(new Error('Could not parse extract response.'));
                             }
                         } else {
@@ -605,6 +666,7 @@
                     body.append('csrf_token_form', String(SourcesController.csrf || ''));
                     body.append('source_file', file, file.name || 'copilot-source.pdf');
 
+                    SourcesController._restoreOpenEmrSession();
                     xhr.open('POST', SourcesController.ajaxUrl, true);
                     xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
                     xhr.timeout = 30000;
@@ -616,6 +678,10 @@
                             try {
                                 resolve(JSON.parse(xhr.responseText));
                             } catch (e) {
+                                if (SourcesController._isSessionTimeoutResponse(xhr)) {
+                                    reject(SourcesController._sessionExpiredError());
+                                    return;
+                                }
                                 reject(new Error('Could not parse upload response.'));
                             }
                         } else {
@@ -794,6 +860,86 @@
             if (SourcesController.$toggle) {
                 SourcesController.$toggle.hidden = true;
             }
+            if (SourcesController.$detailChips) {
+                SourcesController.$detailChips.innerHTML = '';
+            }
+            if (SourcesController.$detailToggle) {
+                SourcesController.$detailToggle.hidden = true;
+            }
+        },
+
+        _renderDetailSources: function (sources, pid) {
+            if (!SourcesController.$detail || !SourcesController.$detailList) {
+                return;
+            }
+
+            var visibleSources = Array.isArray(sources)
+                ? sources.filter(function (s) {
+                    return s && s.available !== false && (s.status === 'retrieved' || s.status === 'new');
+                })
+                : [];
+            if (visibleSources.length === 0) {
+                SourcesController._clearDetailSources();
+                return;
+            }
+
+            var retrieved = visibleSources.filter(function (s) { return s.status === 'retrieved'; });
+            var pending = visibleSources.filter(function (s) { return s.status === 'new'; });
+            var parts = [];
+            if (retrieved.length > 0) {
+                parts.push('<span>Retrieved:</span>');
+                parts = parts.concat(retrieved.map(function (s) {
+                    return SourcesController._buildSourceLink(s, pid);
+                }));
+            }
+            if (pending.length > 0) {
+                if (parts.length > 0) {
+                    parts.push('<span>&middot;</span>');
+                }
+                parts.push('<span>Needs extraction:</span>');
+                parts = parts.concat(pending.map(function (s) {
+                    return SourcesController._buildSourceLink(s, pid);
+                }));
+            }
+
+            SourcesController.$detailList.innerHTML = parts.join(' ');
+            if (SourcesController.$detailMeta) {
+                SourcesController.$detailMeta.textContent = visibleSources.length + ' PDF'
+                    + (visibleSources.length === 1 ? '' : 's');
+            }
+            SourcesController.$detail.hidden = false;
+        },
+
+        _clearDetailSources: function () {
+            if (SourcesController.$detailList) {
+                SourcesController.$detailList.innerHTML = '';
+            }
+            if (SourcesController.$detailMeta) {
+                SourcesController.$detailMeta.textContent = '';
+            }
+            if (SourcesController.$detail) {
+                SourcesController.$detail.hidden = true;
+            }
+        },
+
+        _chipsHost: function () {
+            if (SourcesController.$detailChips) {
+                return SourcesController.$detailChips;
+            }
+            if (SourcesController._isCompactRail()) {
+                return null;
+            }
+            return SourcesController.$chips;
+        },
+
+        _toggleHost: function () {
+            if (SourcesController.$detailToggle) {
+                return SourcesController.$detailToggle;
+            }
+            if (SourcesController._isCompactRail()) {
+                return null;
+            }
+            return SourcesController.$toggle;
         },
 
         _showToast: function (text, kind) {
@@ -878,6 +1024,49 @@
                 && SourcesController.$root.classList.contains('cp-sources--inline'));
         },
 
+        _restoreOpenEmrSession: function () {
+            try {
+                if (window.top && typeof window.top.restoreSession === 'function') {
+                    window.top.restoreSession();
+                    return;
+                }
+            } catch (e) {
+                /* Cross-frame access can be blocked; fall through. */
+            }
+            try {
+                if (window.parent && typeof window.parent.restoreSession === 'function') {
+                    window.parent.restoreSession();
+                }
+            } catch (e2) {
+                /* Best-effort only. */
+            }
+        },
+
+        _isSessionTimeoutResponse: function (xhr) {
+            var body = String((xhr && xhr.responseText) || '');
+            var contentType = '';
+            try {
+                contentType = String(xhr.getResponseHeader('Content-Type') || '').toLowerCase();
+            } catch (e) {
+                contentType = '';
+            }
+            if (body.indexOf('/interface/login_screen.php?error=1') !== -1) {
+                return true;
+            }
+            if (body.indexOf('w.top.timed_out') !== -1 || body.indexOf('session timeout') !== -1) {
+                return true;
+            }
+            return contentType.indexOf('text/html') !== -1
+                && (body.indexOf('login_screen.php') !== -1 || body.indexOf('OpenEMR Login') !== -1);
+        },
+
+        _sessionExpiredError: function () {
+            var err = new Error('OpenEMR session expired.');
+            err.code = 'ERR_OPENEMR_SESSION_EXPIRED';
+            err.retryable = true;
+            return err;
+        },
+
         _errorFromResponse: function (resp, fallbackMessage) {
             var err = new Error(fallbackMessage);
             if (resp && resp.error_code) {
@@ -892,6 +1081,9 @@
         },
 
         _errorFromXhr: function (xhr, fallbackMessage) {
+            if (SourcesController._isSessionTimeoutResponse(xhr)) {
+                return SourcesController._sessionExpiredError();
+            }
             var err = new Error(fallbackMessage);
             err.httpStatus = xhr.status;
             try {
@@ -924,6 +1116,7 @@
                 ERR_PERMISSION_DENIED: 'You do not have document permission for this chart.',
                 ERR_ACTIVE_PATIENT_MISMATCH: 'Upload stopped: refresh this chart before attaching a source.',
                 ERR_CSRF_INVALID: 'Upload stopped: refresh this chart before attaching a source.',
+                ERR_OPENEMR_SESSION_EXPIRED: 'OpenEMR session expired. Refresh this chart, then try again.',
                 ERR_PROVIDER_UNAVAILABLE: 'Extraction provider unavailable. Retry in a minute.',
                 ERR_UPLOAD_SAVE_FAILED: 'Upload failed: OpenEMR could not save the PDF.'
             };
