@@ -17,11 +17,15 @@ use PHPUnit\Framework\TestCase;
 // phpcs:disable PSR1.Methods.CamelCapsMethodName.NotCamelCaps -- Phase 12 requires exact test names.
 final class ClinicalCopilotAjaxClarifyW2WiringTest extends TestCase
 {
-    public function test_clarify_with_flag_off_calls_W1(): void
+    public function test_clarify_defaults_to_W2_with_explicit_legacy_escape_hatch(): void
     {
         $source = self::ajaxSource();
 
-        self::assertStringContainsString("getenv('COPILOT_CLARIFY_VIA_W2')", $source);
+        self::assertStringContainsString('function copilot_clarify_via_w2_enabled()', $source);
+        self::assertStringContainsString("!in_array(\$raw, ['0', 'false', 'off', 'no'], true)", $source);
+        self::assertStringContainsString('if (copilot_clarify_via_w2_enabled())', $source);
+        self::assertStringContainsString('X-Copilot-Clarify-Backend: w2', $source);
+        self::assertStringContainsString('X-Copilot-Clarify-Backend: legacy', $source);
         self::assertStringContainsString('$service->clarify($token, $userId, $pid, $question, $questionType)', $source);
     }
 

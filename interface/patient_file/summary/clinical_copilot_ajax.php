@@ -171,6 +171,12 @@ function copilot_derive_safety_question_type(string $question): string
     return '';
 }
 
+function copilot_clarify_via_w2_enabled(): bool
+{
+    $raw = strtolower(trim((string) getenv('COPILOT_CLARIFY_VIA_W2')));
+    return !in_array($raw, ['0', 'false', 'off', 'no'], true);
+}
+
 $sessionFactory = SessionWrapperFactory::getInstance();
 $session = method_exists($sessionFactory, 'getActiveSession')
     ? $sessionFactory->getActiveSession()
@@ -404,9 +410,10 @@ try {
                     $questionType = $safetyQuestionType;
                 }
             }
-            if ((string) getenv('COPILOT_CLARIFY_VIA_W2') === '1') {
+            if (copilot_clarify_via_w2_enabled()) {
                 $clarifyObs = LangfuseObservabilityFactory::createFromEnvironment($logger);
                 $startedAt = microtime(true);
+                header('X-Copilot-Clarify-Backend: w2');
 
                 $supervisorResult = $clarifyObs->trace(
                     'w2.ajax.clarify',
@@ -486,6 +493,7 @@ try {
                 echo json_encode(W2ClarifyResponseMapper::fromSupervisorResult($supervisorResult, $traceId, $latencyMs));
                 break;
             }
+            header('X-Copilot-Clarify-Backend: legacy');
             echo json_encode($service->clarify($token, $userId, $pid, $question, $questionType)->toArray());
             break;
 
