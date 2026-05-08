@@ -20,6 +20,7 @@ use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrievalBatch;
 use OpenEMR\ClinicalCoPilot\W2\Synthesis\BriefingSynthesizerInterface;
 use OpenEMR\ClinicalCoPilot\W2\Synthesis\SynthesisResult;
+use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
 
 final class FakeBriefingSynthesizer implements BriefingSynthesizerInterface
 {
@@ -37,7 +38,8 @@ final class FakeBriefingSynthesizer implements BriefingSynthesizerInterface
     public function __construct(
         private string $briefingText = 'Pre-visit briefing for patient (synthetic test output).',
         private string $modelId = 'fake-sonnet-4-6',
-    ) {}
+    ) {
+    }
 
     public function getCallCount(): int
     {
@@ -73,6 +75,7 @@ final class FakeBriefingSynthesizer implements BriefingSynthesizerInterface
         ?string $doctorQuestion,
         array $extractedFacts,
         ?EvidenceRetrievalBatch $retrieval,
+        ?VerifiedBundle $verifiedBundle = null,
     ): SynthesisResult {
         $this->callCount++;
         $this->observedPid            = $pid;

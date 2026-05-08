@@ -79,13 +79,27 @@ class CsrfUtils
     //  $subject allows creation of different csrf tokens:
     //    Using 'api' for the internal api csrf token
     //    Using 'default' for everything else (for now)
-    //  Backward compatible: accepts collectCsrfToken('api') or collectCsrfToken($session, 'api')
-    //  Also handles collectCsrfToken(null, null) from TwigExtension
-    public static function collectCsrfToken(SessionInterface|string|null $session = null, ?string $subject = null): string
-    {
-        $subject ??= 'default';
+    //  Backward compatible:
+    //    - collectCsrfToken('api')                 (legacy single-arg)
+    //    - collectCsrfToken($session, 'api')       (modern)
+    //    - collectCsrfToken('api', $session)       (base-image OpenEMR 8.x order — see overlay note)
+    //    - collectCsrfToken(null, null)            (from TwigExtension)
+    public static function collectCsrfToken(
+        SessionInterface|string|null $session = null,
+        SessionInterface|string|null $subject = null,
+    ): string {
+        // Normalize: if caller passed (string $subject, SessionInterface $session)
+        // — the base-image OpenEMR 8.x AuthorizationController.php order — swap so
+        // $session holds the SessionInterface and $subject holds the string. This
+        // unblocks /oauth2/default/provider/login on Railway without overlaying
+        // AuthorizationController.php (which would cascade through Kernel /
+        // OEHttpKernel / OEGlobalsBag::getWebRoot drift).
+        if (is_string($session) && $subject instanceof SessionInterface) {
+            [$session, $subject] = [$subject, $session];
+        }
+        $subjectStr = is_string($subject) ? $subject : 'default';
         if (is_string($session)) {
-            $subject = $session;
+            $subjectStr = $session;
             $resolved = self::resolveSession(null);
         } else {
             $resolved = self::resolveSession($session);
@@ -94,7 +108,7 @@ class CsrfUtils
         if ($privateKey === null || $privateKey === '') {
             throw new RuntimeException("OpenEMR is potentially not secure because CSRF key is empty.");
         }
-        return substr(hash_hmac('sha256', $subject, (string) $privateKey), 0, 40);
+        return substr(hash_hmac('sha256', $subjectStr, (string) $privateKey), 0, 40);
     }
 
     /**
@@ -128,18 +142,29 @@ class CsrfUtils
     }
 
     // Function to verify a csrf_token
-    //  Backward compatible: verifyCsrfToken($token) or verifyCsrfToken($token, $session, 'api')
-    //  Also handles verifyCsrfToken($token, null, null) from TwigExtension
-    public static function verifyCsrfToken($token, SessionInterface|string|null $sessionOrSubject = null, ?string $subject = null): bool
-    {
-        $subject ??= 'default';
+    //  Backward compatible:
+    //    - verifyCsrfToken($token)                       (legacy)
+    //    - verifyCsrfToken($token, 'api')                (subject only)
+    //    - verifyCsrfToken($token, $session, 'api')      (modern)
+    //    - verifyCsrfToken($token, 'api', $session)      (base-image 8.x order)
+    //    - verifyCsrfToken($token, null, null)           (from TwigExtension)
+    public static function verifyCsrfToken(
+        $token,
+        SessionInterface|string|null $sessionOrSubject = null,
+        SessionInterface|string|null $subject = null,
+    ): bool {
+        // Normalize legacy base-image arg order: ($token, string $subject, SessionInterface $session)
+        if (is_string($sessionOrSubject) && $subject instanceof SessionInterface) {
+            [$sessionOrSubject, $subject] = [$subject, $sessionOrSubject];
+        }
+        $subjectStr = is_string($subject) ? $subject : 'default';
         if (is_string($sessionOrSubject)) {
-            $subject = $sessionOrSubject;
+            $subjectStr = $sessionOrSubject;
             $resolved = self::resolveSession(null);
         } else {
             $resolved = self::resolveSession($sessionOrSubject);
         }
-        $currentToken = self::collectCsrfToken($resolved instanceof SessionInterface ? $resolved : null, $subject);
+        $currentToken = self::collectCsrfToken($resolved instanceof SessionInterface ? $resolved : null, $subjectStr);
 
         if (in_array($token, [null, '', false], true)) {
             return false;

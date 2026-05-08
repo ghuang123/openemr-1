@@ -38,7 +38,7 @@ final class TelemetryAllowlistTest extends TestCase
     #[DataProvider('allowedKeyProvider')]
     public function testAllowedKeysPass(string $key): void
     {
-        $this->assertTrue(
+        self::assertTrue(
             $this->callIsAllowedKey($key),
             sprintf('Expected key "%s" to be allowed by isAllowedTelemetryKey', $key),
         );
@@ -69,8 +69,40 @@ final class TelemetryAllowlistTest extends TestCase
             'openemr.copilot.fhir.mapping_status'    => ['openemr.copilot.fhir.mapping_status'],
             'openemr.copilot.fhir.lossy_fields_hit'  => ['openemr.copilot.fhir.lossy_fields_hit'],
             'openemr.copilot.fhir.skipped_rows'      => ['openemr.copilot.fhir.skipped_rows'],
+            // W2 dense retrieval span attributes from the 2026-05-07 design
+            // spec §5.2 use the same PHI-safe OpenEMR metadata prefix.
+            'openemr.copilot.w2.retrieval.bm25_count' => ['openemr.copilot.w2.retrieval.bm25_count'],
+            'openemr.copilot.w2.retrieval.bm25_latency_ms' => [
+                'openemr.copilot.w2.retrieval.bm25_latency_ms',
+            ],
+            'openemr.copilot.w2.retrieval.dense_guidelines_count' => [
+                'openemr.copilot.w2.retrieval.dense_guidelines_count',
+            ],
+            'openemr.copilot.w2.retrieval.dense_guidelines_latency_ms' => [
+                'openemr.copilot.w2.retrieval.dense_guidelines_latency_ms',
+            ],
+            'openemr.copilot.w2.retrieval.dense_patient_count' => [
+                'openemr.copilot.w2.retrieval.dense_patient_count',
+            ],
+            'openemr.copilot.w2.retrieval.dense_patient_latency_ms' => [
+                'openemr.copilot.w2.retrieval.dense_patient_latency_ms',
+            ],
+            'openemr.copilot.w2.retrieval.embed_tokens' => ['openemr.copilot.w2.retrieval.embed_tokens'],
+            'openemr.copilot.w2.retrieval.embed_cost_usd' => [
+                'openemr.copilot.w2.retrieval.embed_cost_usd',
+            ],
+            'openemr.copilot.w2.retrieval.fusion_strategy' => [
+                'openemr.copilot.w2.retrieval.fusion_strategy',
+            ],
+            'openemr.copilot.w2.retrieval.fusion_union_size' => [
+                'openemr.copilot.w2.retrieval.fusion_union_size',
+            ],
+            'openemr.copilot.w2.retrieval.rerank_top_k' => ['openemr.copilot.w2.retrieval.rerank_top_k'],
+            'openemr.copilot.w2.retrieval.degraded' => ['openemr.copilot.w2.retrieval.degraded'],
+            'openemr.copilot.w2.retrieval.top_chunks' => ['openemr.copilot.w2.retrieval.top_chunks'],
             'gen_ai.system'                     => ['gen_ai.system'],
             'gen_ai.usage.input_tokens'         => ['gen_ai.usage.input_tokens'],
+            'gen_ai.usage.cost'                 => ['gen_ai.usage.cost'],
             'gen_ai.request.model'              => ['gen_ai.request.model'],
             'gen_ai.response.finish_reason'     => ['gen_ai.response.finish_reason'],
             // Narrow Langfuse-specific allowlist (exact-match, not prefix).
@@ -82,7 +114,7 @@ final class TelemetryAllowlistTest extends TestCase
     #[DataProvider('forbiddenKeyProvider')]
     public function testForbiddenKeysAreBlocked(string $key): void
     {
-        $this->assertFalse(
+        self::assertFalse(
             $this->callIsAllowedKey($key),
             sprintf('Expected key "%s" to be BLOCKED by isAllowedTelemetryKey', $key),
         );
@@ -117,18 +149,18 @@ final class TelemetryAllowlistTest extends TestCase
     {
         $allowed = $this->allowedEventNames();
 
-        $this->assertNotContains('chart.read', $allowed);
-        $this->assertNotContains('llm.prompt_sent', $allowed);
-        $this->assertNotContains('user.login', $allowed);
+        self::assertNotContains('chart.read', $allowed);
+        self::assertNotContains('llm.prompt_sent', $allowed);
+        self::assertNotContains('user.login', $allowed);
     }
 
     public function testKnownClinicalCopilotEventsAreAllowed(): void
     {
         $allowed = $this->allowedEventNames();
 
-        $this->assertContains('clinical_copilot.briefing_generated', $allowed);
-        $this->assertContains('clinical_copilot.fallback_used', $allowed);
-        $this->assertContains('clinical_copilot.cache_hit', $allowed);
+        self::assertContains('clinical_copilot.briefing_generated', $allowed);
+        self::assertContains('clinical_copilot.fallback_used', $allowed);
+        self::assertContains('clinical_copilot.cache_hit', $allowed);
     }
 
     /**
@@ -138,7 +170,7 @@ final class TelemetryAllowlistTest extends TestCase
     {
         $reflection = new ReflectionClass(CoPilotService::class);
         $constant = $reflection->getConstant('ALLOWED_EVENT_NAMES');
-        $this->assertIsArray($constant, 'ALLOWED_EVENT_NAMES must be a class constant array');
+        self::assertIsArray($constant, 'ALLOWED_EVENT_NAMES must be a class constant array');
 
         return array_values(array_filter($constant, 'is_string'));
     }

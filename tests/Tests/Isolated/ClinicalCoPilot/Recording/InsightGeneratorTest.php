@@ -61,6 +61,39 @@ final class InsightGeneratorTest extends TestCase
         self::assertSame('chart_update', $result[1]['kind']);
     }
 
+    public function testGenerationUsesStructuredSchemaAndEmitsLangfuseGeneration(): void
+    {
+        $payload = json_encode([
+            'insights' => [
+                [
+                    'kind' => 'chart_update',
+                    'text' => 'Patient reports OTC ibuprofen use for headaches.',
+                    'quote' => 'taking over-the-counter ibuprofen',
+                    'confidence' => 0.85,
+                    'chart_target' => [
+                        'category' => 'note',
+                        'operation' => 'add',
+                        'fields' => ['title' => 'Visit Note', 'body' => 'OTC ibuprofen use discussed'],
+                    ],
+                ],
+            ],
+        ]);
+        self::assertIsString($payload);
+        $llm = new FakeLlmClient($payload);
+        $observability = new RecordingInsightObservabilityService();
+        $gen = new InsightGenerator($llm, new NullLogger(), $observability);
+
+        $result = $gen->generate('patient is taking over-the-counter ibuprofen', '{}');
+
+        self::assertCount(1, $result);
+        self::assertIsArray($llm->getLastResponseSchema());
+        self::assertSame('record_in_visit_insights', $llm->getLastResponseSchema()['name']);
+        self::assertSame('clinical_copilot.voice_scribe.insight.llm', $observability->generations[0]['name']);
+        self::assertSame('fake-model-v1', $observability->generations[0]['model']);
+        self::assertSame(100, $observability->generations[0]['input_tokens']);
+        self::assertSame(50, $observability->generations[0]['output_tokens']);
+    }
+
     public function testUnknownKindIsDropped(): void
     {
         $chartTarget = ['category' => 'problem', 'operation' => 'add', 'fields' => ['title' => 'Hypertension', 'begdate' => '2026-05-03']];

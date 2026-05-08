@@ -77,6 +77,37 @@ enum RoutingDecision: string
     case RETRIEVAL_SKIPPED = 'retrieval.skipped';
 
     /**
+     * Retrieval is intentionally skipped for factual clarify lookups that can
+     * be answered from chart data already assembled upstream.
+     */
+    case RETRIEVAL_NONE = 'retrieval.none';
+
+    /**
+     * Retrieval should use guideline evidence only. Patient chart facts still
+     * flow through synthesis directly; patient-history dense retrieval is not
+     * needed for this route.
+     */
+    case RETRIEVAL_GUIDELINES_ONLY = 'retrieval.guidelines_only';
+
+    /**
+     * Reserved for future routes that mine patient history without guideline
+     * chunks. The v1 routing tree does not currently emit this decision.
+     */
+    case RETRIEVAL_PATIENT_FACTS_ONLY = 'retrieval.patient_facts_only';
+
+    /**
+     * Retrieval should use both guideline chunks and patient-history facts.
+     */
+    case RETRIEVAL_BOTH = 'retrieval.both';
+
+    /**
+     * The question asks for out-of-scope clinical judgment. Phase 8 turns this
+     * route into a full canned-refusal short circuit; Phase 7 only records the
+     * route and skips the retrieval handoff.
+     */
+    case REFUSE_OUT_OF_SCOPE = 'refuse.out_of_scope';
+
+    /**
      * Synthesis handoff — always fires before the critic. The W1 CoPilotService
      * receives extracted facts and (optionally) the retrieval result and produces
      * the final BriefingResponse.
@@ -105,7 +136,12 @@ enum RoutingDecision: string
             self::RETRIEVAL_ABNORMAL_VALUES,
             self::RETRIEVAL_DOCTOR_QUESTION,
             self::RETRIEVAL_NEW_EXTRACTION,
-            self::RETRIEVAL_SKIPPED             => 'retriever',
+            self::RETRIEVAL_SKIPPED,
+            self::RETRIEVAL_NONE,
+            self::RETRIEVAL_GUIDELINES_ONLY,
+            self::RETRIEVAL_PATIENT_FACTS_ONLY,
+            self::RETRIEVAL_BOTH,
+            self::REFUSE_OUT_OF_SCOPE           => 'retriever',
             self::SYNTHESIS_READY_TO_ANSWER     => 'synthesis',
             self::CRITIC_RAN                    => 'critic',
         };
@@ -134,9 +170,14 @@ enum RoutingDecision: string
             self::RETRIEVAL_ABNORMAL_VALUES,
             self::RETRIEVAL_DOCTOR_QUESTION,
             self::RETRIEVAL_NEW_EXTRACTION,
+            self::RETRIEVAL_GUIDELINES_ONLY,
+            self::RETRIEVAL_PATIENT_FACTS_ONLY,
+            self::RETRIEVAL_BOTH,
             self::SYNTHESIS_READY_TO_ANSWER => true,
             self::EXTRACTION_ALL_CACHED,
             self::RETRIEVAL_SKIPPED,
+            self::RETRIEVAL_NONE,
+            self::REFUSE_OUT_OF_SCOPE,
             self::CRITIC_RAN                => false,
         };
     }

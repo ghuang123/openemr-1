@@ -33,6 +33,7 @@ use Psr\Log\NullLogger;
 final class EvidenceRetrieverWorker implements RetrieverInterface
 {
     public const DEFAULT_BM25_TOP_N = 50;
+    public const DEFAULT_FUSION_TOP_N = 20;
     public const DEFAULT_FINAL_TOP_K = 3;
 
     public function __construct(
@@ -40,29 +41,55 @@ final class EvidenceRetrieverWorker implements RetrieverInterface
         private readonly HaikuReranker $reranker,
         private readonly LoggerInterface $logger = new NullLogger(),
         private readonly int $bm25TopN = self::DEFAULT_BM25_TOP_N,
+        private readonly ?DenseRetrieverInterface $dense = null,
+        private readonly ?RRFFuser $fuser = null,
+        private readonly int $fusionTopN = self::DEFAULT_FUSION_TOP_N,
     ) {
         if ($bm25TopN <= 0) {
             throw new \DomainException('EvidenceRetrieverWorker: bm25TopN must be positive');
+        }
+        if ($fusionTopN <= 0) {
+            throw new \DomainException('EvidenceRetrieverWorker: fusionTopN must be positive');
         }
     }
 
     /**
      * @return list<RetrievalResult>
      */
-    public function retrieve(string $query, int $topK = self::DEFAULT_FINAL_TOP_K): array
+    public function retrieve(string $query, int $topK = self::DEFAULT_FINAL_TOP_K, ?int $pid = null): array
     {
         if (trim($query) === '' || $topK <= 0) {
             return [];
         }
 
         $bm25Started = microtime(true);
-        $candidates  = $this->bm25->retrieve($query, $this->bm25TopN);
+        $bm25Candidates  = $this->bm25->retrieve($query, $this->bm25TopN);
         $bm25LatencyMs = (microtime(true) - $bm25Started) * 1000.0;
 
+        $denseGuidelines = [];
+        $densePatient = [];
+        if ($this->dense !== null) {
+            try {
+                $denseGuidelines = $this->dense->retrieveGuidelines($query, $this->bm25TopN);
+                if ($pid !== null) {
+                    $densePatient = $this->dense->retrievePatientFacts($query, $pid, 10);
+                }
+            } catch (\Throwable $e) {
+                $this->logger->warning('EvidenceRetrieverWorker: dense retrieval failed; falling back to BM25 only', [
+                    'exception' => $e::class,
+                ]);
+                $denseGuidelines = [];
+                $densePatient = [];
+            }
+        }
+
+        $candidates = $this->fusionCandidates($bm25Candidates, $denseGuidelines, $densePatient);
+
         if (count($candidates) === 0) {
-            $this->logger->info('EvidenceRetrieverWorker: BM25 returned no candidates', [
+            $this->logger->info('EvidenceRetrieverWorker: retrieval returned no candidates', [
                 'bm25_latency_ms' => round($bm25LatencyMs, 1),
                 'corpus_size'     => $this->bm25->corpusSize(),
+                'dense_enabled'   => $this->dense !== null,
             ]);
             return [];
         }
@@ -84,7 +111,10 @@ final class EvidenceRetrieverWorker implements RetrieverInterface
         $rerankLatency = (microtime(true) - $rerankStarted) * 1000.0;
 
         $this->logger->info('EvidenceRetrieverWorker: rerank completed', [
-            'bm25_count'        => count($candidates),
+            'bm25_count'        => count($bm25Candidates),
+            'dense_guidelines'  => count($denseGuidelines),
+            'dense_patient'     => count($densePatient),
+            'fusion_count'      => count($candidates),
             'returned_count'    => count($reranked),
             'top_k'             => $topK,
             'bm25_latency_ms'   => round($bm25LatencyMs, 1),
@@ -92,5 +122,27 @@ final class EvidenceRetrieverWorker implements RetrieverInterface
         ]);
 
         return $reranked;
+    }
+
+    /**
+     * @param list<RetrievalResult> $bm25Candidates
+     * @param list<RetrievalResult> $denseGuidelines
+     * @param list<RetrievalResult> $densePatient
+     * @return list<RetrievalResult>
+     */
+    private function fusionCandidates(
+        array $bm25Candidates,
+        array $denseGuidelines,
+        array $densePatient,
+    ): array {
+        if ($this->fuser === null) {
+            return $bm25Candidates;
+        }
+
+        return $this->fuser->fuse([
+            'bm25'             => $bm25Candidates,
+            'dense_guidelines' => $denseGuidelines,
+            'dense_patient'    => $densePatient,
+        ], $this->fusionTopN);
     }
 }

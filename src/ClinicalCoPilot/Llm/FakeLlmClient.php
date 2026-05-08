@@ -26,9 +26,12 @@ final class FakeLlmClient
     /** @var list<string> */
     private array $responseQueue = [];
 
-    private ?string $fixedResponse;
+    private string $fixedResponse;
 
     private bool $shouldThrow;
+
+    /** @var array<string, mixed>|null */
+    private ?array $lastResponseSchema = null;
 
     public function __construct(
         string $fixedResponse = 'Medication: Lisinopril — current status unknown based on chart alone. Allergy: Penicillin — reaction not documented.',
@@ -59,19 +62,21 @@ final class FakeLlmClient
 
     /**
      * @param list<array{role: string, content: string}> $messages
+     * @param array<string, mixed>|null $responseSchema
      * @throws CoPilotException when configured to throw.
      */
-    public function complete(array $messages): LlmResponse
+    public function complete(array $messages, ?array $responseSchema = null): LlmResponse
     {
         if ($this->shouldThrow) {
             throw new CoPilotException('FakeLlmClient: configured to throw');
         }
 
         $this->callCount++;
+        $this->lastResponseSchema = $responseSchema;
 
-        $text = !empty($this->responseQueue)
+        $text = $this->responseQueue !== []
             ? array_shift($this->responseQueue)
-            : ($this->fixedResponse ?? '');
+            : $this->fixedResponse;
 
         return new LlmResponse(
             text: $text,
@@ -105,7 +110,7 @@ final class FakeLlmClient
 
         $sourceDomains = [];
         foreach ($tools as $tool) {
-            $name = is_string($tool['name'] ?? null) ? $tool['name'] : '';
+            $name = $tool['name'];
             if ($name !== '') {
                 $sourceDomains[] = $name;
                 try {
@@ -116,9 +121,9 @@ final class FakeLlmClient
             }
         }
 
-        $answer = !empty($this->responseQueue)
+        $answer = $this->responseQueue !== []
             ? array_shift($this->responseQueue)
-            : ($this->fixedResponse ?? 'No matching information found in the chart.');
+            : $this->fixedResponse;
 
         return new LiveQueryResponse(
             answer: $answer,
@@ -143,5 +148,13 @@ final class FakeLlmClient
     public function resetCallCount(): void
     {
         $this->callCount = 0;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function getLastResponseSchema(): ?array
+    {
+        return $this->lastResponseSchema;
     }
 }

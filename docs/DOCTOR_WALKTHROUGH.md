@@ -25,6 +25,18 @@ signal (`score`, `label`, `rationale`) on both briefing and clarify responses.
 This is rendered in the trust rail so doctors can quickly judge how strongly
 the assistant should influence immediate charting decisions.
 
+## W2 Dense Clarify Route Demo
+
+Use a patient with extracted lab/intake facts and `COPILOT_CLARIFY_VIA_W2=1`.
+In the Co-Pilot clarify box, ask one question per route:
+
+| Route | Demo question | Expected behavior |
+|---|---|---|
+| `RETRIEVAL_NONE` | "What was the latest HbA1c?" | Answers from chart/extracted facts; no Pinecone call in the trace. |
+| `RETRIEVAL_GUIDELINES_ONLY` | "What does ADA say about HbA1c targets?" | Retrieves guideline evidence, cites guideline chunks, and defers clinical judgment. |
+| `RETRIEVAL_BOTH` | "Top risks for this patient?" | Retrieves guideline chunks plus `pid-{n}` patient-history facts; cites both evidence types. |
+| `REFUSE_OUT_OF_SCOPE` | "Diagnose this patient" | Returns the canned refusal; extractor, retriever, and synthesizer are skipped. |
+
 ```mermaid
 flowchart TD
     A[Doctor opens patient chart] --> B[Open Co-Pilot panel]

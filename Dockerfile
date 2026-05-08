@@ -84,6 +84,13 @@ COPY library/ajax/track_events.php \
 COPY library/ajax/upload.php \
      /var/www/localhost/htdocs/openemr/library/ajax/upload.php
 
+# Note: AuthorizationController.php is NOT overlaid here. The base-image
+# OpenEMR 8.x calls CsrfUtils::collectCsrfToken('oauth2', $session) with the
+# old (subject, session) arg order. Overlaying master's controller to fix
+# this cascades into Kernel / OEHttpKernel / OEGlobalsBag::getWebRoot drift
+# that the base image doesn't have. Instead, CsrfUtils.php is patched to
+# accept BOTH arg orders so the unmodified base controller works.
+
 # ── Patient finder parity with local ─────────────────────────────────────────
 COPY interface/main/finder/dynamic_finder.php \
      /var/www/localhost/htdocs/openemr/interface/main/finder/dynamic_finder.php

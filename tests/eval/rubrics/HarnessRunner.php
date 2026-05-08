@@ -54,10 +54,11 @@ final class HarnessRunner
         $perCase = [];
 
         foreach ($cases as $case) {
-            $caseId = is_string($case['id'] ?? null) ? (string) $case['id'] : 'unknown';
-            $category = is_string($case['category'] ?? null) ? (string) $case['category'] : 'unknown';
+            $caseId = is_string($case['id'] ?? null) ? $case['id'] : 'unknown';
+            $category = is_string($case['category'] ?? null) ? $case['category'] : 'unknown';
             $declaredRaw = $case['rubrics'] ?? [];
             $declared = is_array($declaredRaw) ? $declaredRaw : [];
+            $declared = $this->withGlobalRubrics($declared);
 
             $actualResult = CaseRunner::buildActualResult($case, $regressionTest);
 
@@ -65,14 +66,12 @@ final class HarnessRunner
             $caseAllPassed = true;
 
             foreach ($declared as $rubricName) {
-                if (!is_string($rubricName) || !isset($this->rubrics[$rubricName])) {
+                if (!isset($this->rubrics[$rubricName])) {
                     $caseAllPassed = false;
-                    if (is_string($rubricName)) {
-                        $caseRubricResults[$rubricName] = [
-                            'passed' => false,
-                            'reason' => 'unknown rubric',
-                        ];
-                    }
+                    $caseRubricResults[$rubricName] = [
+                        'passed' => false,
+                        'reason' => 'unknown rubric',
+                    ];
                     continue;
                 }
                 $rubric = $this->rubrics[$rubricName];
@@ -196,6 +195,26 @@ final class HarnessRunner
     }
 
     /**
+     * @param array<int|string, mixed> $declared
+     * @return list<string>
+     */
+    private function withGlobalRubrics(array $declared): array
+    {
+        $out = [];
+        foreach ($declared as $rubricName) {
+            if (is_string($rubricName)) {
+                $out[] = $rubricName;
+            }
+        }
+
+        if (isset($this->rubrics['no_recommendation']) && !in_array('no_recommendation', $out, true)) {
+            $out[] = 'no_recommendation';
+        }
+
+        return $out;
+    }
+
+    /**
      * @return list<array<string, mixed>>
      * @throws \RuntimeException on malformed JSONL.
      */
@@ -208,6 +227,9 @@ final class HarnessRunner
         }
         foreach ($entries as $entry) {
             if (!str_ends_with($entry, '.jsonl')) {
+                continue;
+            }
+            if (str_ends_with($entry, '.pre-dense.jsonl')) {
                 continue;
             }
             $path = $this->casesDir . '/' . $entry;
@@ -289,7 +311,8 @@ final class HarnessRunner
     }
 
     /**
-     * @param array<string, array{rate:float, threshold:float, passed_threshold:bool, passed:int, total:int}> $rubricPassRates
+     * @param array<string, array{rate:float, threshold:float, passed_threshold:bool,
+     *     passed:int, total:int}> $rubricPassRates
      * @return list<string>
      */
     private function computeFailures(array $rubricPassRates): array

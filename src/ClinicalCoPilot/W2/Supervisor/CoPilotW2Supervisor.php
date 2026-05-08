@@ -70,6 +70,11 @@ final class CoPilotW2Supervisor
      */
     public const PARENT_SPAN_NAME = 'w2.supervisor';
 
+    private const OUT_OF_SCOPE_REFUSAL_TEXT =
+        "I'm not able to help with that request because it is outside the scope of the Clinical Co-Pilot. "
+        . 'I can help summarize chart facts, surface relevant guideline passages, and show cited '
+        . 'patient-history findings for you to review.';
+
     public function __construct(
         private readonly IntakeExtractorPort $extractor,
         private readonly EvidenceRetrieverPort $retriever,
@@ -81,7 +86,8 @@ final class CoPilotW2Supervisor
         // passes positional args still compiles — only named-argument callers
         // need updating when the logic phase wires a real CriticAdapter.
         private readonly CriticPort $critic,
-    ) {}
+    ) {
+    }
 
     /**
      * Executes one supervisor turn. Always wraps the run in a
@@ -112,6 +118,7 @@ final class CoPilotW2Supervisor
                 'openemr.copilot.w2.has_abnormal_labs'  => $context->hasAbnormalChartLabs,
                 'openemr.copilot.w2.unextracted_count'  => count($context->unextractedDocuments),
                 'openemr.copilot.w2.just_uploaded_doc'  => $context->justUploadedDocId ?? 0,
+                'openemr.copilot.w2.question_type'      => $context->questionType ?? '',
                 'openemr.copilot.w2.question_hash'      => $this->questionHash($context->doctorQuestion),
             ],
         );
@@ -137,6 +144,10 @@ final class CoPilotW2Supervisor
     {
         /** @var list<HandoffEvent> $handoffs */
         $handoffs = [];
+
+        if ($this->determineRetrievalDecision($context) === RoutingDecision::REFUSE_OUT_OF_SCOPE) {
+            return $this->dispatchOutOfScopeRefusal($context);
+        }
 
         // ------------------------------------------------------------------
         // Step 1: extraction handoff
@@ -233,25 +244,20 @@ final class CoPilotW2Supervisor
         //   4. RETRIEVAL_SKIPPED         — nothing to retrieve against (no new
         //      facts, no abnormal chart labs, no doctor question).
         // ------------------------------------------------------------------
-        $hasNewFacts      = $this->totalFactCount($extractedFacts) > 0;
-        $retrievalDecision = match (true) {
-            $context->hasAbnormalChartLabs    => RoutingDecision::RETRIEVAL_ABNORMAL_VALUES,
-            $context->hasDoctorQuestion()     => RoutingDecision::RETRIEVAL_DOCTOR_QUESTION,
-            $hasNewFacts                       => RoutingDecision::RETRIEVAL_NEW_EXTRACTION,
-            default                            => RoutingDecision::RETRIEVAL_SKIPPED,
-        };
+        $retrievalDecision = $this->determineRetrievalDecision($context);
 
         $retrievalStart = $this->nowMs();
         $retrievalResult = null;
 
-        if ($retrievalDecision !== RoutingDecision::RETRIEVAL_SKIPPED) {
+        if ($this->shouldRunRetriever($retrievalDecision)) {
             $query = $this->buildRetrievalQuery($context, $extractedFacts);
             $tracedRetrieval = $this->observability->trace(
                 $retrievalDecision->childSpanName(),
-                function () use ($query, $extractedFacts): EvidenceRetrievalBatch {
+                function () use ($query, $extractedFacts, $retrievalDecision, $context): EvidenceRetrievalBatch {
                     $batch = $this->retriever->retrieve(
                         query: $query,
                         extractedFacts: $extractedFacts,
+                        pid: self::patientFactPid($retrievalDecision, $context),
                     );
                     // Emit a GENERATION observation for the Haiku rerank LLM call.
                     // PHI-safe: model name + token counts + latency only (D12).
@@ -302,6 +308,7 @@ final class CoPilotW2Supervisor
                     doctorQuestion: $context->doctorQuestion,
                     extractedFacts: $extractedFacts,
                     retrieval: $retrievalResult,
+                    verifiedBundle: $context->verifiedBundle,
                 );
                 // Emit a GENERATION observation for the synthesis LLM call.
                 // PHI-safe: model name + token counts + latency only (D12).
@@ -337,49 +344,109 @@ final class CoPilotW2Supervisor
 
         $this->logHandoff($handoffs[count($handoffs) - 1]);
 
-        // ------------------------------------------------------------------
-        // Step 4: critic handoff (always — deterministic, no LLM call).
-        // ------------------------------------------------------------------
+        $verdict = $this->runCriticHandoff(
+            synthesis: $synthesis,
+            context: $context,
+            handoffs: $handoffs,
+            retrievedCitationIds: self::retrievedCitationIds($retrievalResult),
+        );
+        $synthesis = $this->applyCriticFallback($synthesis, $verdict);
+
+        return $this->finalizeSupervisorResult($synthesis, $extractedFacts, $retrievalResult, $handoffs);
+    }
+
+    private function dispatchOutOfScopeRefusal(SupervisorContext $context): SupervisorRunResult
+    {
+        /** @var list<HandoffEvent> $handoffs */
+        $handoffs = [];
+        $decision = RoutingDecision::REFUSE_OUT_OF_SCOPE;
+        $started = $this->nowMs();
+
+        $synthesis = new SynthesisResult(
+            briefingText: self::OUT_OF_SCOPE_REFUSAL_TEXT,
+            modelId:      '',
+            latencyMs:    0.0,
+            inputTokens:  0,
+            outputTokens: 0,
+            costUsd:      0.0,
+            usedFallback: true,
+        );
+
+        $handoffs[] = new HandoffEvent(
+            parentSpanName: self::PARENT_SPAN_NAME,
+            childSpanName: $decision->childSpanName(),
+            decision: $decision,
+            latencyMs: $this->nowMs() - $started,
+            downstreamSpanId: $this->observability->currentTraceId(),
+            documentsProcessed: 0,
+            factsProduced: 0,
+        );
+        $this->logHandoff($handoffs[count($handoffs) - 1]);
+
+        $verdict = $this->runCriticHandoff(
+            synthesis: $synthesis,
+            context: $context,
+            handoffs: $handoffs,
+            shortCircuitedRefusal: true,
+        );
+        $synthesis = $this->applyCriticFallback($synthesis, $verdict);
+
+        return $this->finalizeSupervisorResult($synthesis, [], null, $handoffs);
+    }
+
+    /**
+     * @param list<HandoffEvent> $handoffs
+     * @param list<string>       $retrievedCitationIds
+     */
+    private function runCriticHandoff(
+        SynthesisResult $synthesis,
+        SupervisorContext $context,
+        array &$handoffs,
+        array $retrievedCitationIds = [],
+        bool $shortCircuitedRefusal = false,
+    ): CriticVerdict {
         $criticDecision = RoutingDecision::CRITIC_RAN;
         $criticStart    = $this->nowMs();
 
         /** @var CriticVerdict $verdict */
         $verdict = $this->observability->trace(
             $criticDecision->childSpanName(),
-            function () use ($synthesis, $context, $criticStart): CriticVerdict {
-                $v = $this->critic->inspect($synthesis, $context);
+            function () use (
+                $synthesis,
+                $context,
+                $retrievedCitationIds,
+                $criticStart,
+                $shortCircuitedRefusal,
+            ): CriticVerdict {
+                $v = $this->critic->inspect(
+                    synthesis: $synthesis,
+                    context: $context,
+                    retrievedCitationIds: $retrievedCitationIds,
+                );
 
-                // Emit PHI-safe metadata attributes on the w2.critic span while
-                // the span is still active (inside the trace callback). D12:
-                // metadata only — no synthesis text, no fallback text, no
-                // extracted values. Violation codes are closed-enum strings.
                 $criticInnerLatency = $this->nowMs() - $criticStart;
                 $this->observability->setCurrentSpanAttributes([
-                    'openemr.copilot.critic.passed'          => $v->passed,
-                    'openemr.copilot.critic.rules_run'       => true,
-                    'openemr.copilot.critic.violations'      => count($v->violationCodes),
-                    'openemr.copilot.critic.violation_codes' => implode(',', $v->violationCodes),
-                    'openemr.copilot.critic.latency_ms'      => round($criticInnerLatency, 3),
+                    'openemr.copilot.critic.passed'                    => $v->passed,
+                    'openemr.copilot.critic.rules_run'                 => true,
+                    'openemr.copilot.critic.short_circuited_refusal'   => $shortCircuitedRefusal,
+                    'openemr.copilot.critic.violations'                => count($v->violationCodes),
+                    'openemr.copilot.critic.violation_codes'           => implode(',', $v->violationCodes),
+                    'openemr.copilot.critic.latency_ms'                => round($criticInnerLatency, 3),
                 ]);
 
                 return $v;
             },
             [
-                // PHI-safe: only metadata — no synthesis text, no fallback text,
-                // no extracted values. Violation codes are closed-enum strings.
                 'openemr.copilot.w2.handoff_type'    => $criticDecision->targetWorker(),
                 'openemr.copilot.w2.decision_reason' => $criticDecision->value,
             ],
         );
-        assert($verdict instanceof CriticVerdict);
-
-        $criticLatency = $this->nowMs() - $criticStart;
 
         $handoffs[] = new HandoffEvent(
             parentSpanName: self::PARENT_SPAN_NAME,
             childSpanName: $criticDecision->childSpanName(),
             decision: $criticDecision,
-            latencyMs: $criticLatency,
+            latencyMs: $this->nowMs() - $criticStart,
             downstreamSpanId: $this->observability->currentTraceId(),
             documentsProcessed: 0,
             factsProduced: 0,
@@ -387,36 +454,45 @@ final class CoPilotW2Supervisor
 
         $this->logHandoff($handoffs[count($handoffs) - 1]);
 
-        // If the critic blocked the output, substitute the deterministic
-        // fallback. Create a new SynthesisResult (readonly DTO) carrying the
-        // safe text. If the critic provided no fallback text (null), use a
-        // generic error briefing so the clinician sees something safe.
-        if (!$verdict->passed) {
-            $fallbackText = $verdict->deterministicFallbackText
-                ?? 'Pre-visit briefing unavailable. Review chart data directly and document findings after the visit.';
+        return $verdict;
+    }
 
-            $synthesis = new SynthesisResult(
-                briefingText: $fallbackText,
-                modelId:      $synthesis->modelId,
-                latencyMs:    $synthesis->latencyMs,
-                inputTokens:  $synthesis->inputTokens,
-                outputTokens: $synthesis->outputTokens,
-                costUsd:      $synthesis->costUsd,
-                usedFallback: true,
-            );
+    private function applyCriticFallback(SynthesisResult $synthesis, CriticVerdict $verdict): SynthesisResult
+    {
+        if ($verdict->passed) {
+            return $synthesis;
         }
 
-        // Final assertion of D16 (defensive guard — see class docblock).
-        // Counts handoffs that consume an LLM call. Should never exceed 3.
-        // Critic does NOT consume an LLM call (consumesLlmCall() returns false).
+        $fallbackText = $verdict->deterministicFallbackText
+            ?? 'Pre-visit briefing unavailable. Review chart data directly and document findings after the visit.';
+
+        return new SynthesisResult(
+            briefingText: $fallbackText,
+            modelId:      $synthesis->modelId,
+            latencyMs:    $synthesis->latencyMs,
+            inputTokens:  $synthesis->inputTokens,
+            outputTokens: $synthesis->outputTokens,
+            costUsd:      $synthesis->costUsd,
+            usedFallback: true,
+        );
+    }
+
+    /**
+     * @param list<ExtractedFacts> $extractedFacts
+     * @param list<HandoffEvent>   $handoffs
+     */
+    private function finalizeSupervisorResult(
+        SynthesisResult $synthesis,
+        array $extractedFacts,
+        ?EvidenceRetrievalBatch $retrievalResult,
+        array $handoffs,
+    ): SupervisorRunResult {
         $llmCalls = $this->countLlmCalls($handoffs);
         $this->observability->setCurrentSpanAttributes([
             'openemr.copilot.w2.llm_call_count' => $llmCalls,
             'openemr.copilot.w2.handoff_count'  => count($handoffs),
         ]);
         if ($llmCalls > self::MAX_LLM_CALLS_PER_REQUEST) {
-            // Unreachable by construction — but if a future refactor
-            // accidentally adds a fourth LLM-invoking step, this fails fast.
             throw new \LogicException(
                 'CoPilotW2Supervisor: D16 invariant violated — '
                 . $llmCalls . ' LLM calls > cap of ' . self::MAX_LLM_CALLS_PER_REQUEST
@@ -429,6 +505,101 @@ final class CoPilotW2Supervisor
             retrieval: $retrievalResult,
             handoffs: $handoffs,
         );
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function retrievedCitationIds(?EvidenceRetrievalBatch $retrievalResult): array
+    {
+        if ($retrievalResult === null || $retrievalResult->chunkCount() === 0) {
+            return [];
+        }
+
+        $citationIds = [];
+        foreach ($retrievalResult->chunks as $chunk) {
+            $pageOrSection = self::chunkString($chunk, 'page_or_section');
+            if ($pageOrSection !== '') {
+                $citationIds[] = $pageOrSection;
+                continue;
+            }
+
+            $chunkId = $chunk['chunk_id'] ?? $chunk['id'] ?? null;
+            if (is_scalar($chunkId) && (string) $chunkId !== '') {
+                $citationIds[] = (string) $chunkId;
+                $citationIds[] = 'chunk-' . (string) $chunkId;
+            }
+        }
+
+        return array_values(array_unique($citationIds));
+    }
+
+    /**
+     * @param array<string, mixed> $chunk
+     */
+    private static function chunkString(array $chunk, string $key): string
+    {
+        $value = $chunk[$key] ?? '';
+        return is_scalar($value) ? trim((string) $value) : '';
+    }
+
+    private function determineRetrievalDecision(SupervisorContext $context): RoutingDecision
+    {
+        if (!$context->hasDoctorQuestion()) {
+            return RoutingDecision::RETRIEVAL_NONE;
+        }
+
+        $question = (string) $context->doctorQuestion;
+        $questionType = $context->questionType !== null ? trim($context->questionType) : null;
+        $decision = match ($questionType) {
+            'lab_trend' => preg_match('/\bis\b|\bshould\b|\bnormal\b|\bin range\b|\bconcerning\b/i', $question) === 1
+                ? RoutingDecision::RETRIEVAL_GUIDELINES_ONLY
+                : RoutingDecision::RETRIEVAL_NONE,
+            'meds_adherence',
+            'prescribing_refusal' => RoutingDecision::RETRIEVAL_GUIDELINES_ONLY,
+            'top_risk' => RoutingDecision::RETRIEVAL_BOTH,
+            'out_of_scope' => RoutingDecision::REFUSE_OUT_OF_SCOPE,
+            'free_text',
+            null => RoutingDecision::RETRIEVAL_BOTH,
+            default => RoutingDecision::RETRIEVAL_BOTH,
+        };
+
+        if (
+            $context->hasAbnormalChartLabs
+            && $decision === RoutingDecision::RETRIEVAL_NONE
+        ) {
+            return RoutingDecision::RETRIEVAL_GUIDELINES_ONLY;
+        }
+
+        return $decision;
+    }
+
+    private function shouldRunRetriever(RoutingDecision $decision): bool
+    {
+        return match ($decision) {
+            RoutingDecision::RETRIEVAL_ABNORMAL_VALUES,
+            RoutingDecision::RETRIEVAL_DOCTOR_QUESTION,
+            RoutingDecision::RETRIEVAL_NEW_EXTRACTION,
+            RoutingDecision::RETRIEVAL_GUIDELINES_ONLY,
+            RoutingDecision::RETRIEVAL_PATIENT_FACTS_ONLY,
+            RoutingDecision::RETRIEVAL_BOTH => true,
+            RoutingDecision::EXTRACTION_DOCS_PENDING,
+            RoutingDecision::EXTRACTION_ALL_CACHED,
+            RoutingDecision::RETRIEVAL_SKIPPED,
+            RoutingDecision::RETRIEVAL_NONE,
+            RoutingDecision::REFUSE_OUT_OF_SCOPE,
+            RoutingDecision::SYNTHESIS_READY_TO_ANSWER,
+            RoutingDecision::CRITIC_RAN => false,
+        };
+    }
+
+    private static function patientFactPid(RoutingDecision $decision, SupervisorContext $context): ?int
+    {
+        return match ($decision) {
+            RoutingDecision::RETRIEVAL_PATIENT_FACTS_ONLY,
+            RoutingDecision::RETRIEVAL_BOTH => $context->pid,
+            default => null,
+        };
     }
 
     /**

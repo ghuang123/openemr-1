@@ -37,6 +37,10 @@ final readonly class RetrievalResult
         public string $pageOrSection,
         public float $score,
         public string $rationale = '',
+        public ?float $bm25Score = null,
+        public ?float $denseScore = null,
+        public ?int $fusionRank = null,
+        public ?float $fusionScore = null,
     ) {
         if ($chunkId < 0) {
             throw new \DomainException('RetrievalResult: chunkId must be non-negative');
@@ -83,6 +87,10 @@ final readonly class RetrievalResult
      *     page_or_section: string,
      *     score: float,
      *     rationale: string,
+     *     bm25_score: ?float,
+     *     dense_score: ?float,
+     *     fusion_rank: ?int,
+     *     fusion_score: ?float,
      * }
      */
     public function toArray(): array
@@ -94,6 +102,10 @@ final readonly class RetrievalResult
             'page_or_section' => $this->pageOrSection,
             'score'           => $this->score,
             'rationale'       => $this->rationale,
+            'bm25_score'      => $this->bm25Score,
+            'dense_score'     => $this->denseScore,
+            'fusion_rank'     => $this->fusionRank,
+            'fusion_score'    => $this->fusionScore,
         ];
     }
 
@@ -106,6 +118,58 @@ final readonly class RetrievalResult
             pageOrSection: $this->pageOrSection,
             score:         $score,
             rationale:     $rationale,
+            bm25Score:     $this->bm25Score,
+            denseScore:    $this->denseScore,
+            fusionRank:    $this->fusionRank,
+            fusionScore:   $this->fusionScore,
+        );
+    }
+
+    public function withBm25Score(float $score): self
+    {
+        return new self(
+            chunkId:       $this->chunkId,
+            chunkText:     $this->chunkText,
+            sourceDoc:     $this->sourceDoc,
+            pageOrSection: $this->pageOrSection,
+            score:         $this->score,
+            rationale:     $this->rationale,
+            bm25Score:     $score,
+            denseScore:    $this->denseScore,
+            fusionRank:    $this->fusionRank,
+            fusionScore:   $this->fusionScore,
+        );
+    }
+
+    public function withDenseScore(float $score): self
+    {
+        return new self(
+            chunkId:       $this->chunkId,
+            chunkText:     $this->chunkText,
+            sourceDoc:     $this->sourceDoc,
+            pageOrSection: $this->pageOrSection,
+            score:         $this->score,
+            rationale:     $this->rationale,
+            bm25Score:     $this->bm25Score,
+            denseScore:    $score,
+            fusionRank:    $this->fusionRank,
+            fusionScore:   $this->fusionScore,
+        );
+    }
+
+    public function withFusionScore(int $rank, float $score): self
+    {
+        return new self(
+            chunkId:       $this->chunkId,
+            chunkText:     $this->chunkText,
+            sourceDoc:     $this->sourceDoc,
+            pageOrSection: $this->pageOrSection,
+            score:         $this->score,
+            rationale:     $this->rationale,
+            bm25Score:     $this->bm25Score,
+            denseScore:    $this->denseScore,
+            fusionRank:    $rank,
+            fusionScore:   $score,
         );
     }
 

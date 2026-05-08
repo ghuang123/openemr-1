@@ -35,6 +35,9 @@ final class FakeCritic implements CriticPort
 {
     private int $callCount = 0;
 
+    /** @var list<string> */
+    private array $observedRetrievedCitationIds = [];
+
     /**
      * @param bool         $passed         Whether inspect() returns a pass verdict.
      * @param list<string> $violationCodes Codes returned when $passed is false.
@@ -44,11 +47,16 @@ final class FakeCritic implements CriticPort
         private readonly bool $passed = true,
         private readonly array $violationCodes = [],
         private readonly ?string $fallbackText = null,
-    ) {}
+    ) {
+    }
 
-    public function inspect(SynthesisResult $synthesis, SupervisorContext $context): CriticVerdict
-    {
+    public function inspect(
+        SynthesisResult $synthesis,
+        SupervisorContext $context,
+        array $retrievedCitationIds = [],
+    ): CriticVerdict {
         $this->callCount++;
+        $this->observedRetrievedCitationIds = $retrievedCitationIds;
 
         return new CriticVerdict(
             passed: $this->passed,
@@ -60,5 +68,13 @@ final class FakeCritic implements CriticPort
     public function getCallCount(): int
     {
         return $this->callCount;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function observedRetrievedCitationIds(): array
+    {
+        return $this->observedRetrievedCitationIds;
     }
 }

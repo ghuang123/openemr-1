@@ -3948,9 +3948,11 @@
 
     CP._renderInsights = function (insights) {
         if (!insights || !insights.length) {
-            CP.$insightEmpty.prop('hidden', false);
+            CP.$insightRailPoll.text('');
+            CP.$insightEmpty.text('No in-visit insights found.').prop('hidden', false);
             return;
         }
+        CP.$insightRailPoll.text('');
         CP.$insightEmpty.prop('hidden', true);
 
         for (var i = 0; i < insights.length; i++) {
@@ -5054,7 +5056,16 @@
         var add = function (value) {
             var label = '';
             if (value && typeof value === 'object') {
-                label = String(value.name || value.title || value.label || value.source || value.domain || '');
+                label = String(
+                    value.name
+                    || value.title
+                    || value.label
+                    || value.source
+                    || value.domain
+                    || value.source_doc
+                    || value.source_id
+                    || ''
+                );
             } else {
                 label = String(value || '');
             }
@@ -5069,7 +5080,8 @@
             data && data.sources,
             data && data.source_names,
             data && data.sourceDomains,
-            data && data.source_domains
+            data && data.source_domains,
+            data && data.citations
         ].forEach(function (sourceList) {
             if (Array.isArray(sourceList)) {
                 sourceList.forEach(add);

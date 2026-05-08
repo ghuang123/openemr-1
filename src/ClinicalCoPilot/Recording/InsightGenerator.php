@@ -52,7 +52,8 @@ final class InsightGenerator
         private readonly AnthropicClient|FakeLlmClient $llmClient,
         private readonly LoggerInterface $logger,
         private readonly ObservabilityServiceInterface $observability = new NullObservabilityService(),
-    ) {}
+    ) {
+    }
 
     /**
      * @param string $transcriptSoFar  concatenated final transcript chunks
@@ -66,8 +67,7 @@ final class InsightGenerator
         string $sessionId = '',
         string $workflowSessionId = '',
         int $userId = 0,
-    ): array
-    {
+    ): array {
         $transcriptSoFar = trim($transcriptSoFar);
         if ($transcriptSoFar === '') {
             return [];
@@ -104,10 +104,11 @@ final class InsightGenerator
 
         $insights = [];
         try {
-            $insights = $this->observability->trace(
+            /** @var list<array{kind: string, text: string, quote: string, confidence: float, chart_target: array<string, mixed>}> $tracedInsights */
+            $tracedInsights = $this->observability->trace(
                 'clinical_copilot.voice_scribe.insight',
                 function () use ($messages): array {
-                    $resp = $this->llmClient->complete($messages);
+                    $resp = $this->llmClient->complete($messages, $this->responseSchema());
                     // Set gen_ai.* token/model attributes on THIS span so Langfuse
                     // classifies it as a GENERATION and infers cost correctly.
                     // Must be inside the callback — the span is closed when trace() returns.
@@ -136,15 +137,24 @@ final class InsightGenerator
                     ];
                     if ((string) getenv('COPILOT_LANGFUSE_LOG_PROMPTS') === '1') {
                         // Transcript window is the user message; chart context is included there too.
-                        $attrs['langfuse.observation.input']  = $messages[1]['content'] ?? '';
+                        $attrs['langfuse.observation.input']  = $messages[1]['content'];
                         $attrs['langfuse.observation.output'] = $resp->text;
                     }
                     $this->observability->setCurrentSpanAttributes($attrs);
+                    $this->observability->emitGeneration(
+                        'clinical_copilot.voice_scribe.insight.llm',
+                        $langfuseModel,
+                        $resp->inputTokens,
+                        $resp->outputTokens,
+                        $resp->latencyMs,
+                        $costUsd,
+                    );
                     return $parsed;
                 },
                 $spanInit,
                 0,
             );
+            $insights = $tracedInsights;
         } catch (\Throwable $e) {
             $this->logger->warning('InsightGenerator: LLM call failed', ['exception' => $e]);
         }
@@ -185,6 +195,71 @@ Hard rules:
 - Every insight must have a chart_target with a valid category (problem, medication, allergy, or note).
 - The transcript may contain speech-to-text errors (e.g., "terafine" = terbinafine, "be Venom" = bee venom). Interpret drug names and clinical terms charitably — use the most plausible medical interpretation. Even short or garbled transcripts should produce insights when clinical content is present.
 PROMPT;
+    }
+
+    /**
+     * @return array{name: string, strict: bool, schema: array<string, mixed>}
+     */
+    private function responseSchema(): array
+    {
+        return [
+            'name'   => 'record_in_visit_insights',
+            'strict' => true,
+            'schema' => [
+                'type'                 => 'object',
+                'additionalProperties' => false,
+                'required'             => ['insights'],
+                'properties'           => [
+                    'insights' => [
+                        'type'     => 'array',
+                        'maxItems' => self::MAX_INSIGHTS,
+                        'items'    => [
+                            'type'                 => 'object',
+                            'additionalProperties' => false,
+                            'required'             => ['kind', 'text', 'quote', 'confidence', 'chart_target'],
+                            'properties'           => [
+                                'kind' => [
+                                    'type' => 'string',
+                                    'enum' => self::ALLOWED_KINDS,
+                                ],
+                                'text' => [
+                                    'type'      => 'string',
+                                    'maxLength' => self::MAX_TEXT_CHARS,
+                                ],
+                                'quote' => [
+                                    'type'      => 'string',
+                                    'maxLength' => self::MAX_QUOTE_CHARS,
+                                ],
+                                'confidence' => [
+                                    'type'    => 'number',
+                                    'minimum' => 0,
+                                    'maximum' => 1,
+                                ],
+                                'chart_target' => [
+                                    'type'                 => 'object',
+                                    'additionalProperties' => false,
+                                    'required'             => ['category', 'operation', 'fields'],
+                                    'properties'           => [
+                                        'category' => [
+                                            'type' => 'string',
+                                            'enum' => self::ALLOWED_CHART_TARGET_CATEGORIES,
+                                        ],
+                                        'operation' => [
+                                            'type' => 'string',
+                                            'enum' => ['add'],
+                                        ],
+                                        'fields' => [
+                                            'type'                 => 'object',
+                                            'additionalProperties' => true,
+                                        ],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ];
     }
 
     private function buildUserPrompt(string $transcript, string $chartContextJson): string

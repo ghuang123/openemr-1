@@ -65,7 +65,7 @@ final class DirectObservabilityService implements ObservabilityServiceInterface
         array $attributes = [],
         int $spanKind = 0,
     ): mixed {
-        $this->ensureTraceCreated($spanName);
+        $this->ensureTraceCreated($spanName, $attributes);
 
         $spanId = $this->newSpanId();
         $parent = end($this->spanStack);
@@ -211,7 +211,10 @@ final class DirectObservabilityService implements ObservabilityServiceInterface
         $this->emitter->enqueue('generation-create', $body);
     }
 
-    private function ensureTraceCreated(string $rootName): void
+    /**
+     * @param array<string, mixed> $attributes
+     */
+    private function ensureTraceCreated(string $rootName, array $attributes = []): void
     {
         if ($this->traceCreated) {
             return;
@@ -222,8 +225,15 @@ final class DirectObservabilityService implements ObservabilityServiceInterface
             'name'      => $rootName,
             'timestamp' => $this->nowIso(),
         ];
-        if ($this->sessionId !== null && $this->sessionId !== '') {
-            $body['sessionId'] = $this->sessionId;
+        $sessionId = $this->sessionId;
+        if (($sessionId === null || $sessionId === '') && is_scalar($attributes['langfuse.session.id'] ?? null)) {
+            $sessionId = (string) $attributes['langfuse.session.id'];
+        }
+        if ($sessionId !== null && $sessionId !== '') {
+            $body['sessionId'] = $sessionId;
+        }
+        if (is_scalar($attributes['langfuse.user.id'] ?? null) && (string) $attributes['langfuse.user.id'] !== '') {
+            $body['userId'] = (string) $attributes['langfuse.user.id'];
         }
         if ($this->resourceAttributes !== []) {
             $body['metadata'] = $this->resourceAttributes;

@@ -32,9 +32,12 @@ final readonly class SupervisorContext
      * @param int                     $pid                  OpenEMR `patient_data` row id; positive integer.
      * @param ?string                 $doctorQuestion       Free-text clinical question typed by the
      *                                                      physician. When non-null and non-empty,
-     *                                                      routing forces a retrieval handoff because
-     *                                                      every doctor question, by spec, may need
-     *                                                      a guideline lookup.
+     *                                                      routing considers the UI-supplied
+     *                                                      questionType below.
+     * @param ?string                 $questionType         UI-supplied clarify question type
+     *                                                      (`lab_trend`, `top_risk`, etc.). Null
+     *                                                      means unknown/free-form and routes
+     *                                                      conservatively when a question exists.
      * @param ?int                    $justUploadedDocId    The `documents` row that triggered this
      *                                                      request, when it was a fresh upload; null
      *                                                      on a normal pre-visit briefing request.
@@ -62,6 +65,7 @@ final readonly class SupervisorContext
         public ?int $justUploadedDocId,
         public array $unextractedDocuments,
         public bool $hasAbnormalChartLabs,
+        public ?string $questionType = null,
         public ?VerifiedBundle $verifiedBundle = null,
     ) {
         if ($pid <= 0) {

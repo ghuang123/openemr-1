@@ -52,10 +52,13 @@ interface EvidenceRetrieverPort
      *                                               age band only, no name/MRN).
      * @param int                   $topK            Maximum number of chunks
      *                                               to return.
+     * @param ?int                  $pid             Patient id for per-patient
+     *                                               dense namespace retrieval.
      */
     public function retrieve(
         string $query,
         array $extractedFacts,
         int $topK = 3,
+        ?int $pid = null,
     ): EvidenceRetrievalBatch;
 }

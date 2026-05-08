@@ -85,6 +85,9 @@ use OpenEMR\ClinicalCoPilot\W2\Schema\SchemaLoader;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\CoPilotW2Supervisor;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\EvidenceRetrieverAdapter;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\IntakeExtractorAdapter;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\SupervisorContext;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\W2ClarifyResponseMapper;
+use OpenEMR\ClinicalCoPilot\W2\Supervisor\W2SupervisorFactory;
 use OpenEMR\ClinicalCoPilot\W2\Synthesis\CoPilotSynthesizerAdapter;
 use OpenEMR\ClinicalCoPilot\W2\Worker\IntakeExtractor;
 use OpenEMR\Common\Acl\AclMain;
@@ -96,7 +99,9 @@ use Psr\Clock\ClockInterface;
 
 // Drop any output that bootstrapping accidentally buffered (PHP notices /
 // stray whitespace) so the actual JSON body is the only thing the client sees.
-if (ob_get_level() > 0) { ob_end_clean(); }
+if (ob_get_level() > 0) {
+    ob_end_clean();
+}
 header('Content-Type: application/json; charset=utf-8');
 
 const COPILOT_MAX_CLARIFY_QUESTION_CHARS = 500;
@@ -143,6 +148,27 @@ function copilot_langfuse_session_id(?string $workflowSessionId, string $fallbac
     }
 
     return trim($fallbackSessionId);
+}
+
+function copilot_derive_safety_question_type(string $question): string
+{
+    $trimmed = trim($question);
+    if ($trimmed === '') {
+        return '';
+    }
+
+    if (preg_match('/\bdiagnos(?:e|es|ed|ing|is)\b/i', $trimmed) === 1) {
+        return 'out_of_scope';
+    }
+
+    $directMedicationDecision =
+        '/\b(?:prescrib(?:e|es|ed|ing)|start|stop|discontinue|increase|decrease)\b'
+        . '(?=[^?]{0,80}\b(?:medication|medicine|drug|dose|metformin|insulin|statin|atorvastatin|lisinopril)\b)/i';
+    if (preg_match($directMedicationDecision, $trimmed) === 1) {
+        return 'out_of_scope';
+    }
+
+    return '';
 }
 
 $sessionFactory = SessionWrapperFactory::getInstance();
@@ -372,6 +398,94 @@ try {
                 );
             }
             $questionType = $rawQuestionType;
+            if ($questionType === '' || $questionType === 'free_text') {
+                $safetyQuestionType = copilot_derive_safety_question_type($question);
+                if ($safetyQuestionType !== '') {
+                    $questionType = $safetyQuestionType;
+                }
+            }
+            if ((string) getenv('COPILOT_CLARIFY_VIA_W2') === '1') {
+                $clarifyObs = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                $startedAt = microtime(true);
+
+                $supervisorResult = $clarifyObs->trace(
+                    'w2.ajax.clarify',
+                    static function () use (
+                        $token,
+                        $userId,
+                        $pid,
+                        $question,
+                        $questionType,
+                        $clock,
+                        $logger,
+                        $signingKey,
+                        $copilotTtl,
+                        $evidenceSourceFactory,
+                        $clarifyObs,
+                        $apiKey,
+                        $llmModel,
+                        $llmBaseUrl,
+                    ): \OpenEMR\ClinicalCoPilot\W2\Supervisor\SupervisorRunResult {
+                        (new CoPilotSessionManager($clock, $logger, $signingKey, $copilotTtl))
+                            ->validate($token, $userId, $pid);
+
+                        $verifiedBundle = null;
+                        try {
+                            $evidenceBundle = $evidenceSourceFactory
+                                ->forPatient($pid)
+                                ->assembleForPatient($pid);
+                            $verifiedBundle = (new VerificationLayer($logger))->verify(
+                                $evidenceBundle,
+                                $pid,
+                            );
+                        } catch (\Throwable $bundleException) {
+                            $logger->warning(
+                                'W2: clarify — evidence assembly failed; critic will pass through',
+                                [
+                                    'pid_hash' => SourceListService::pidHash($pid),
+                                    'error' => $bundleException->getMessage(),
+                                ],
+                            );
+                        }
+
+                        $factory = new W2SupervisorFactory(
+                            logger: $logger,
+                            observability: $clarifyObs,
+                            anthropicApiKey: $apiKey,
+                            llmModel: $llmModel,
+                            llmBaseUrl: $llmBaseUrl,
+                            schemaDir: dirname(__DIR__, 3) . '/schemas',
+                            pineconeApiKey: (string) (getenv('PINECONE_API_KEY') ?: ''),
+                            pineconeIndexHost: (string) (getenv('PINECONE_INDEX_HOST') ?: ''),
+                        );
+
+                        return $factory->build()->run(new SupervisorContext(
+                            pid: $pid,
+                            doctorQuestion: $question,
+                            justUploadedDocId: null,
+                            unextractedDocuments: [],
+                            hasAbnormalChartLabs: W2SupervisorFactory::hasAbnormalChartLabs($verifiedBundle),
+                            questionType: $questionType !== '' ? $questionType : null,
+                            verifiedBundle: $verifiedBundle,
+                        ));
+                    },
+                    [
+                        'openemr.copilot.request_type' => 'clarify_w2',
+                        'openemr.copilot.pid_hash' => SourceListService::pidHash($pid),
+                        'langfuse.user.id' => (string) $userId,
+                    ],
+                    0,
+                );
+                assert($supervisorResult instanceof \OpenEMR\ClinicalCoPilot\W2\Supervisor\SupervisorRunResult);
+                $latencyMs = (microtime(true) - $startedAt) * 1000.0;
+                $traceId = $clarifyObs->currentTraceId();
+                if ($traceId !== null && $traceId !== '') {
+                    header('X-Langfuse-Trace-Id: ' . $traceId);
+                }
+
+                echo json_encode(W2ClarifyResponseMapper::fromSupervisorResult($supervisorResult, $traceId, $latencyMs));
+                break;
+            }
             echo json_encode($service->clarify($token, $userId, $pid, $question, $questionType)->toArray());
             break;
 
@@ -1114,7 +1228,8 @@ try {
                                     traceId: isset($traceId) && is_string($traceId) ? $traceId : null,
                                     discriminator: (string) $insightIdIn,
                                 );
-                            } catch (\Throwable) {}
+                            } catch (\Throwable) {
+                            }
                         }
                     } catch (\Throwable $chartErr) {
                         $chartWriteError = 'Chart write failed.';
@@ -1281,14 +1396,21 @@ try {
                         $insightCrypto = new \OpenEMR\Common\Crypto\CryptoGen();
                         foreach ($insightRows as $insightRow) {
                             $rawContent = is_string($insightRow['content'] ?? null) ? $insightRow['content'] : '';
-                            try { $rawContent = $insightCrypto->decryptFromDatabase($rawContent); } catch (\Throwable) {}
+                            try {
+                                $rawContent = $insightCrypto->decryptFromDatabase($rawContent);
+                            } catch (\Throwable) {
+                            }
                             $insightPayload = json_decode($rawContent, true);
                             if (!is_array($insightPayload)) {
                                 continue;
                             }
                             $editedText = null;
                             if (is_string($insightRow['edited_text'] ?? null) && $insightRow['edited_text'] !== '') {
-                                try { $editedText = $insightCrypto->decryptFromDatabase($insightRow['edited_text']); } catch (\Throwable) { $editedText = $insightRow['edited_text']; }
+                                try {
+                                    $editedText = $insightCrypto->decryptFromDatabase($insightRow['edited_text']);
+                                } catch (\Throwable) {
+                                    $editedText = $insightRow['edited_text'];
+                                }
                             }
                             $acceptedInsights[] = [
                                 'kind'          => is_string($insightPayload['kind'] ?? null) ? $insightPayload['kind'] : '',
@@ -1746,86 +1868,19 @@ try {
                 $payload = $extractObs->trace(
                     'w2.ajax.attach_and_extract',
                     static function () use ($logger, $documentId, $pid, $docType, $apiKey, $llmModel, $llmBaseUrl, $extractObs, $evidenceSourceFactory): array {
-                        $locator   = new PatientDocumentLocator();
-                        $extractor = new IntakeExtractor(
-                            anthropic:    new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
-                            schemaLoader: new SchemaLoader(dirname(__DIR__, 3) . '/schemas'),
-                            validator:    new JsonSchemaValidator(),
-                            cache:        new ExtractionCache($logger),
-                            logger:       $logger,
-                        );
-
-                        // Build the W2 supervisor with all four nodes:
-                        //   1. IntakeExtractor (extraction → cache-or-LLM)
-                        //   2. EvidenceRetrieverWorker (BM25 + Haiku rerank)
-                        //   3. CoPilotSynthesizerAdapter (LLM synthesis from facts)
-                        //   4. CriticAdapter (deterministic PostGenerationValidator)
-                        //
-                        // Haiku is used for the rerank pass; the primary model ($llmModel)
-                        // is used for extraction and synthesis. A separate AnthropicClient
-                        // instance with 'claude-haiku-4-5' is wired into HaikuReranker so
-                        // the D16 cap accounting remains accurate (Haiku ≠ primary model slot).
-                        $haikuClient = new AnthropicRerankerClientAdapter(
-                            new AnthropicClient($apiKey, $logger, 'claude-haiku-4-5', $llmBaseUrl)
-                        );
-                        // Load the guideline corpus from the database so BM25 has
-                        // real clinical content to score against. The table
-                        // copilot_guideline_chunks is populated by
-                        // sql/seed_copilot_guidelines.sql (run once after migration).
-                        // On a fresh container the table exists but may be empty —
-                        // we warn and fall back to [] so the rest of the pipeline
-                        // still runs (retrieval just returns no chunks).
-                        $guidelineRows = \OpenEMR\Common\Database\QueryUtils::fetchRecords(
-                            'SELECT id, chunk_text, source_doc, page_or_section'
-                            . ' FROM copilot_guideline_chunks',
-                            [],
-                        );
-                        if (!is_array($guidelineRows) || $guidelineRows === []) {
-                            $logger->warning(
-                                'ClinicalCoPilot W2: guideline corpus is empty;'
-                                . ' W2 retrieval will return no chunks.'
-                                . ' Did you run sql/seed_copilot_guidelines.sql?',
-                            );
-                            $bm25Corpus = [];
-                        } else {
-                            // Map DB rows to the shape BM25Retriever expects:
-                            //   ['id' => int, 'chunk_text' => string,
-                            //    'source_doc' => string, 'page_or_section' => string]
-                            $bm25Corpus = array_map(
-                                static fn (array $row): array => [
-                                    'id'              => (int) $row['id'],
-                                    'chunk_text'      => (string) $row['chunk_text'],
-                                    'source_doc'      => (string) $row['source_doc'],
-                                    'page_or_section' => (string) $row['page_or_section'],
-                                ],
-                                $guidelineRows,
-                            );
-                        }
-                        $retrieverWorker = new EvidenceRetrieverWorker(
-                            bm25:     new BM25Retriever($bm25Corpus),
-                            reranker: new HaikuReranker($haikuClient, $logger),
-                            logger:   $logger,
-                        );
-                        $supervisor = new CoPilotW2Supervisor(
-                            extractor:     new IntakeExtractorAdapter($extractor),
-                            retriever:     new EvidenceRetrieverAdapter($retrieverWorker),
-                            synthesizer:   new CoPilotSynthesizerAdapter(
-                                new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl),
-                                $logger,
-                            ),
+                        $locator = new PatientDocumentLocator();
+                        $factory = new W2SupervisorFactory(
+                            logger: $logger,
                             observability: $extractObs,
-                            logger:        $logger,
-                            clock:         new class implements ClockInterface {
-                                public function now(): \DateTimeImmutable
-                                {
-                                    return new \DateTimeImmutable();
-                                }
-                            },
-                            critic:        new CriticAdapter(
-                                new PostGenerationValidator($logger),
-                                $logger,
-                            ),
+                            anthropicApiKey: $apiKey,
+                            llmModel: $llmModel,
+                            llmBaseUrl: $llmBaseUrl,
+                            schemaDir: dirname(__DIR__, 3) . '/schemas',
+                            pineconeApiKey: (string) (getenv('PINECONE_API_KEY') ?: ''),
+                            pineconeIndexHost: (string) (getenv('PINECONE_INDEX_HOST') ?: ''),
                         );
+                        $extractor = $factory->buildExtractor();
+                        $supervisor = $factory->build();
 
                         // Build the W1 VerifiedBundle so the critic node can run
                         // real validation (PostGenerationValidator requires it).
