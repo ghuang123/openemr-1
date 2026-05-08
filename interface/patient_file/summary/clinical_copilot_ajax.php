@@ -437,83 +437,93 @@ try {
                 $startedAt = microtime(true);
                 header('X-Copilot-Clarify-Backend: w2');
 
-                $supervisorResult = $clarifyObs->trace(
-                    'w2.ajax.clarify',
-                    static function () use (
-                        $token,
-                        $userId,
-                        $pid,
-                        $question,
-                        $questionType,
-                        $clock,
-                        $logger,
-                        $signingKey,
-                        $copilotTtl,
-                        $evidenceSourceFactory,
-                        $clarifyObs,
-                        $apiKey,
-                        $llmModel,
-                        $llmBaseUrl,
-                    ): \OpenEMR\ClinicalCoPilot\W2\Supervisor\SupervisorRunResult {
-                        (new CoPilotSessionManager($clock, $logger, $signingKey, $copilotTtl))
-                            ->validate($token, $userId, $pid);
+                try {
+                    $supervisorResult = $clarifyObs->trace(
+                        'w2.ajax.clarify',
+                        static function () use (
+                            $token,
+                            $userId,
+                            $pid,
+                            $question,
+                            $questionType,
+                            $clock,
+                            $logger,
+                            $signingKey,
+                            $copilotTtl,
+                            $evidenceSourceFactory,
+                            $clarifyObs,
+                            $apiKey,
+                            $llmModel,
+                            $llmBaseUrl,
+                        ): \OpenEMR\ClinicalCoPilot\W2\Supervisor\SupervisorRunResult {
+                            (new CoPilotSessionManager($clock, $logger, $signingKey, $copilotTtl))
+                                ->validate($token, $userId, $pid);
 
-                        $verifiedBundle = null;
-                        try {
-                            $evidenceBundle = $evidenceSourceFactory
-                                ->forPatient($pid)
-                                ->assembleForPatient($pid);
-                            $verifiedBundle = (new VerificationLayer($logger))->verify(
-                                $evidenceBundle,
-                                $pid,
+                            $verifiedBundle = null;
+                            try {
+                                $evidenceBundle = $evidenceSourceFactory
+                                    ->forPatient($pid)
+                                    ->assembleForPatient($pid);
+                                $verifiedBundle = (new VerificationLayer($logger))->verify(
+                                    $evidenceBundle,
+                                    $pid,
+                                );
+                            } catch (\Throwable $bundleException) {
+                                $logger->warning(
+                                    'W2: clarify — evidence assembly failed; critic will pass through',
+                                    [
+                                        'pid_hash' => SourceListService::pidHash($pid),
+                                        'error' => $bundleException->getMessage(),
+                                    ],
+                                );
+                            }
+
+                            $factory = new W2SupervisorFactory(
+                                logger: $logger,
+                                observability: $clarifyObs,
+                                anthropicApiKey: $apiKey,
+                                llmModel: $llmModel,
+                                llmBaseUrl: $llmBaseUrl,
+                                schemaDir: dirname(__DIR__, 3) . '/schemas',
+                                pineconeApiKey: (string) (getenv('PINECONE_API_KEY') ?: ''),
+                                pineconeIndexHost: (string) (getenv('PINECONE_INDEX_HOST') ?: ''),
                             );
-                        } catch (\Throwable $bundleException) {
-                            $logger->warning(
-                                'W2: clarify — evidence assembly failed; critic will pass through',
-                                [
-                                    'pid_hash' => SourceListService::pidHash($pid),
-                                    'error' => $bundleException->getMessage(),
-                                ],
-                            );
-                        }
 
-                        $factory = new W2SupervisorFactory(
-                            logger: $logger,
-                            observability: $clarifyObs,
-                            anthropicApiKey: $apiKey,
-                            llmModel: $llmModel,
-                            llmBaseUrl: $llmBaseUrl,
-                            schemaDir: dirname(__DIR__, 3) . '/schemas',
-                            pineconeApiKey: (string) (getenv('PINECONE_API_KEY') ?: ''),
-                            pineconeIndexHost: (string) (getenv('PINECONE_INDEX_HOST') ?: ''),
-                        );
+                            return $factory->build()->run(new SupervisorContext(
+                                pid: $pid,
+                                doctorQuestion: $question,
+                                justUploadedDocId: null,
+                                unextractedDocuments: [],
+                                hasAbnormalChartLabs: W2SupervisorFactory::hasAbnormalChartLabs($verifiedBundle),
+                                questionType: $questionType !== '' ? $questionType : null,
+                                verifiedBundle: $verifiedBundle,
+                            ));
+                        },
+                        [
+                            'openemr.copilot.request_type' => 'clarify_w2',
+                            'openemr.copilot.pid_hash' => SourceListService::pidHash($pid),
+                            'langfuse.user.id' => (string) $userId,
+                        ],
+                        0,
+                    );
+                    assert($supervisorResult instanceof \OpenEMR\ClinicalCoPilot\W2\Supervisor\SupervisorRunResult);
+                    $latencyMs = (microtime(true) - $startedAt) * 1000.0;
+                    $traceId = $clarifyObs->currentTraceId();
+                    if ($traceId !== null && $traceId !== '') {
+                        header('X-Langfuse-Trace-Id: ' . $traceId);
+                    }
 
-                        return $factory->build()->run(new SupervisorContext(
-                            pid: $pid,
-                            doctorQuestion: $question,
-                            justUploadedDocId: null,
-                            unextractedDocuments: [],
-                            hasAbnormalChartLabs: W2SupervisorFactory::hasAbnormalChartLabs($verifiedBundle),
-                            questionType: $questionType !== '' ? $questionType : null,
-                            verifiedBundle: $verifiedBundle,
-                        ));
-                    },
-                    [
-                        'openemr.copilot.request_type' => 'clarify_w2',
-                        'openemr.copilot.pid_hash' => SourceListService::pidHash($pid),
-                        'langfuse.user.id' => (string) $userId,
-                    ],
-                    0,
-                );
-                assert($supervisorResult instanceof \OpenEMR\ClinicalCoPilot\W2\Supervisor\SupervisorRunResult);
-                $latencyMs = (microtime(true) - $startedAt) * 1000.0;
-                $traceId = $clarifyObs->currentTraceId();
-                if ($traceId !== null && $traceId !== '') {
-                    header('X-Langfuse-Trace-Id: ' . $traceId);
+                    echo json_encode(W2ClarifyResponseMapper::fromSupervisorResult($supervisorResult, $traceId, $latencyMs));
+                    break;
+                } catch (\Throwable $w2ClarifyException) {
+                    $logger->warning('W2: clarify failed; falling back to legacy verified clarify', [
+                        'pid_hash' => SourceListService::pidHash($pid),
+                        'error' => $w2ClarifyException->getMessage(),
+                    ]);
+                    header('X-Copilot-Clarify-Backend: legacy-after-w2-fallback');
+                    echo json_encode($service->clarify($token, $userId, $pid, $question, $questionType)->toArray());
+                    break;
                 }
-
-                echo json_encode(W2ClarifyResponseMapper::fromSupervisorResult($supervisorResult, $traceId, $latencyMs));
-                break;
             }
             header('X-Copilot-Clarify-Backend: legacy');
             echo json_encode($service->clarify($token, $userId, $pid, $question, $questionType)->toArray());

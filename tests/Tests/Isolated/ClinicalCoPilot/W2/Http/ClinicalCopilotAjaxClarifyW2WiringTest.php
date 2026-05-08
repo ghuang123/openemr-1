@@ -26,6 +26,7 @@ final class ClinicalCopilotAjaxClarifyW2WiringTest extends TestCase
         self::assertStringContainsString('if (copilot_clarify_via_w2_enabled())', $source);
         self::assertStringContainsString('X-Copilot-Clarify-Backend: w2', $source);
         self::assertStringContainsString('X-Copilot-Clarify-Backend: legacy', $source);
+        self::assertStringContainsString('X-Copilot-Clarify-Backend: legacy-after-w2-fallback', $source);
         self::assertStringContainsString('$service->clarify($token, $userId, $pid, $question, $questionType)', $source);
     }
 
@@ -36,6 +37,18 @@ final class ClinicalCopilotAjaxClarifyW2WiringTest extends TestCase
         self::assertStringContainsString('W2SupervisorFactory', $source);
         self::assertStringContainsString('new SupervisorContext(', $source);
         self::assertStringContainsString('W2ClarifyResponseMapper::fromSupervisorResult', $source);
+    }
+
+    public function test_W2_clarify_failure_falls_back_to_legacy_without_service_unavailable(): void
+    {
+        $source = self::ajaxSource();
+
+        self::assertStringContainsString('W2: clarify failed; falling back to legacy verified clarify', $source);
+        self::assertStringContainsString('catch (\Throwable $w2ClarifyException)', $source);
+        self::assertStringContainsString(
+            'echo json_encode($service->clarify($token, $userId, $pid, $question, $questionType)->toArray());',
+            $source
+        );
     }
 
     public function test_free_text_weather_routes_to_out_of_scope_before_W2(): void
