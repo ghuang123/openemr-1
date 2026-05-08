@@ -87,6 +87,50 @@ final class W2ClarifyResponseMapperTest extends TestCase
         self::assertSame('Direct match.', $firstCitation['quote_or_value'] ?? null);
     }
 
+    public function test_out_of_scope_refusal_has_no_citations_or_supported_status(): void
+    {
+        $class = 'OpenEMR\\ClinicalCoPilot\\W2\\Supervisor\\W2ClarifyResponseMapper';
+        self::assertTrue(class_exists($class), 'W2ClarifyResponseMapper class must exist');
+
+        $result = new SupervisorRunResult(
+            synthesis: new SynthesisResult(
+                briefingText: 'This is outside the scope of the Clinical Co-Pilot.',
+                modelId: '',
+                latencyMs: 0.0,
+                inputTokens: 0,
+                outputTokens: 0,
+                costUsd: 0.0,
+                usedFallback: true,
+            ),
+            extractedFacts: [],
+            retrieval: new EvidenceRetrievalBatch(
+                chunks: [[
+                    'chunk_id' => 12,
+                    'chunk_text' => 'Should not be surfaced for a refusal.',
+                    'source_doc' => 'ADA Standards',
+                    'page_or_section' => 'gl-12',
+                    'score' => 0.9,
+                ]],
+                modelId: 'bm25+haiku',
+                latencyMs: 10.0,
+                inputTokens: 0,
+                outputTokens: 0,
+                costUsd: 0.0,
+            ),
+            handoffs: [
+                self::handoff(RoutingDecision::REFUSE_OUT_OF_SCOPE),
+                self::handoff(RoutingDecision::CRITIC_RAN),
+            ],
+        );
+
+        $payload = $class::fromSupervisorResult($result, traceId: 'trace-2', latencyMs: 1.0);
+
+        self::assertSame('cannot_answer', $payload['verification_status']);
+        self::assertSame([], $payload['citations']);
+        self::assertSame(['out_of_scope_refusal'], $payload['flags']);
+        self::assertSame('Cannot answer', $payload['trust_status']);
+    }
+
     private static function handoff(RoutingDecision $decision): HandoffEvent
     {
         return new HandoffEvent(

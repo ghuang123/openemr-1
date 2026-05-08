@@ -34,9 +34,9 @@ final class DrawerDensityLayoutTest extends TestCase
         self::assertStringContainsString('.cp-trust-row #cp-sources.cp-sources--inline', $panel);
         self::assertStringContainsString('.cp-sources-msg:has(.cp-sources-filename)', $panel);
         self::assertStringContainsString('.cp-trust-row #cp-sources .cp-sources-chips', $panel);
-        self::assertStringContainsString('display: flex;', $panel);
-        self::assertStringContainsString('class="cp-citation-modal__panel"', $panel);
+        self::assertStringContainsString('.cp-trust-row #cp-sources .cp-sources-actions', $panel);
         self::assertStringContainsString('display: none;', $panel);
+        self::assertStringContainsString('class="cp-citation-modal__panel"', $panel);
     }
 
     public function testSourcesBadgeLivesBesideBriefingFreshness(): void

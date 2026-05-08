@@ -202,11 +202,11 @@
                 return page.getTextContent();
             })
             .then(function (textContent) {
-                return renderTextLayer(textContent, textLayer, viewport);
+                return renderTextLayer(textContent, textLayer, viewport)
+                    .then(function () {
+                        return drawBbox(modal, textLayer, bboxLayer, region, textContent, viewport, global.pdfjsLib);
+                    });
             })
-            .then(function () {
-                return drawBbox(modal, textLayer, bboxLayer, region);
-            });
     }
 
     function renderTextLayer(textContent, container, viewport) {
@@ -243,23 +243,28 @@
         return Promise.resolve();
     }
 
-    function drawBbox(modal, textLayer, bboxLayer, region) {
+    function drawBbox(modal, textLayer, bboxLayer, region, textContent, viewport, pdfjsLib) {
         var mapper = global.OpenEMRCopilotPdfBboxMapper;
         if (!mapper) {
             setStatus(modal, 'Bbox mapper missing; PDF rendered without highlight.');
             return;
         }
-        var result = mapper.mapRegionToRects(region, textLayer, {});
-        bboxLayer.innerHTML = '';
-        if (result.mode === 'page_only' || result.rects.length === 0) {
-            var pageHighlight = document.createElement('div');
-            pageHighlight.className = 'cp-bbox-layer__page-only';
-            pageHighlight.setAttribute('data-cp-bbox-mode', 'page_only');
-            bboxLayer.appendChild(pageHighlight);
-            setStatus(
-                modal,
-                'Highlighted whole page (offset → bbox mapping unavailable for this PDF).'
+        var result = { rects: [], mode: 'unmatched' };
+        if (region && region.quote && typeof mapper.mapTextContentQuoteToRects === 'function') {
+            result = mapper.mapTextContentQuoteToRects(region, textContent, viewport, pdfjsLib);
+        }
+        if ((!result.rects || result.rects.length === 0) && region && region.quote) {
+            result = mapper.mapRegionToRects(
+                { start: 0, end: 0, quote: region.quote },
+                textLayer,
+                { preferQuoteFallback: true, allowPageOnly: false }
             );
+        } else if ((!result.rects || result.rects.length === 0) && region && region.end > region.start) {
+            result = mapper.mapRegionToRects(region, textLayer, { preferQuoteFallback: false, allowPageOnly: false });
+        }
+        bboxLayer.innerHTML = '';
+        if (result.mode === 'page_only' || !result.rects || result.rects.length === 0) {
+            setStatus(modal, 'Citation text was not located on this PDF page.');
             return;
         }
         for (var i = 0; i < result.rects.length; i += 1) {
@@ -275,7 +280,7 @@
         }
         var label = result.mode === 'offsets'
             ? 'Highlight from character offsets.'
-            : 'Highlight from quote-substring fallback.';
+            : 'Highlight matched to cited PDF text.';
         setStatus(modal, label);
     }
 

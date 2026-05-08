@@ -354,6 +354,10 @@
     color: var(--cp-partial-fg);
     background: var(--cp-partial-bg);
 }
+.cp-status-badge--limited_information {
+    color: var(--cp-uncertain-fg);
+    background: var(--cp-uncertain-bg);
+}
 .cp-status-badge--cannot_answer {
     color: var(--cp-blocked-fg);
     background: var(--cp-blocked-bg);
@@ -402,27 +406,22 @@
     display: none;
 }
 .cp-trust-row #cp-sources .cp-sources-msg--error,
-.cp-trust-row #cp-sources .cp-sources-actions,
-.cp-trust-row #cp-sources .cp-sources-chips,
-.cp-trust-row #cp-sources .cp-sources-toggle,
 .cp-trust-row #cp-sources .cp-sources-toast {
     flex: 0 0 100%;
 }
-.cp-trust-row #cp-sources .cp-sources-actions:empty,
-.cp-trust-row #cp-sources .cp-sources-chips:empty {
+.cp-trust-row #cp-sources .cp-sources-actions:empty {
     display: none;
 }
 .cp-trust-row #cp-sources .cp-sources-actions {
-    margin: 4px 0 0;
+    display: inline-flex;
+    align-items: center;
+    margin: 0;
 }
 .cp-trust-row #cp-sources .cp-sources-chips {
-    display: flex;
-    margin: 4px 0 0;
+    display: none;
 }
 .cp-trust-row #cp-sources .cp-sources-toggle {
-    display: inline-flex;
-    flex: 0 0 auto;
-    margin: 2px 0 0;
+    display: none;
 }
 .cp-confidence-badge {
     display: inline-flex;
@@ -2131,9 +2130,9 @@
                         <p class="cp-sources-eyebrow">Document Sources</p>
                         <div class="cp-sources-inline-row">
                             <div class="cp-sources-badges" aria-live="polite" aria-atomic="true"></div>
+                            <div class="cp-sources-actions"></div>
                             <p class="cp-sources-msg" aria-live="polite"></p>
                         </div>
-                        <div class="cp-sources-actions"></div>
                         <div class="cp-sources-chips" role="list"></div>
                         <button type="button"
                                 class="cp-sources-toggle"
@@ -4995,6 +4994,7 @@
 
     CP._appendClarificationAnswer = function ($entry, data) {
         var status = data.verification_status || 'supported';
+        var isScopeRefusal = CP._isClarifyScopeRefusal(data);
         var clinicianActions = CP._normalizeClarifyActions(data.clinician_actions || data.clinicianActions || []);
         var sourceNames = CP._extractClarifySourceNames(data);
         var traceId = CP._traceIdFromMetadata(data.trace_metadata || null);
@@ -5014,16 +5014,20 @@
         $('<span class="cp-status-badge cp-status-badge--' + status + '">')
             .text(CP._statusLabel(status))
             .appendTo($trust);
-        if (data.used_fallback) {
+        if (data.used_fallback && !isScopeRefusal) {
             $('<span class="cp-fallback-badge">').text('Fallback').appendTo($trust);
         }
-        CP._renderConfidence(data.confidence_signal || null, $trust, status, !!data.used_fallback);
+        if (!isScopeRefusal) {
+            CP._renderConfidence(data.confidence_signal || null, $trust, status, !!data.used_fallback);
+        }
 
-        if (data.used_fallback || clinicianActions.length > 0) {
+        if (!isScopeRefusal && (data.used_fallback || clinicianActions.length > 0)) {
             CP._renderClarifyIncompleteNotice($bubble, clinicianActions, !!data.used_fallback);
         }
 
-        CP._renderClarifySourcePills($bubble, sourceNames);
+        if (!isScopeRefusal) {
+            CP._renderClarifySourcePills($bubble, sourceNames);
+        }
 
         if (data.suggested_patient_question) {
             $('<p class="cp-suggested-follow">')
@@ -5079,6 +5083,10 @@
             }
         };
 
+        if (CP._isClarifyScopeRefusal(data)) {
+            return [];
+        }
+
         [
             data && data.sources,
             data && data.source_names,
@@ -5102,6 +5110,16 @@
         }
 
         return names.slice(0, 4);
+    };
+
+    CP._isClarifyScopeRefusal = function (data) {
+        var flags = data && Array.isArray(data.flags) ? data.flags : [];
+        var decisions = data && Array.isArray(data.routing_decisions) ? data.routing_decisions : [];
+        var answer = String((data && data.answer) || '').toLowerCase();
+        return (data && data.verification_status === 'cannot_answer')
+            || flags.indexOf('out_of_scope_refusal') >= 0
+            || decisions.indexOf('REFUSE_OUT_OF_SCOPE') >= 0
+            || answer.indexOf('outside the scope') >= 0;
     };
 
     CP._renderClarifyIncompleteNotice = function ($bubble, clinicianActions, usedFallback) {
@@ -5698,7 +5716,8 @@
             'supported':                 '✔ Supported',
             'supported_with_uncertainty': '⚠ Supported with uncertainty',
             'partial':                   '○ Partial evidence',
-            'cannot_answer':             '✗ Cannot answer'
+            'cannot_answer':             'Cannot answer',
+            'limited_information':       'Limited information'
         };
         return labels[status] || status;
     };

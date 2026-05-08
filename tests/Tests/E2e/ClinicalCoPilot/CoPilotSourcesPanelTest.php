@@ -312,9 +312,16 @@ class CoPilotSourcesPanelTest extends PantherTestCase
             $hasExtractBtn = $this->execBoolScript(
                 'return document.querySelector("#cp-sources .cp-sources-extract-btn") !== null;'
             );
-            $this->assertTrue(
+            $this->assertFalse(
                 $hasExtractBtn,
-                'Extract button must render when new sources are present.'
+                'Extract button is intentionally hidden; Upload PDF auto-extracts after attach.'
+            );
+            $hasUploadBtn = $this->execBoolScript(
+                'return document.querySelector("#cp-sources .cp-sources-upload-btn") !== null;'
+            );
+            $this->assertTrue(
+                $hasUploadBtn,
+                'Upload PDF button must render as the single source action.'
             );
         }
 

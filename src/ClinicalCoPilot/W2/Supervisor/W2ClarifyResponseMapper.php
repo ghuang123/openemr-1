@@ -22,22 +22,31 @@ final class W2ClarifyResponseMapper
         ?string $traceId,
         float $latencyMs,
     ): array {
-        $trustStatus = $result->synthesis->usedFallback ? 'Limited information' : 'Cited evidence';
-        $flags = $result->synthesis->usedFallback ? ['limited_information'] : [];
+        $isScopeRefusal = in_array(RoutingDecision::REFUSE_OUT_OF_SCOPE, $result->decisionPath(), true);
+        $trustStatus = $isScopeRefusal
+            ? 'Cannot answer'
+            : ($result->synthesis->usedFallback ? 'Limited information' : 'Cited evidence');
+        $flags = $isScopeRefusal
+            ? ['out_of_scope_refusal']
+            : ($result->synthesis->usedFallback ? ['limited_information'] : []);
 
         return [
             'answer' => $result->synthesis->briefingText,
-            'verification_status' => $result->synthesis->usedFallback ? 'limited_information' : 'supported',
+            'verification_status' => $isScopeRefusal
+                ? 'cannot_answer'
+                : ($result->synthesis->usedFallback ? 'limited_information' : 'supported'),
             'suggested_patient_question' => null,
             'clinician_actions' => [],
             'prompt_version' => 'w2-dense-v1',
             'used_fallback' => $result->synthesis->usedFallback,
             'confidence_signal' => [
-                'score' => $result->synthesis->usedFallback ? 40 : 85,
+                'score' => $isScopeRefusal ? 99 : ($result->synthesis->usedFallback ? 40 : 85),
                 'label' => $trustStatus,
-                'rationale' => $result->synthesis->usedFallback
-                    ? 'W2 critic or retrieval guardrail downgraded this answer.'
-                    : 'W2 answer was generated from the supervisor evidence bundle.',
+                'rationale' => $isScopeRefusal
+                    ? 'The question is outside the Clinical Co-Pilot chart-review scope.'
+                    : ($result->synthesis->usedFallback
+                        ? 'W2 critic or retrieval guardrail downgraded this answer.'
+                        : 'W2 answer was generated from the supervisor evidence bundle.'),
                 'definition_version' => 'w2-dense-v1',
                 'source' => 'w2_supervisor',
             ],
@@ -51,7 +60,7 @@ final class W2ClarifyResponseMapper
                 'trace_id' => $traceId,
                 'request_type' => 'clarify_w2',
             ],
-            'citations' => self::citations($result->retrieval),
+            'citations' => $isScopeRefusal ? [] : self::citations($result->retrieval),
             'trust_status' => $trustStatus,
             'flags' => $flags,
             'routing_decisions' => array_map(

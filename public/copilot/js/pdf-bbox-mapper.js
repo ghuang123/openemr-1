@@ -4,11 +4,10 @@
  * Maps a citation region (Anthropic Citations-API character offsets) to
  * PDF coordinate rectangles by walking PDF.js text-layer text-spans.
  *
- * The mapper is intentionally tolerant: when offsets cannot be resolved it
- * falls back to a "page-only" highlight (a translucent rectangle covering
- * the entire rendered page). This keeps the UI useful even for PDFs whose
- * text-extraction output diverges from the character offsets we received
- * during extraction (different PDF.js version, different font shaping).
+ * The mapper is intentionally tolerant, but it refuses to draw a misleading
+ * rectangle: when neither the cited quote nor the offsets can be resolved it
+ * returns an empty result and lets the caller explain that the citation text
+ * was not located on the rendered page.
  *
  * Geometry note: each text-span produced by PDF.js text-layer rendering has
  * absolute pixel coordinates inside the .textLayer container (matched to
@@ -35,14 +34,16 @@
      *   `mode` is one of:
      *     - "offsets"      offset walk succeeded
      *     - "quote_match"  fallback string search matched the quote
-     *     - "page_only"    nothing matched — caller should highlight the whole page
+     *     - "page_only"    nothing matched and caller explicitly allowed page-only
+     *     - "unmatched"    nothing matched
      */
     function mapRegionToRects(region, textLayer, options) {
         var opts = options || {};
         var preferQuoteFallback = opts.preferQuoteFallback !== false;
+        var allowPageOnly = opts.allowPageOnly === true;
 
         if (!region || !textLayer) {
-            return { rects: [], mode: 'page_only' };
+            return { rects: [], mode: allowPageOnly ? 'page_only' : 'unmatched' };
         }
 
         // Strategy 1 — character offsets walking text-spans.
@@ -59,7 +60,180 @@
             }
         }
 
-        return { rects: [], mode: 'page_only' };
+        return { rects: [], mode: allowPageOnly ? 'page_only' : 'unmatched' };
+    }
+
+    /**
+     * Preferred V8j path: quote-match directly against PDF.js textContent,
+     * then convert the contributing text items through the page viewport.
+     * This avoids using Anthropic/PDF offset numbers as if they were PDF.js
+     * text-layer offsets, which can draw a plausible-looking but wrong box.
+     */
+    function mapTextContentQuoteToRects(region, textContent, viewport, pdfjsLib) {
+        if (!region || !region.quote || !textContent || !Array.isArray(textContent.items) || !viewport) {
+            return { rects: [], mode: 'unmatched' };
+        }
+
+        var segments = buildTextContentSegments(textContent.items);
+        if (segments.length === 0) {
+            return { rects: [], mode: 'unmatched' };
+        }
+
+        var haystack = segments.map(function (segment) { return segment.normalized; }).join(' ');
+        var needle = firstMatchingNeedle(region.quote, haystack);
+        if (!needle) {
+            return { rects: [], mode: 'unmatched' };
+        }
+
+        var hit = haystack.indexOf(needle);
+        if (hit < 0) {
+            return { rects: [], mode: 'unmatched' };
+        }
+
+        var rects = [];
+        var matchStart = hit;
+        var matchEnd = hit + needle.length;
+
+        for (var i = 0; i < segments.length; i += 1) {
+            var segment = segments[i];
+            if (segment.end <= matchStart || segment.start >= matchEnd) {
+                continue;
+            }
+            var localStart = Math.max(0, matchStart - segment.start);
+            var localEnd = Math.min(segment.normalized.length, matchEnd - segment.start);
+            var rect = rectForTextContentItem(segment.item, viewport, pdfjsLib, localStart, localEnd, segment.normalized.length);
+            if (rect) {
+                rects.push(rect);
+            }
+        }
+
+        return { rects: mergeRects(rects), mode: 'text_content_quote' };
+    }
+
+    function buildTextContentSegments(items) {
+        var segments = [];
+        var cursor = 0;
+
+        for (var i = 0; i < items.length; i += 1) {
+            var raw = items[i] && typeof items[i].str === 'string' ? items[i].str : '';
+            var normalized = normalizeText(raw);
+            if (!normalized) {
+                continue;
+            }
+            if (cursor > 0) {
+                cursor += 1; // separator added by haystack join
+            }
+            segments.push({
+                item: items[i],
+                normalized: normalized,
+                start: cursor,
+                end: cursor + normalized.length,
+            });
+            cursor += normalized.length;
+        }
+
+        return segments;
+    }
+
+    function firstMatchingNeedle(quote, haystack) {
+        var candidates = quoteCandidates(quote);
+        for (var i = 0; i < candidates.length; i += 1) {
+            if (candidates[i] && haystack.indexOf(candidates[i]) >= 0) {
+                return candidates[i];
+            }
+        }
+        return '';
+    }
+
+    function quoteCandidates(quote) {
+        var normalized = normalizeText(quote);
+        var candidates = [];
+        var seen = {};
+
+        function add(value) {
+            var candidate = normalizeText(value);
+            if (candidate.length < 3 || seen[candidate]) {
+                return;
+            }
+            seen[candidate] = true;
+            candidates.push(candidate);
+        }
+
+        add(normalized);
+        add(normalized.replace(/\s+\[[a-z]+\]$/i, ''));
+        add(normalized.replace(/\s+(?:optimal|desirable|normal|reference range)\b.*$/i, ''));
+
+        var valueMatch = quote.match(/^(.{3,90}?\b\d+(?:\.\d+)?(?:\/\d+)?\s*(?:mg\/dL|mmol\/L|mL\/min\/1\.73m(?:2|3|²)|U\/L|IU|%|mmHg)?)/i);
+        if (valueMatch) {
+            add(valueMatch[1]);
+        }
+
+        var firstSentence = quote.split(/[.;\n]/)[0] || '';
+        add(firstSentence);
+
+        return candidates.sort(function (a, b) { return b.length - a.length; });
+    }
+
+    function normalizeText(value) {
+        return String(value || '')
+            .replace(/[‐-‒–—―]/g, '-')
+            .replace(/\u00a0/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+    }
+
+    function rectForTextContentItem(item, viewport, pdfjsLib, localStart, localEnd, normalizedLength) {
+        if (!item || !Array.isArray(item.transform) || item.transform.length < 6) {
+            return null;
+        }
+
+        var tx = pdfjsLib && pdfjsLib.Util && typeof pdfjsLib.Util.transform === 'function'
+            ? pdfjsLib.Util.transform(viewport.transform, item.transform)
+            : multiplyTransforms(viewport.transform, item.transform);
+        if (!Array.isArray(tx) || tx.length < 6) {
+            return null;
+        }
+
+        var height = Math.sqrt((tx[2] * tx[2]) + (tx[3] * tx[3]));
+        var itemHeight = (typeof item.height === 'number' ? item.height : 0) * (viewport.scale || 1);
+        if (!isFinite(height) || height <= 0) {
+            height = itemHeight > 0 ? itemHeight : 10 * (viewport.scale || 1);
+        } else if (itemHeight > height) {
+            height = itemHeight;
+        }
+
+        var width = (typeof item.width === 'number' ? item.width : 0) * (viewport.scale || 1);
+        if (!isFinite(width) || width <= 0) {
+            width = Math.max(8, normalizeText(item.str || '').length * height * 0.55);
+        }
+
+        var textLength = Math.max(1, normalizedLength || normalizeText(item.str || '').length);
+        var startFrac = Math.max(0, Math.min(1, localStart / textLength));
+        var endFrac = Math.max(startFrac, Math.min(1, localEnd / textLength));
+        var clippedLeft = tx[4] + (width * startFrac);
+        var clippedWidth = Math.max(2, width * Math.max(0.02, endFrac - startFrac));
+
+        return {
+            left: clippedLeft,
+            top: tx[5] - height,
+            width: clippedWidth,
+            height: height * 1.15,
+        };
+    }
+
+    function multiplyTransforms(a, b) {
+        if (!Array.isArray(a) || a.length < 6) {
+            a = [1, 0, 0, 1, 0, 0];
+        }
+        return [
+            a[0] * b[0] + a[2] * b[1],
+            a[1] * b[0] + a[3] * b[1],
+            a[0] * b[2] + a[2] * b[3],
+            a[1] * b[2] + a[3] * b[3],
+            a[0] * b[4] + a[2] * b[5] + a[4],
+            a[1] * b[4] + a[3] * b[5] + a[5],
+        ];
     }
 
     /**
@@ -290,9 +464,11 @@
 
     var api = {
         mapRegionToRects: mapRegionToRects,
+        mapTextContentQuoteToRects: mapTextContentQuoteToRects,
         parseRegionAttr: parseRegionAttr,
         // exposed for unit tests:
         _mergeRects: mergeRects,
+        _quoteCandidates: quoteCandidates,
     };
 
     if (typeof module === 'object' && module.exports) {

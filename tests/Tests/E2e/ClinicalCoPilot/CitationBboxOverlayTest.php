@@ -127,10 +127,9 @@ class CitationBboxOverlayTest extends PantherTestCase
         // can exercise the modal logic.
         $this->injectModalAssetsIfMissing();
 
-        // Inject a synthetic fact chip with a known data-region. We use
-        // an offset range that won't actually resolve against any PDF
-        // text-layer, which forces the page-only fallback — that path
-        // is what we WANT to exercise without requiring real seed data.
+        // Inject a synthetic fact chip with a known quote. The offset range is
+        // intentionally noisy; the modal should prefer the cited quote and draw
+        // a real text match instead of a page-only or top-left fallback.
         $this->execScriptVoid($this->injectFactChipScript());
 
         // Click the chip.
@@ -206,8 +205,8 @@ class CitationBboxOverlayTest extends PantherTestCase
             . ' return !!(bbox && bbox.querySelector(".cp-bbox-layer__page-only"));'
         );
         $this->assertTrue(
-            $bboxRects > 0 || $bboxPageOnly,
-            'Bbox layer should contain rectangles or a page-only fallback'
+            $bboxRects > 0 && !$bboxPageOnly,
+            'Bbox layer should contain quote-matched rectangles, not a page-only fallback'
         );
 
         // JS console snapshot — fail if any error rows were emitted by

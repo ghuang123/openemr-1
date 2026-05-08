@@ -5,10 +5,11 @@
  *   1. When the W1 drawer opens, GET ?action=list_sources&pid=<pid> and render
  *      a sub-panel below the briefing prose with state-driven UI:
  *        LOADING / EMPTY / HAS_NEW / HAS_RETRIEVED / MIXED / ERROR.
- *   2. Render fact chips (test_name + value + unit + abnormal_flag) with the
- *      data attributes V8i's PDF citation modal hooks into.
- *   3. On `[Extract & cite]` click, show a confirmation modal and POST to
- *      ?action=attach_and_extract; on success, refresh the badge and trigger
+ *   2. Keep the trust rail compact: source-count badges + a single Upload PDF
+ *      action. Fact chips are still available to the citation modal contract
+ *      when emitted elsewhere, but the drawer header no longer renders them.
+ *   3. On upload, POST `upload_source`, then immediately POST
+ *      `attach_and_extract`; on success, refresh the source badge and trigger
  *      the existing W1 briefing-regen handler (CP._regenerateBriefing or
  *      `cp-generate-btn` click) so the prose picks up the new evidence.
  *
@@ -55,6 +56,7 @@
         _extractInFlight: false,
         _uploadInFlight:  false,
         _pendingToast:    '',
+        _pendingToastKind: 'success',
         _opened:         false,
 
         init: function () {
@@ -271,7 +273,7 @@
             }
             if (unavailableNewSources.length > 0) {
                 msgParts.push(unavailableNewSources.length === newSources.length
-                    ? 'Source file unavailable. Upload the PDF again to extract and cite.'
+                    ? 'Source file unavailable. Upload the PDF again.'
                     : unavailableNewSources.length + ' source file'
                         + (unavailableNewSources.length === 1 ? '' : 's') + ' unavailable');
             }
@@ -283,16 +285,10 @@
             }
             SourcesController._setMsg(msgParts.join(' &middot; '), false);
 
-            /* Upload is always available once sources have loaded; extraction
-               is shown only for new sources with readable PDF bytes. */
-            if (availableNewSources.length > 0) {
-                SourcesController._clearActions();
-                SourcesController._renderExtractAction(availableNewSources[0]);
-                SourcesController._renderUploadAction();
-            } else {
-                SourcesController._clearActions();
-                SourcesController._renderUploadAction();
-            }
+            /* Upload is the single visible action. Uploaded PDFs auto-extract
+               once the document is attached, so the doctor has one path. */
+            SourcesController._clearActions();
+            SourcesController._renderUploadAction();
 
             /* Fact chips. */
             SourcesController._renderChips();
@@ -360,22 +356,11 @@
             SourcesController.$uploadInput = input;
         },
 
-        _renderExtractAction: function (source) {
-            var btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'cp-sources-extract-btn';
-            btn.setAttribute('data-document-id', String(source.document_id || ''));
-            btn.setAttribute('data-doc-type', String(source.doc_type_guess || 'intake_form'));
-            btn.textContent = 'Extract & cite';
-            btn.addEventListener('click', function () {
-                SourcesController._confirmExtract(source);
-            });
-            SourcesController.$actions.appendChild(btn);
-            SourcesController.$extractBtn = btn;
-        },
-
         _renderChips: function () {
             SourcesController._clearChips();
+            if (SourcesController._isCompactRail()) {
+                return;
+            }
             var data = SourcesController._data || {};
             var sources = Array.isArray(data.sources) ? data.sources : [];
             var allFacts = [];
@@ -473,57 +458,6 @@
         },
 
         /* ── Extract flow ────────────────────────────────────────────────── */
-        _confirmExtract: function (source) {
-            if (SourcesController._extractInFlight) {
-                return;
-            }
-
-            var overlay = document.createElement('div');
-            overlay.className = 'cp-sources-confirm';
-            overlay.setAttribute('role', 'dialog');
-            overlay.setAttribute('aria-modal', 'true');
-
-            var box = document.createElement('div');
-            box.className = 'cp-sources-confirm-box';
-
-            var title = document.createElement('p');
-            title.className = 'cp-sources-confirm-title';
-            title.textContent = 'Extract document?';
-            box.appendChild(title);
-
-            var body = document.createElement('p');
-            body.className = 'cp-sources-confirm-body';
-            body.textContent = 'Extract '
-                + (source.filename || 'document')
-                + '? (≈$0.025, ≈10s)';
-            box.appendChild(body);
-
-            var actions = document.createElement('div');
-            actions.className = 'cp-sources-confirm-actions';
-
-            var cancel = document.createElement('button');
-            cancel.type = 'button';
-            cancel.className = 'cp-sources-confirm-cancel';
-            cancel.textContent = 'Cancel';
-            actions.appendChild(cancel);
-
-            var yes = document.createElement('button');
-            yes.type = 'button';
-            yes.className = 'cp-sources-confirm-yes';
-            yes.textContent = 'Yes, extract';
-            actions.appendChild(yes);
-
-            box.appendChild(actions);
-            overlay.appendChild(box);
-            document.body.appendChild(overlay);
-
-            cancel.addEventListener('click', function () { document.body.removeChild(overlay); });
-            yes.addEventListener('click', function () {
-                document.body.removeChild(overlay);
-                SourcesController._performExtract(source);
-            });
-        },
-
         _performExtract: function (source) {
             SourcesController._extractInFlight = true;
             if (SourcesController.$extractBtn) {
@@ -618,10 +552,10 @@
             }
 
             SourcesController._uploadViaAjax(file).then(function (resp) {
-                SourcesController._uploadInFlight = false;
                 if (resp && resp.ok) {
                     SourcesController._afterUploadSuccess(resp);
                 } else {
+                    SourcesController._uploadInFlight = false;
                     SourcesController._afterUploadFailure(
                         new Error('Upload did not complete (server returned not-ok).')
                     );
@@ -671,10 +605,43 @@
             });
         },
 
-        _afterUploadSuccess: function () {
-            SourcesController._resetUploadControl();
-            SourcesController._pendingToast = 'PDF uploaded. It is ready to extract and cite.';
-            SourcesController.load();
+        _afterUploadSuccess: function (resp) {
+            var source = SourcesController._sourceFromUploadResponse(resp);
+            if (!source || !source.document_id) {
+                SourcesController._uploadInFlight = false;
+                SourcesController._resetUploadControl();
+                SourcesController._pendingToast = 'PDF uploaded. Refreshing sources.';
+                SourcesController._pendingToastKind = 'success';
+                SourcesController.load();
+                return;
+            }
+
+            if (SourcesController.$uploadBtn) {
+                SourcesController.$uploadBtn.disabled = true;
+                SourcesController.$uploadBtn.innerHTML =
+                    '<span class="cp-sources-spinner" aria-hidden="true"></span>Extracting';
+            }
+
+            var op = SourcesController.useStub
+                ? SourcesController._extractViaStub(source)
+                : SourcesController._extractViaAjax(source);
+
+            op.then(function (extractResp) {
+                SourcesController._uploadInFlight = false;
+                if (extractResp && extractResp.ok) {
+                    SourcesController._resetUploadControl();
+                    SourcesController._pendingToast = 'PDF uploaded and citations extracted.';
+                    SourcesController._pendingToastKind = 'success';
+                    SourcesController._afterExtractSuccess();
+                } else {
+                    SourcesController._afterUploadExtractFailure(
+                        new Error('Extraction did not complete (server returned not-ok).')
+                    );
+                }
+            }).catch(function (err) {
+                SourcesController._uploadInFlight = false;
+                SourcesController._afterUploadExtractFailure(err);
+            });
         },
 
         _afterUploadFailure: function (err) {
@@ -711,10 +678,20 @@
             }
         },
 
+        _afterUploadExtractFailure: function (err) {
+            SourcesController._resetUploadControl();
+            SourcesController._pendingToast = SourcesController._messageForError(err, 'extract');
+            SourcesController._pendingToastKind = 'error';
+            SourcesController.load();
+            if (window.console && console.warn) {
+                console.warn('[copilot-sources] upload extraction failed', err && err.message ? err.message : err);
+            }
+        },
+
         _afterExtractFailure: function (err) {
             if (SourcesController.$extractBtn) {
                 SourcesController.$extractBtn.disabled = false;
-                SourcesController.$extractBtn.textContent = 'Extract & cite';
+                SourcesController.$extractBtn.textContent = 'Extracting';
             }
             SourcesController._showToast(SourcesController._messageForError(err, 'extract'), 'error');
             if (window.console && console.warn) {
@@ -794,8 +771,10 @@
                 return;
             }
             var text = SourcesController._pendingToast;
+            var kind = SourcesController._pendingToastKind || 'success';
             SourcesController._pendingToast = '';
-            SourcesController._showToast(text, 'success');
+            SourcesController._pendingToastKind = 'success';
+            SourcesController._showToast(text, kind);
         },
 
         _resetUploadControl: function () {
@@ -831,6 +810,23 @@
             return null;
         },
 
+        _sourceFromUploadResponse: function (resp) {
+            if (!resp || !resp.document_id) {
+                return null;
+            }
+            return {
+                document_id: resp.document_id,
+                filename: resp.filename || '',
+                doc_type_guess: resp.doc_type_guess || 'lab_pdf'
+            };
+        },
+
+        _isCompactRail: function () {
+            return !!(SourcesController.$root
+                && SourcesController.$root.classList
+                && SourcesController.$root.classList.contains('cp-sources--inline'));
+        },
+
         _errorFromXhr: function (xhr, fallbackMessage) {
             var err = new Error(fallbackMessage);
             err.httpStatus = xhr.status;
@@ -854,7 +850,7 @@
             var code = err && err.code ? String(err.code) : '';
             var messages = {
                 ERR_DUPLICATE_SOURCE: 'Duplicate source: this PDF is already attached to this chart.',
-                ERR_SOURCE_UNAVAILABLE: 'Source file unavailable. Upload the PDF again to extract and cite.',
+                ERR_SOURCE_UNAVAILABLE: 'Source file unavailable. Upload the PDF again.',
                 ERR_PATIENT_MISMATCH: 'This document belongs to a different patient chart.',
                 ERR_DOCUMENT_NOT_FOUND: 'Document not found. Refresh sources and try again.',
                 ERR_INVALID_UPLOAD_TYPE: 'Upload failed: PDF files only.',

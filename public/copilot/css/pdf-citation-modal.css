@@ -190,6 +190,11 @@
   outline-color: rgb(204 119 0 / 85%);
 }
 
+.cp-bbox-layer__rect[data-cp-bbox-mode='text_content_quote'] {
+  background: rgb(255 187 51 / 36%);
+  outline-color: rgb(204 119 0 / 90%);
+}
+
 .cp-bbox-layer__page-only {
   position: absolute;
   inset: 0;

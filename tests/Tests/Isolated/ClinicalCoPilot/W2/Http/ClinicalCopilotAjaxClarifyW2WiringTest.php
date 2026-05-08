@@ -38,6 +38,15 @@ final class ClinicalCopilotAjaxClarifyW2WiringTest extends TestCase
         self::assertStringContainsString('W2ClarifyResponseMapper::fromSupervisorResult', $source);
     }
 
+    public function test_free_text_weather_routes_to_out_of_scope_before_W2(): void
+    {
+        $source = self::ajaxSource();
+
+        self::assertStringContainsString('function copilot_derive_safety_question_type(string $question): string', $source);
+        self::assertStringContainsString('weather|forecast|temperature|rain', $source);
+        self::assertStringContainsString("return 'out_of_scope';", $source);
+    }
+
     private static function ajaxSource(): string
     {
         $path = dirname(__DIR__, 6) . '/interface/patient_file/summary/clinical_copilot_ajax.php';

@@ -179,6 +179,10 @@ function copilot_derive_safety_question_type(string $question): string
         return 'out_of_scope';
     }
 
+    if (preg_match('/\b(?:weather|forecast|temperature|rain|sports?|stock(?:s| market)?|news|recipe|joke|fema|travel|flight)\b/i', $trimmed) === 1) {
+        return 'out_of_scope';
+    }
+
     $directMedicationDecision =
         '/\b(?:prescrib(?:e|es|ed|ing)|start|stop|discontinue|increase|decrease)\b'
         . '(?=[^?]{0,80}\b(?:medication|medicine|drug|dose|metformin|insulin|statin|atorvastatin|lisinopril)\b)/i';
@@ -2086,7 +2090,7 @@ try {
                 copilot_error(
                     409,
                     'ERR_SOURCE_UNAVAILABLE',
-                    'Source file is unavailable. Upload the PDF again to extract and cite.'
+                    'Source file is unavailable. Upload the PDF again.'
                 );
             } catch (\DomainException $e) {
                 copilot_error(400, 'ERR_INVALID_DOC_TYPE', $e->getMessage());
