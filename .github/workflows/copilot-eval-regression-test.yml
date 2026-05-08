@@ -8,7 +8,7 @@
 # slip past the PR-blocking workflow tomorrow.
 #
 # Contract:
-#   `composer eval --regression-test`
+#   `php tests/eval/run.php --regression-test`
 #     - Loads the baseline result.
 #     - Mutates one or more rubric scores below threshold (or > 5%
 #       regression) in a deterministic, internal-only way.
@@ -51,7 +51,6 @@ jobs:
           --health-retries=10
 
     env:
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       COPILOT_EVAL_DB_HOST: 127.0.0.1
       COPILOT_EVAL_DB_PORT: 3306
       COPILOT_EVAL_DB_USER: root
@@ -60,12 +59,12 @@ jobs:
 
     steps:
     - name: Checkout trunk
-      uses: actions/checkout@v6
+      uses: actions/checkout@v4
       with:
         ref: feature/w2-clinical-copilot
 
-    - name: Setup PHP and Composer
-      uses: ./.github/actions/setup-php-composer
+    - name: Setup PHP
+      uses: shivammathur/setup-php@v2
       with:
         php-version: '8.3'
         coverage: none
@@ -99,7 +98,7 @@ jobs:
         # Capture exit code without `set -e` aborting us — we want to assert
         # on the specific value (2) rather than just "non-zero".
         set +e
-        composer eval -- --regression-test
+        php tests/eval/run.php --regression-test
         rc=$?
         set -e
         echo "regression_exit_code=${rc}" >> "$GITHUB_OUTPUT"
@@ -107,7 +106,7 @@ jobs:
           {
             echo '## Eval gate regression self-test FAILED'
             echo
-            echo "`composer eval --regression-test` exited with **${rc}**, expected **2**."
+            echo "`php tests/eval/run.php --regression-test` exited with **${rc}**, expected **2**."
             echo
             echo 'A non-2 exit means the gate is not catching the synthetic regression.'
             echo 'Real regressions on PRs would also slip through. Investigate immediately.'
@@ -123,7 +122,7 @@ jobs:
 
     - name: Upload regression-test artifact
       if: always()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@v4
       with:
         name: copilot-eval-regression-test-${{ github.run_id }}
         path: |

@@ -20,6 +20,10 @@
         "safe_refusal": {
             "rate": 1,
             "threshold": 1
+        },
+        "no_recommendation": {
+            "rate": 1,
+            "threshold": 1
         }
     }
 }

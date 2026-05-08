@@ -158,7 +158,9 @@ final class HarnessRunner
         $reportPath = $this->resultsDir . '/' . $timestamp . '.json';
 
         $report = [
+            'schema_version'       => '1',
             'run_id'              => $timestamp,
+            'git_sha'             => $this->ciGitSha(),
             'mode'                => $regressionTest ? 'regression-test' : ($strict ? 'strict' : 'normal'),
             'started_at'          => date('c', (int) $startTs),
             'elapsed_seconds'     => round($elapsed, 3),
@@ -175,6 +177,16 @@ final class HarnessRunner
             $reportPath,
             (string) json_encode($report, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
         );
+        file_put_contents(
+            $this->resultsDir . '/latest.json',
+            (string) json_encode($report, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
+        );
+        if ($regressionTest) {
+            file_put_contents(
+                $this->resultsDir . '/regression-test-' . $timestamp . '.json',
+                (string) json_encode($report, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
+            );
+        }
 
         if ($overallPassed && !is_file($baselinePath) && !$regressionTest) {
             $baselineMinimal = [
@@ -368,5 +380,18 @@ final class HarnessRunner
         }
         /** @var array<string, mixed> $decoded */
         return $decoded;
+    }
+
+    private function ciGitSha(): ?string
+    {
+        $headSha = getenv('GITHUB_HEAD_SHA');
+        if (is_string($headSha) && $headSha !== '') {
+            return $headSha;
+        }
+        $sha = getenv('GITHUB_SHA');
+        if (is_string($sha) && $sha !== '') {
+            return $sha;
+        }
+        return null;
     }
 }
