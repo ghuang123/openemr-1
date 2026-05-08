@@ -1363,6 +1363,35 @@ ensure_synthea_demo_data || echo "[copilot-start] WARNING: Synthea seed failed â
 # without these the available:false regression returns even though the DB seed
 # inserts documents/copilot_extracted_facts rows. Layout matches the URLs in
 # sql/seed_copilot_demo_data.sql (file:///copilot-demo-fixtures/<name>.pdf).
+ensure_openemr_documents_volume() {
+    local target="/var/www/localhost/htdocs/openemr/sites/default/documents"
+    mkdir -p "${target}"
+
+    for dir in \
+        certificates \
+        couchdb \
+        custom_menus \
+        edi \
+        era \
+        letter_templates \
+        logs_and_misc/methods \
+        mpdf \
+        onsite_portal_documents \
+        procedure_results \
+        smarty/gacl \
+        temp; do
+        mkdir -p "${target}/${dir}"
+    done
+
+    if [ ! -f "${target}/.htaccess" ]; then
+        printf 'Allow From None\nDeny From All\n' > "${target}/.htaccess"
+    fi
+
+    chown -R apache:apache "${target}" 2>/dev/null || true
+    chmod -R u+rwX,g+rwX "${target}" 2>/dev/null || true
+    echo "[copilot-start] OpenEMR documents volume initialized at ${target}"
+}
+
 ensure_copilot_fixtures() {
     local target="/var/www/localhost/htdocs/openemr/sites/default/documents/copilot-demo-fixtures"
     if [ ! -d /copilot-fixtures ] || [ -z "$(ls -A /copilot-fixtures 2>/dev/null)" ]; then
@@ -1375,6 +1404,7 @@ ensure_copilot_fixtures() {
     chmod 644 "${target}"/*.pdf 2>/dev/null || true
     echo "[copilot-start] Co-Pilot fixtures present: $(ls -1 "${target}" 2>/dev/null | wc -l) PDFs in ${target}"
 }
+ensure_openemr_documents_volume
 ensure_copilot_fixtures
 
 # --- 7. Start Apache in foreground ---
