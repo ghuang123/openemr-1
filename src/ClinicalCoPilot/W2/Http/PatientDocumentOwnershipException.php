@@ -2,9 +2,7 @@
 
 /**
  * PatientDocumentOwnershipException — thrown by {@see PatientDocumentLocator}
- * when a document's foreign_id does not match the requested pid OR the
- * underlying file is unreadable. Both failure modes collapse to this single
- * exception type so the HTTP layer cannot enumerate which check failed.
+ * when a document's foreign_id does not match the requested pid.
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org

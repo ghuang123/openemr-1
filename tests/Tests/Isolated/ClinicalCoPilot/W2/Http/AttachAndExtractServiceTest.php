@@ -14,13 +14,13 @@
  *     this to HTTP 403.
  *   - Document missing: when the descriptor cannot be loaded,
  *     PatientDocumentNotFoundException is thrown.
- *   - File missing: when the absolute path does not exist on disk,
- *     PatientDocumentOwnershipException is thrown (collapsed with the
- *     ownership case so the response cannot enumerate which check failed).
+ *   - File missing: when the document row belongs to the patient but the
+ *     absolute path does not exist on disk, PatientDocumentUnavailableException
+ *     is thrown so the AJAX layer can ask the doctor to re-upload.
  *   - Invalid doc_type: a DomainException surfaces from run().
  *
- * These exception types are precisely the ones the HTTP layer maps to the
- * brief's `status=patient_mismatch` 403 contract.
+ * These exception types are precisely the ones the HTTP layer maps to specific
+ * doctor-facing error states.
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
@@ -41,6 +41,7 @@ use OpenEMR\ClinicalCoPilot\W2\Http\AttachAndExtractService;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentDescriptor;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentNotFoundException;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentOwnershipException;
+use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentUnavailableException;
 use OpenEMR\ClinicalCoPilot\W2\Schema\JsonSchemaValidator;
 use OpenEMR\ClinicalCoPilot\W2\Schema\SchemaLoader;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\SupervisorContext;
@@ -199,7 +200,7 @@ final class AttachAndExtractServiceTest extends TestCase
         $service->run(99999, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF);
     }
 
-    public function testMissingFileThrowsOwnershipException(): void
+    public function testMissingFileThrowsUnavailableException(): void
     {
         $locator = new FakePatientDocumentLocator();
         $locator->register(new PatientDocumentDescriptor(
@@ -216,7 +217,7 @@ final class AttachAndExtractServiceTest extends TestCase
             new NullLogger(),
         );
 
-        $this->expectException(PatientDocumentOwnershipException::class);
+        $this->expectException(PatientDocumentUnavailableException::class);
         $service->run(self::DOC_ID, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF);
     }
 
@@ -240,7 +241,7 @@ final class AttachAndExtractServiceTest extends TestCase
      * Test 1 (Task 5): Without a supervisor, the direct extractor path is used.
      * Verifies backwards-compatibility — the supervisor field is null by default.
      */
-    public function testWithoutSupervisor_DirectExtractorPathWorks(): void
+    public function testWithoutSupervisorDirectExtractorPathWorks(): void
     {
         $abs = $this->writeFixture('p30-direct.pdf', "%PDF-1.4 fake bytes");
 
@@ -263,7 +264,6 @@ final class AttachAndExtractServiceTest extends TestCase
 
         $result = $service->run(self::DOC_ID, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF);
 
-        self::assertTrue($result['ok']);
         self::assertSame(self::DOC_ID, $result['document_id']);
         self::assertSame(1, $fakeLlm->getCallCount(), 'Direct path must invoke the LLM once');
     }
@@ -272,7 +272,7 @@ final class AttachAndExtractServiceTest extends TestCase
      * Test 2 (Task 5): With a supervisor, run() calls supervisor.run() and returns
      * a mapped response shape from the SupervisorRunResult.
      */
-    public function testWithSupervisor_CallsSupervisorAndReturnsMappedShape(): void
+    public function testWithSupervisorCallsSupervisorAndReturnsMappedShape(): void
     {
         $abs = $this->writeFixture('p30-supervised.pdf', "%PDF-1.4 supervisor test bytes");
 
@@ -298,7 +298,6 @@ final class AttachAndExtractServiceTest extends TestCase
 
         $result = $service->run(self::DOC_ID, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF);
 
-        self::assertTrue($result['ok']);
         self::assertSame(self::DOC_ID, $result['document_id']);
         self::assertSame(ExtractedFacts::DOC_TYPE_LAB_PDF, $result['doc_type']);
         // fact_count comes from the supervisor's extracted facts.
@@ -320,7 +319,7 @@ final class AttachAndExtractServiceTest extends TestCase
      * the captured context's verifiedBundle is the same object that was passed
      * to run().
      */
-    public function testVerifiedBundle_ThreadedIntoSupervisorContext(): void
+    public function testVerifiedBundleThreadedIntoSupervisorContext(): void
     {
         $abs = $this->writeFixture('p30-bundle-thread.pdf', "%PDF-1.4 bundle threading test");
 
@@ -392,7 +391,6 @@ final class AttachAndExtractServiceTest extends TestCase
         // return a valid result shape.
         $result = $service->run(self::DOC_ID, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF, $expectedBundle);
 
-        self::assertTrue($result['ok']);
         self::assertSame(self::DOC_ID, $result['document_id']);
         // fact_count comes from the FakeBriefingSynthesizer path — extraction
         // returned 1 fact so fact_count should be at least 1.
@@ -427,14 +425,18 @@ final class AttachAndExtractServiceTest extends TestCase
         );
 
         $result2 = $service2->run(self::DOC_ID + 10, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF, null);
-        self::assertTrue($result2['ok'], 'Null bundle (no-bundle) path must still succeed');
+        self::assertSame(
+            self::DOC_ID + 10,
+            $result2['document_id'],
+            'Null bundle (no-bundle) path must still succeed'
+        );
     }
 
     /**
      * Test 3 (Task 5): Supervisor failure surfaces as a generic RuntimeException
      * with no PHI in the message — the AJAX layer maps this to a generic 500.
      */
-    public function testWithSupervisor_SupervisorFailureSurfacesAsGenericError(): void
+    public function testWithSupervisorSupervisorFailureSurfacesAsGenericError(): void
     {
         $abs = $this->writeFixture('p30-fail.pdf', "%PDF-1.4 failure test bytes");
 

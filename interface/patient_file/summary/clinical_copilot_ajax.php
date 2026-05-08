@@ -75,7 +75,10 @@ use OpenEMR\ClinicalCoPilot\W2\Http\AttachAndExtractService;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentLocator;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentNotFoundException;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentOwnershipException;
+use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentUnavailableException;
 use OpenEMR\ClinicalCoPilot\W2\Http\SourceListService;
+use OpenEMR\ClinicalCoPilot\W2\Http\SourceUploadService;
+use OpenEMR\ClinicalCoPilot\W2\Http\SourceUploadValidationException;
 use OpenEMR\ClinicalCoPilot\W2\Retrieval\AnthropicRerankerClientAdapter;
 use OpenEMR\ClinicalCoPilot\W2\Retrieval\BM25Retriever;
 use OpenEMR\ClinicalCoPilot\W2\Retrieval\EvidenceRetrieverWorker;
@@ -128,6 +131,21 @@ function copilot_check_csrf(): void
 {
     $inputType = ($_SERVER['REQUEST_METHOD'] ?? 'POST') === 'GET' ? INPUT_GET : INPUT_POST;
     CsrfUtils::checkCsrfInput($inputType);
+}
+
+function copilot_source_upload_category_id(): int
+{
+    $fallback = 3;
+
+    foreach (['Medical Record', 'Lab Report'] as $categoryTitle) {
+        $row = sqlQuery('SELECT `id` FROM `categories` WHERE `name` = ? LIMIT 1', [$categoryTitle]);
+        $id = is_array($row) ? ($row['id'] ?? null) : null;
+        if (is_numeric($id) && (int) $id > 0) {
+            return (int) $id;
+        }
+    }
+
+    return $fallback;
 }
 
 function copilot_normalize_workflow_session_id(?string $workflowSessionId): string
@@ -1841,6 +1859,91 @@ try {
             }
             break;
 
+        case 'upload_source':
+            if (!AclMain::aclCheckCore('patients', 'docs')) {
+                copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
+            }
+
+            $rawSessionPid = $session->get('pid');
+            $sessionPid = is_numeric($rawSessionPid) ? (int) $rawSessionPid : 0;
+            if ($sessionPid > 0 && $sessionPid !== $pid) {
+                $logger->warning('W2: upload_source active-patient mismatch', [
+                    'pid_hash'         => SourceListService::pidHash($pid),
+                    'session_pid_hash' => SourceListService::pidHash($sessionPid),
+                ]);
+                copilot_error(
+                    409,
+                    'ERR_ACTIVE_PATIENT_MISMATCH',
+                    'Upload stopped: refresh this chart before attaching a source.'
+                );
+            }
+
+            $uploadedFile = is_array($_FILES['source_file'] ?? null) ? $_FILES['source_file'] : [];
+            $uploadService = new SourceUploadService(new PatientDocumentLocator());
+
+            try {
+                $validated = $uploadService->validatePdfUpload($uploadedFile);
+                $duplicate = $uploadService->findDuplicateDocument($pid, $validated['sha256']);
+                if ($duplicate !== null) {
+                    $logger->info('W2: upload_source duplicate detected', [
+                        'pid_hash' => SourceListService::pidHash($pid),
+                        'doc_id'   => $duplicate->documentId,
+                    ]);
+                    copilot_error(
+                        409,
+                        'ERR_DUPLICATE_SOURCE',
+                        'Duplicate source: this PDF is already attached to this chart.',
+                        false,
+                        ['document_id' => $duplicate->documentId]
+                    );
+                }
+
+                require_once(dirname(__DIR__, 3) . '/library/documents.php');
+
+                $result = addNewDocument(
+                    $validated['name'],
+                    $validated['type'],
+                    $validated['tmp_name'],
+                    '',
+                    (string) $validated['size'],
+                    $userId,
+                    (string) $pid,
+                    copilot_source_upload_category_id()
+                );
+                if (!is_array($result) || !is_numeric($result['doc_id'] ?? null)) {
+                    $logger->error('W2: upload_source document save failed', [
+                        'pid_hash' => SourceListService::pidHash($pid),
+                    ]);
+                    copilot_error(500, 'ERR_UPLOAD_SAVE_FAILED', 'Upload failed: OpenEMR could not save the PDF.', true);
+                }
+
+                $documentId = (int) $result['doc_id'];
+                $payload = [
+                    'ok'          => true,
+                    'document_id' => $documentId,
+                    'filename'    => (string) ($result['name'] ?? $validated['name']),
+                    'status'      => 'new',
+                    'available'   => true,
+                ];
+
+                $logger->info('W2: upload_source completed', [
+                    'pid_hash'      => SourceListService::pidHash($pid),
+                    'doc_id'        => $documentId,
+                    'filename_hash' => SourceListService::filenameHash($validated['name']),
+                ]);
+
+                echo json_encode($payload);
+            } catch (SourceUploadValidationException $e) {
+                copilot_error($e->httpStatus(), $e->errorCode(), $e->getMessage(), $e->retryable());
+            } catch (\RuntimeException $e) {
+                $logger->error('W2: upload_source unexpected failure', [
+                    'exception' => $e,
+                    'pid_hash'  => SourceListService::pidHash($pid),
+                ]);
+                copilot_error(500, 'ERR_UPLOAD_SAVE_FAILED', 'Upload failed: OpenEMR could not save the PDF.', true);
+            }
+            break;
+
         case 'attach_and_extract':
             if (!AclMain::aclCheckCore('patients', 'docs')) {
                 copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
@@ -1848,12 +1951,11 @@ try {
 
             $rawSessionPid = $session->get('pid');
             $sessionPid = is_numeric($rawSessionPid) ? (int) $rawSessionPid : 0;
-            if ($sessionPid !== $pid) {
-                $logger->warning('W2: attach_and_extract patient mismatch', [
+            if ($sessionPid > 0 && $sessionPid !== $pid) {
+                $logger->info('W2: attach_and_extract tolerated active-patient mismatch', [
                     'pid_hash'         => SourceListService::pidHash($pid),
                     'session_pid_hash' => SourceListService::pidHash($sessionPid),
                 ]);
-                copilot_error(403, 'ERR_PATIENT_MISMATCH', 'patient_mismatch');
             }
 
             $documentIdRaw = filter_input(INPUT_POST, 'document_id', FILTER_DEFAULT, FILTER_REQUIRE_SCALAR);
@@ -1946,13 +2048,23 @@ try {
                     'pid_hash' => SourceListService::pidHash($pid),
                     'doc_id'   => $documentId,
                 ]);
-                copilot_error(403, 'ERR_PATIENT_MISMATCH', 'patient_mismatch');
+                copilot_error(404, 'ERR_DOCUMENT_NOT_FOUND', 'Document not found. Refresh sources and try again.');
             } catch (PatientDocumentOwnershipException) {
                 $logger->warning('W2: attach_and_extract ownership failure', [
                     'pid_hash' => SourceListService::pidHash($pid),
                     'doc_id'   => $documentId,
                 ]);
-                copilot_error(403, 'ERR_PATIENT_MISMATCH', 'patient_mismatch');
+                copilot_error(403, 'ERR_PATIENT_MISMATCH', 'This document belongs to a different patient chart.');
+            } catch (PatientDocumentUnavailableException) {
+                $logger->warning('W2: attach_and_extract source unavailable', [
+                    'pid_hash' => SourceListService::pidHash($pid),
+                    'doc_id'   => $documentId,
+                ]);
+                copilot_error(
+                    409,
+                    'ERR_SOURCE_UNAVAILABLE',
+                    'Source file is unavailable. Upload the PDF again to extract and cite.'
+                );
             } catch (\DomainException $e) {
                 copilot_error(400, 'ERR_INVALID_DOC_TYPE', $e->getMessage());
             } catch (CoPilotException $e) {

@@ -12,9 +12,10 @@
  *
  * Ownership semantics:
  *   - `loadDescriptorForExtraction()` enforces that the requested pid matches
- *     `Document::foreign_id`. Mismatches throw `PatientDocumentOwnershipException`
- *     rather than returning data — the caller maps that to HTTP 403 with a
- *     generic body (no specifics in the response).
+ *     `Document::foreign_id`. Mismatches throw `PatientDocumentOwnershipException`.
+ *     Readable-file failures throw `PatientDocumentUnavailableException` so the
+ *     UI can tell the doctor to re-upload the source instead of implying a
+ *     patient mismatch.
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
@@ -37,10 +38,9 @@ class PatientDocumentLocator
      *
      * @throws PatientDocumentNotFoundException if no document row matches `$documentId`.
      * @throws PatientDocumentOwnershipException if the document's foreign_id does
-     *         not match the requested pid OR the underlying file is missing /
-     *         unreadable. Both conditions collapse to a single exception type
-     *         so the caller cannot distinguish them in the response — that's
-     *         deliberate (defence-in-depth, no enumeration via error message).
+     *         not match the requested pid.
+     * @throws PatientDocumentUnavailableException if the document belongs to the
+     *         requested pid but its underlying file is missing or unreadable.
      */
     public function loadDescriptorForExtraction(int $documentId, int $pid): PatientDocumentDescriptor
     {
@@ -52,7 +52,7 @@ class PatientDocumentLocator
             throw new PatientDocumentOwnershipException();
         }
         if (!$descriptor->fileExistsAndReadable()) {
-            throw new PatientDocumentOwnershipException();
+            throw new PatientDocumentUnavailableException();
         }
         return $descriptor;
     }

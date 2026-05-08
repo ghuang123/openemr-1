@@ -13,10 +13,10 @@
  *   {"ok": true, "fact_count": 5, "cache_hit": false,
  *    "trace_id": "lf-xxxx", "document_id": 142}
  *
- * Ownership / security checks happen at the AJAX layer (CSRF + ACL + session
- * pid match); this service additionally enforces the document<->pid binding
- * via the locator. Callers should map ownership exceptions to HTTP 403 with
- * a generic body.
+ * Security checks happen at the AJAX layer (CSRF + ACL). This service
+ * additionally enforces the document<->pid binding via the locator. Callers
+ * should map ownership exceptions to HTTP 403 and unavailable-file exceptions
+ * to a doctor-actionable "re-upload the source" response.
  *
  * **Future supervisor wiring (scaffolded — not yet active):**
  * When `$supervisor` is non-null, `run()` will delegate to
@@ -85,6 +85,7 @@ final class AttachAndExtractService
      *
      * @throws PatientDocumentNotFoundException
      * @throws PatientDocumentOwnershipException
+     * @throws PatientDocumentUnavailableException
      * @throws \DomainException for invalid doc_type input.
      */
     public function run(int $documentId, int $pid, string $docType, ?VerifiedBundle $verifiedBundle = null): array
@@ -151,7 +152,11 @@ final class AttachAndExtractService
                     'doc_type'      => $docType,
                     'has_ambiguity' => $hasAmbig,
                 ];
-            } catch (PatientDocumentNotFoundException | PatientDocumentOwnershipException $e) {
+            } catch (
+                PatientDocumentNotFoundException
+                | PatientDocumentOwnershipException
+                | PatientDocumentUnavailableException $e
+            ) {
                 // Let ownership/not-found exceptions propagate unchanged so the
                 // AJAX layer can map them to the correct 403 shape.
                 throw $e;

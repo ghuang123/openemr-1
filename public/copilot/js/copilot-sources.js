@@ -43,6 +43,8 @@
         $actions:     null,
         $extractBtn:  null,
         $retryBtn:    null,
+        $uploadBtn:   null,
+        $uploadInput: null,
         $chips:       null,
         $toggle:      null,
         $toast:       null,
@@ -51,6 +53,8 @@
         _data:           null,
         _expanded:       false,
         _extractInFlight: false,
+        _uploadInFlight:  false,
+        _pendingToast:    '',
         _opened:         false,
 
         init: function () {
@@ -150,6 +154,7 @@
             fetcher().then(function (data) {
                 SourcesController._data = data;
                 SourcesController._render();
+                SourcesController._flushPendingToast();
             }).catch(function (err) {
                 SourcesController._renderError(err);
             });
@@ -183,17 +188,10 @@
                                 reject(new Error('Could not parse sources response.'));
                             }
                         } else {
-                            var err = new Error('Sources request failed (status ' + xhr.status + ').');
-                            try {
-                                var parsed = JSON.parse(xhr.responseText || '{}');
-                                if (parsed && parsed.error_code) {
-                                    err.code = String(parsed.error_code);
-                                    err.serverMessage = String(parsed.error || parsed.message || '');
-                                }
-                            } catch (e) {
-                                /* Keep the generic transport error. */
-                            }
-                            reject(err);
+                            reject(SourcesController._errorFromXhr(
+                                xhr,
+                                'Sources request failed (status ' + xhr.status + ').'
+                            ));
                         }
                     };
                     xhr.ontimeout = function () { reject(new Error('Sources request timed out.')); };
@@ -260,14 +258,22 @@
             /* Compose message + actions. */
             var msgParts = [];
             var newSources = sources.filter(function (s) { return s && s.status === 'new'; });
+            var availableNewSources = newSources.filter(function (s) { return s && s.available !== false; });
+            var unavailableNewSources = newSources.filter(function (s) { return s && s.available === false; });
             var retrievedSources = sources.filter(function (s) { return s && s.status === 'retrieved'; });
             var pid = SourcesController.pid || '';
-            if (newSources.length > 0) {
-                var first = newSources[0];
+            if (availableNewSources.length > 0) {
+                var first = availableNewSources[0];
                 msgParts.push('New: ' + SourcesController._buildSourceLink(first, pid));
-                if (newSources.length > 1) {
-                    msgParts.push('+' + (newSources.length - 1) + ' more');
+                if (availableNewSources.length > 1) {
+                    msgParts.push('+' + (availableNewSources.length - 1) + ' more');
                 }
+            }
+            if (unavailableNewSources.length > 0) {
+                msgParts.push(unavailableNewSources.length === newSources.length
+                    ? 'Source file unavailable. Upload the PDF again to extract and cite.'
+                    : unavailableNewSources.length + ' source file'
+                        + (unavailableNewSources.length === 1 ? '' : 's') + ' unavailable');
             }
             if (retrievedSources.length > 0) {
                 var retrievedLinks = retrievedSources.map(function (s) {
@@ -277,10 +283,15 @@
             }
             SourcesController._setMsg(msgParts.join(' &middot; '), false);
 
-            /* Action button — only when there is a new source. */
-            SourcesController._clearActions();
-            if (newSources.length > 0) {
-                SourcesController._renderExtractAction(newSources[0]);
+            /* Upload is always available once sources have loaded; extraction
+               is shown only for new sources with readable PDF bytes. */
+            if (availableNewSources.length > 0) {
+                SourcesController._clearActions();
+                SourcesController._renderExtractAction(availableNewSources[0]);
+                SourcesController._renderUploadAction();
+            } else {
+                SourcesController._clearActions();
+                SourcesController._renderUploadAction();
             }
 
             /* Fact chips. */
@@ -292,10 +303,11 @@
                 { kind: 'empty', text: 'No sources found' }
             ]);
             SourcesController._setMsg(
-                'No document sources are attached for this patient.',
+                'No sources found.',
                 false
             );
             SourcesController._clearActions();
+            SourcesController._renderUploadAction();
             SourcesController._clearChips();
         },
 
@@ -310,6 +322,42 @@
             });
             SourcesController.$actions.appendChild(btn);
             SourcesController.$retryBtn = btn;
+        },
+
+        _renderUploadAction: function () {
+            if (!SourcesController.$actions) {
+                return;
+            }
+
+            var input = document.createElement('input');
+            input.type = 'file';
+            input.accept = 'application/pdf,.pdf';
+            input.name = 'source_file';
+            input.className = 'cp-sources-upload-input';
+            input.hidden = true;
+
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'cp-sources-upload-btn';
+            btn.textContent = 'Upload PDF';
+            btn.title = 'Attach a PDF source to this chart';
+            btn.addEventListener('click', function () {
+                if (SourcesController._uploadInFlight) {
+                    return;
+                }
+                input.click();
+            });
+            input.addEventListener('change', function () {
+                var file = input.files && input.files.length > 0 ? input.files[0] : null;
+                if (file) {
+                    SourcesController._performUpload(file);
+                }
+            });
+
+            SourcesController.$actions.appendChild(btn);
+            SourcesController.$actions.appendChild(input);
+            SourcesController.$uploadBtn = btn;
+            SourcesController.$uploadInput = input;
         },
 
         _renderExtractAction: function (source) {
@@ -529,7 +577,10 @@
                                 reject(new Error('Could not parse extract response.'));
                             }
                         } else {
-                            reject(new Error('Extract failed (status ' + xhr.status + ').'));
+                            reject(SourcesController._errorFromXhr(
+                                xhr,
+                                'Extract failed (status ' + xhr.status + ').'
+                            ));
                         }
                     };
                     xhr.ontimeout = function () { reject(new Error('Extract timed out.')); };
@@ -545,6 +596,93 @@
                     reject(new Error('Extract request could not be sent.'));
                 }
             });
+        },
+
+        /* ── Upload flow ─────────────────────────────────────────────────── */
+        _performUpload: function (file) {
+            if (SourcesController._uploadInFlight) {
+                return;
+            }
+
+            var clientError = SourcesController._clientUploadError(file);
+            if (clientError) {
+                SourcesController._afterUploadFailure(clientError);
+                return;
+            }
+
+            SourcesController._uploadInFlight = true;
+            if (SourcesController.$uploadBtn) {
+                SourcesController.$uploadBtn.disabled = true;
+                SourcesController.$uploadBtn.innerHTML =
+                    '<span class="cp-sources-spinner" aria-hidden="true"></span>Uploading';
+            }
+
+            SourcesController._uploadViaAjax(file).then(function (resp) {
+                SourcesController._uploadInFlight = false;
+                if (resp && resp.ok) {
+                    SourcesController._afterUploadSuccess(resp);
+                } else {
+                    SourcesController._afterUploadFailure(
+                        new Error('Upload did not complete (server returned not-ok).')
+                    );
+                }
+            }).catch(function (err) {
+                SourcesController._uploadInFlight = false;
+                SourcesController._afterUploadFailure(err);
+            });
+        },
+
+        _uploadViaAjax: function (file) {
+            return new Promise(function (resolve, reject) {
+                var xhr = new XMLHttpRequest();
+                try {
+                    var body = new FormData();
+                    body.append('action', 'upload_source');
+                    body.append('pid', String(SourcesController.pid || ''));
+                    body.append('csrf_token_form', String(SourcesController.csrf || ''));
+                    body.append('source_file', file, file.name || 'copilot-source.pdf');
+
+                    xhr.open('POST', SourcesController.ajaxUrl, true);
+                    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+                    xhr.timeout = 30000;
+                    xhr.onreadystatechange = function () {
+                        if (xhr.readyState !== 4) {
+                            return;
+                        }
+                        if (xhr.status >= 200 && xhr.status < 300) {
+                            try {
+                                resolve(JSON.parse(xhr.responseText));
+                            } catch (e) {
+                                reject(new Error('Could not parse upload response.'));
+                            }
+                        } else {
+                            reject(SourcesController._errorFromXhr(
+                                xhr,
+                                'Upload failed (status ' + xhr.status + ').'
+                            ));
+                        }
+                    };
+                    xhr.ontimeout = function () { reject(new Error('Upload timed out.')); };
+                    xhr.onerror = function () { reject(new Error('Upload request error.')); };
+                    xhr.send(body);
+                } catch (e) {
+                    reject(new Error('Upload request could not be sent.'));
+                }
+            });
+        },
+
+        _afterUploadSuccess: function () {
+            SourcesController._resetUploadControl();
+            SourcesController._pendingToast = 'PDF uploaded. It is ready to extract and cite.';
+            SourcesController.load();
+        },
+
+        _afterUploadFailure: function (err) {
+            SourcesController._resetUploadControl();
+            SourcesController._showToast(SourcesController._messageForError(err, 'upload'), 'error');
+            if (window.console && console.warn) {
+                console.warn('[copilot-sources] upload failed', err && err.message ? err.message : err);
+            }
         },
 
         _afterExtractSuccess: function () {
@@ -578,7 +716,7 @@
                 SourcesController.$extractBtn.disabled = false;
                 SourcesController.$extractBtn.textContent = 'Extract & cite';
             }
-            SourcesController._showToast('Extraction failed. Try again or contact support.');
+            SourcesController._showToast(SourcesController._messageForError(err, 'extract'), 'error');
             if (window.console && console.warn) {
                 console.warn('[copilot-sources] extract failed', err && err.message ? err.message : err);
             }
@@ -617,6 +755,8 @@
             }
             SourcesController.$extractBtn = null;
             SourcesController.$retryBtn = null;
+            SourcesController.$uploadBtn = null;
+            SourcesController.$uploadInput = null;
         },
 
         _clearChips: function () {
@@ -628,10 +768,14 @@
             }
         },
 
-        _showToast: function (text) {
+        _showToast: function (text, kind) {
             if (!SourcesController.$toast) {
                 return;
             }
+            SourcesController.$toast.classList.remove('cp-sources-toast--success', 'cp-sources-toast--error');
+            SourcesController.$toast.classList.add(kind === 'success'
+                ? 'cp-sources-toast--success'
+                : 'cp-sources-toast--error');
             SourcesController.$toast.textContent = text;
             SourcesController.$toast.hidden = false;
         },
@@ -641,7 +785,99 @@
                 return;
             }
             SourcesController.$toast.textContent = '';
+            SourcesController.$toast.classList.remove('cp-sources-toast--success', 'cp-sources-toast--error');
             SourcesController.$toast.hidden = true;
+        },
+
+        _flushPendingToast: function () {
+            if (!SourcesController._pendingToast) {
+                return;
+            }
+            var text = SourcesController._pendingToast;
+            SourcesController._pendingToast = '';
+            SourcesController._showToast(text, 'success');
+        },
+
+        _resetUploadControl: function () {
+            if (SourcesController.$uploadBtn) {
+                SourcesController.$uploadBtn.disabled = false;
+                SourcesController.$uploadBtn.textContent = 'Upload PDF';
+            }
+            if (SourcesController.$uploadInput) {
+                SourcesController.$uploadInput.value = '';
+            }
+        },
+
+        _clientUploadError: function (file) {
+            if (!file) {
+                return new Error('Choose a PDF before uploading.');
+            }
+            var name = String(file.name || '');
+            if (!/\.pdf$/i.test(name)) {
+                var typeErr = new Error('Upload failed: PDF files only.');
+                typeErr.code = 'ERR_INVALID_UPLOAD_TYPE';
+                return typeErr;
+            }
+            if (file.size > 10485760) {
+                var sizeErr = new Error('Upload failed: PDF is over the 10 MB limit.');
+                sizeErr.code = 'ERR_UPLOAD_TOO_LARGE';
+                return sizeErr;
+            }
+            if (file.size <= 0) {
+                var emptyErr = new Error('Upload failed: the PDF file is empty.');
+                emptyErr.code = 'ERR_UPLOAD_EMPTY';
+                return emptyErr;
+            }
+            return null;
+        },
+
+        _errorFromXhr: function (xhr, fallbackMessage) {
+            var err = new Error(fallbackMessage);
+            err.httpStatus = xhr.status;
+            try {
+                var parsed = JSON.parse(xhr.responseText || '{}');
+                if (parsed && parsed.error_code) {
+                    err.code = String(parsed.error_code);
+                    err.serverMessage = String(parsed.error || parsed.message || '');
+                    err.retryable = Boolean(parsed.retryable);
+                    if (parsed.document_id !== undefined) {
+                        err.documentId = String(parsed.document_id);
+                    }
+                }
+            } catch (e) {
+                /* Keep the transport-level fallback. */
+            }
+            return err;
+        },
+
+        _messageForError: function (err, context) {
+            var code = err && err.code ? String(err.code) : '';
+            var messages = {
+                ERR_DUPLICATE_SOURCE: 'Duplicate source: this PDF is already attached to this chart.',
+                ERR_SOURCE_UNAVAILABLE: 'Source file unavailable. Upload the PDF again to extract and cite.',
+                ERR_PATIENT_MISMATCH: 'This document belongs to a different patient chart.',
+                ERR_DOCUMENT_NOT_FOUND: 'Document not found. Refresh sources and try again.',
+                ERR_INVALID_UPLOAD_TYPE: 'Upload failed: PDF files only.',
+                ERR_UPLOAD_TOO_LARGE: 'Upload failed: PDF is over the 10 MB limit.',
+                ERR_UPLOAD_EMPTY: 'Upload failed: the PDF file is empty.',
+                ERR_UPLOAD_MISSING: 'Choose a PDF before uploading.',
+                ERR_PERMISSION_DENIED: 'You do not have document permission for this chart.',
+                ERR_ACTIVE_PATIENT_MISMATCH: 'Upload stopped: refresh this chart before attaching a source.',
+                ERR_PROVIDER_UNAVAILABLE: 'Extraction provider unavailable. Retry in a minute.',
+                ERR_UPLOAD_SAVE_FAILED: 'Upload failed: OpenEMR could not save the PDF.'
+            };
+            if (messages[code]) {
+                return messages[code];
+            }
+            if (err && err.message && /timed out/i.test(err.message)) {
+                return context === 'upload'
+                    ? 'Upload timed out. Retry with the same PDF.'
+                    : 'Extraction timed out. Retry the same source.';
+            }
+            if (context === 'upload') {
+                return 'Upload failed. Try again or contact support.';
+            }
+            return 'Extraction failed. Try again or contact support.';
         },
 
         _escapeHtml: function (s) {

@@ -416,10 +416,13 @@
     margin: 4px 0 0;
 }
 .cp-trust-row #cp-sources .cp-sources-chips {
-    display: none;
+    display: flex;
+    margin: 4px 0 0;
 }
 .cp-trust-row #cp-sources .cp-sources-toggle {
-    display: none !important;
+    display: inline-flex;
+    flex: 0 0 auto;
+    margin: 2px 0 0;
 }
 .cp-confidence-badge {
     display: inline-flex;
@@ -6555,28 +6558,49 @@
      aria-labelledby="cp-citation-modal-title"
      aria-hidden="true"
      hidden>
-    <div class="cp-citation-modal__backdrop" data-cp-citation-close></div>
-    <div class="cp-citation-modal__sheet" role="document">
+    <div class="cp-citation-modal__backdrop" data-cp-citation-close="backdrop"></div>
+
+    <div class="cp-citation-modal__panel" role="document">
         <header class="cp-citation-modal__header">
-            <div class="cp-citation-modal__heading">
-                <p id="cp-citation-modal-title" class="cp-citation-modal__title">Source citation</p>
-                <p class="cp-citation-modal__sub">
-                    Document <span data-cp-field="document-id">—</span>
-                    &middot; Page <span data-cp-field="page-no">—</span>
-                </p>
+            <h2 id="cp-citation-modal-title" class="cp-citation-modal__title">
+                Citation source
+            </h2>
+            <div class="cp-citation-modal__meta" aria-live="polite">
+                <span class="cp-citation-modal__doc-label">Document</span>
+                <span class="cp-citation-modal__doc-id" data-cp-field="document-id">—</span>
+                <span class="cp-citation-modal__sep" aria-hidden="true">·</span>
+                <span class="cp-citation-modal__page-label">Page</span>
+                <span class="cp-citation-modal__page-no" data-cp-field="page-no">—</span>
             </div>
             <button type="button"
                     class="cp-citation-modal__close"
-                    data-cp-citation-close
-                    aria-label="Close citation viewer">&times;</button>
+                    data-cp-citation-close="button"
+                    aria-label="Close citation viewer">
+                <span aria-hidden="true">&times;</span>
+            </button>
         </header>
-        <div class="cp-citation-modal__quote">
-            &ldquo;<span data-cp-field="quote">—</span>&rdquo;
+
+        <div class="cp-citation-modal__body">
+            <div class="cp-citation-modal__quote"
+                 data-cp-field="quote"
+                 aria-label="Cited text">—</div>
+
+            <div class="cp-citation-modal__status"
+                 data-cp-field="status"
+                 role="status"
+                 aria-live="polite">
+                Loading PDF&hellip;
+            </div>
+
+            <div class="cp-citation-modal__pdf-host"
+                 data-cp-field="pdf-host"></div>
         </div>
-        <div class="cp-citation-modal__status" data-cp-field="status" role="status" aria-live="polite">
-            Loading PDF&hellip;
-        </div>
-        <div class="cp-citation-modal__pdf-host" data-cp-field="pdf-host"></div>
+
+        <footer class="cp-citation-modal__footer">
+            <small class="cp-citation-modal__notice">
+                Highlight geometry is approximate and mapped from extractor citation metadata.
+            </small>
+        </footer>
     </div>
 </div>
 

@@ -147,7 +147,8 @@
 }
 
 .cp-sources-extract-btn,
-.cp-sources-retry-btn {
+.cp-sources-retry-btn,
+.cp-sources-upload-btn {
   appearance: none;
   border: 1px solid #2563eb;
   background: #2563eb;
@@ -165,10 +166,18 @@
   color: #2563eb;
 }
 
+.cp-sources-upload-btn {
+  background: #fff;
+  color: #1e3a5f;
+  border-color: #c8d6ea;
+}
+
 .cp-sources-extract-btn:disabled,
-.cp-sources-retry-btn:disabled {
+.cp-sources-retry-btn:disabled,
+.cp-sources-upload-btn:disabled {
   background: #94a3b8;
   border-color: #94a3b8;
+  color: #fff;
   cursor: not-allowed;
 }
 
@@ -178,6 +187,15 @@
 
 .cp-sources-retry-btn:hover:not(:disabled) {
   background: #eff6ff;
+}
+
+.cp-sources-upload-btn:hover:not(:disabled) {
+  background: #f7faff;
+  border-color: #aac0e4;
+}
+
+.cp-sources-upload-input {
+  display: none;
 }
 
 .cp-sources-filename {
@@ -283,10 +301,19 @@
   margin-top: 6px;
   padding: 6px 10px;
   border-radius: 6px;
+  font-size: 12px;
+}
+
+.cp-sources-toast--error {
   background: #fef2f2;
   border: 1px solid #fecaca;
   color: #991b1b;
-  font-size: 12px;
+}
+
+.cp-sources-toast--success {
+  background: #ecfdf5;
+  border: 1px solid #bbf7d0;
+  color: #065f46;
 }
 
 .cp-sources-confirm {
