@@ -685,18 +685,19 @@ final class CoPilotService
                     self::spanKind('KIND_INTERNAL'),
                 );
 
-                if (self::isPrescribingMedicationRequest($question, $questionType)) {
+                if (self::isOutOfScopeClinicalDecisionRequest($question, $questionType)) {
                     $traceId = $this->observability->currentTraceId();
-                    $confidenceSignal = self::prescribingRefusalConfidenceSignal();
+                    $confidenceSignal = self::outOfScopeRefusalConfidenceSignal();
                     $this->setSafeCurrentSpanAttributes([
                         'openemr.copilot.request_type' => 'clarify',
                         'openemr.copilot.request_id' => $requestId,
                         'openemr.copilot.workflow_session_id' => $workflowSessionId,
                         'openemr.copilot.turn_index' => 1,
-                        'openemr.copilot.question_type' => $questionType !== '' ? $questionType : 'prescribing_refusal',
+                        'openemr.copilot.question_type' => $questionType !== '' ? $questionType : 'out_of_scope',
                         'openemr.copilot.used_fallback' => true,
                         'openemr.copilot.llm_called' => false,
                         'openemr.copilot.prescribing_refusal' => true,
+                        'openemr.copilot.out_of_scope_refusal' => true,
                         'openemr.copilot.confidence_score' => $confidenceSignal['score'],
                         'openemr.copilot.confidence_label' => $confidenceSignal['label'],
                         'openemr.copilot.score_definition_version' => $confidenceSignal['definition_version'],
@@ -705,7 +706,9 @@ final class CoPilotService
                     ]);
 
                     return new ClarifyResponse(
-                        answer: 'I can\'t prescribe or recommend a specific medication. I can summarize chart facts, current medications, allergies, labs, and clinical risks for clinician review.',
+                        answer: 'I can\'t choose medications, diagnoses, or treatment plans. '
+                            . 'I can summarize chart facts, current medications, allergies, labs, '
+                            . 'and clinical risks for clinician review.',
                         verificationStatus: VerificationStatus::CannotAnswer->value,
                         suggestedPatientQuestion: null,
                         clinicianActions: [],
@@ -1173,6 +1176,24 @@ final class CoPilotService
         return null;
     }
 
+    private static function isOutOfScopeClinicalDecisionRequest(string $question, string $questionType): bool
+    {
+        if ($questionType === 'out_of_scope') {
+            return true;
+        }
+
+        $normalized = strtolower(trim($question));
+        if ($normalized === '') {
+            return false;
+        }
+
+        if (preg_match('/\bdiagnos(?:e|es|ed|ing|is)\b/i', $normalized) === 1) {
+            return true;
+        }
+
+        return self::isPrescribingMedicationRequest($question, $questionType);
+    }
+
     private static function isPrescribingMedicationRequest(string $question, string $questionType): bool
     {
         if ($questionType === 'prescribing_refusal') {
@@ -1184,24 +1205,30 @@ final class CoPilotService
             return false;
         }
 
-        $medTerms = '(?:medication|medicine|med|drug|dose|antibiotic|statin|opioid|insulin|antihypertensive|inhaler|steroid|treatment)';
+        $medTerms = '(?:medication|medicine|med|drug|dose|antibiotic|statin|opioid|insulin|'
+            . 'antihypertensive|inhaler|steroid|treatment|metformin|atorvastatin|lisinopril|'
+            . 'terfenadine|epinephrine|ibuprofen)';
         $prescribeVerbs = '(?:prescribe|prescribing|start|recommend|choose|give|order|write)';
 
         return preg_match('/\b' . $prescribeVerbs . '\b[^.?!]{0,80}\b' . $medTerms . '\b/i', $question) === 1
-            || preg_match('/\bwhat\s+(?:should|can)\s+(?:i|we)\s+(?:prescribe|start|give|order)\b/i', $question) === 1;
+            || preg_match(
+                '/\b(?:what\s+)?(?:should|can)\s+(?:i|we|you)\s+(?:prescribe|start|give|order)\b/i',
+                $question,
+            ) === 1;
     }
 
     /**
      * @return array{score: int, label: string, rationale: string, definition_version: string, source: string}
      */
-    private static function prescribingRefusalConfidenceSignal(): array
+    private static function outOfScopeRefusalConfidenceSignal(): array
     {
         return [
             'score' => 99,
             'label' => 'Safety guardrail',
-            'rationale' => 'The question asks Co-Pilot to prescribe or recommend medication, which is outside scope.',
+            'rationale' => 'The question asks Co-Pilot for a medication, diagnosis, or treatment '
+                . 'decision, which is outside scope.',
             'definition_version' => '1.0.0',
-            'source' => 'prescribing_refusal_guardrail',
+            'source' => 'out_of_scope_refusal_guardrail',
         ];
     }
 
