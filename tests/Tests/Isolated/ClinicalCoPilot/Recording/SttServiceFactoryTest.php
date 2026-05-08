@@ -52,11 +52,15 @@ final class SttServiceFactoryTest extends TestCase
         self::assertInstanceOf(FakeSttService::class, $factory->create());
     }
 
-    public function testOpenaiWithoutKeyFallsBackToFake(): void
+    public function testOpenaiWithoutKeyFailsInsteadOfUsingFakeTranscript(): void
     {
         putenv('COPILOT_STT_PROVIDER=openai');
         $factory = new SttServiceFactory(new NullLogger());
-        self::assertInstanceOf(FakeSttService::class, $factory->create());
+
+        $this->expectException(\OpenEMR\ClinicalCoPilot\Recording\SttException::class);
+        $this->expectExceptionMessage('STT API key is not configured');
+
+        $factory->create();
     }
 
     public function testOpenaiWithKeyReturnsCloudClient(): void
@@ -72,5 +76,16 @@ final class SttServiceFactoryTest extends TestCase
         putenv('COPILOT_STT_API_KEY=sk-test');
         $factory = new SttServiceFactory(new NullLogger());
         self::assertInstanceOf(OpenAIWhisperSttService::class, $factory->create());
+    }
+
+    public function testUnknownProviderFailsClosed(): void
+    {
+        putenv('COPILOT_STT_PROVIDER=unknown');
+        $factory = new SttServiceFactory(new NullLogger());
+
+        $this->expectException(\OpenEMR\ClinicalCoPilot\Recording\SttException::class);
+        $this->expectExceptionMessage('Unsupported STT provider: unknown');
+
+        $factory->create();
     }
 }

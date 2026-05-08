@@ -9,10 +9,9 @@
  *   COPILOT_STT_API_KEY   API key for the cloud STT provider.
  *   COPILOT_STT_MODEL     Optional model override (defaults to 'whisper-1').
  *
- * Falls back to a FakeSttService whenever the provider is set to 'fake'
- * or when the cloud provider is selected without an API key — this keeps
- * CI green and the demo from crashing if the operator forgets to wire
- * COPILOT_STT_API_KEY.
+ * Uses FakeSttService only when the provider is explicitly set to 'fake'.
+ * Missing cloud credentials must fail loudly so demo/prod never shows a
+ * hardcoded transcript as if it came from the patient's visit.
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
@@ -39,11 +38,17 @@ final class SttServiceFactory
         $apiKey   = (string) (getenv('COPILOT_STT_API_KEY') ?: '');
         $model    = (string) (getenv('COPILOT_STT_MODEL') ?: '') ?: 'whisper-1';
 
-        if ($provider === 'fake' || ($provider === 'openai' && $apiKey === '')) {
-            if ($provider === 'openai' && $apiKey === '') {
-                $this->logger->warning('Copilot STT: COPILOT_STT_API_KEY missing; using fake STT');
-            }
+        if ($provider === 'fake') {
             return new FakeSttService();
+        }
+
+        if ($provider !== 'openai') {
+            throw new SttException('Unsupported STT provider: ' . $provider);
+        }
+
+        if ($apiKey === '') {
+            $this->logger->warning('Copilot STT: COPILOT_STT_API_KEY missing; STT disabled');
+            throw new SttException('STT API key is not configured');
         }
 
         return new OpenAIWhisperSttService(

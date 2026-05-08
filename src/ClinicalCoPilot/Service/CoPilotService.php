@@ -63,6 +63,7 @@ final class CoPilotService
         'clinical_copilot.cache_skip_requested',
         'clinical_copilot.cache_stale_schema',
         'clinical_copilot.validator_violation_detected',
+        'clinical_copilot.provider_fallback_used',
         'clinical_copilot.briefing_generated',
         'clinical_copilot.clarify_generated',
         'clinical_copilot.token_budget_overflow',
@@ -426,50 +427,90 @@ final class CoPilotService
                     $schema = null;
                 }
 
-                $llmResponse = $this->observability->trace(
-                    'clinical_copilot.llm.complete',
-                    function () use ($messages, $schema): LlmResponse {
-                        $resp = $this->llmClient->complete($messages, $schema);
-                        // Set gen_ai.* token/model attributes on THIS span so Langfuse
-                        // classifies it as a GENERATION and infers cost correctly.
-                        // Must be inside the callback — the span is closed when trace() returns.
-                        // Strip any date suffix (e.g. "-20250514") from the Anthropic model ID
-                        // so it matches the model config entry in the Langfuse UI
-                        // (which is registered as "claude-sonnet-4-6", not "claude-sonnet-4-6-20250514").
-                        $langfuseModel = preg_replace('/-\d{8}$/', '', str_replace('.', '-', $resp->modelId))
-                            ?? str_replace('.', '-', $resp->modelId);
-                        $attrs = [
-                            self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $langfuseModel,
-                            self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $langfuseModel,
-                            self::semConvAttr('GEN_AI_USAGE_INPUT_TOKENS', 'gen_ai.usage.input_tokens') => $resp->inputTokens,
-                            self::semConvAttr('GEN_AI_USAGE_OUTPUT_TOKENS', 'gen_ai.usage.output_tokens') => $resp->outputTokens,
-                            self::semConvAttr('GEN_AI_USAGE_PROMPT_TOKENS', 'gen_ai.usage.prompt_tokens') => $resp->inputTokens,
-                            self::semConvAttr('GEN_AI_USAGE_COMPLETION_TOKENS', 'gen_ai.usage.completion_tokens') => $resp->outputTokens,
-                            self::semConvAttr('GEN_AI_USAGE_TOTAL_TOKENS', 'gen_ai.usage.total_tokens') => $resp->inputTokens + $resp->outputTokens,
-                        ];
-                        if ($resp->costUsd !== null) {
-                            $attrs['openemr.copilot.estimated_cost_usd'] = $resp->costUsd;
-                            // Langfuse reads gen_ai.usage.cost from OTel spans to bypass
-                            // the model registry lookup and show cost directly in the UI.
-                            // Confirmed working attribute per Langfuse issue #11030.
-                            // (The previously used usage.total_cost / usage.input_cost /
-                            // usage.output_cost names are not recognized by Langfuse OTel.)
-                            $attrs['gen_ai.usage.cost'] = $resp->costUsd;
-                        }
-                        $this->observability->setCurrentSpanAttributes($attrs);
-                        return $resp;
-                    },
-                    [
+                $providerFallback = false;
+                try {
+                    $llmResponse = $this->observability->trace(
+                        'clinical_copilot.llm.complete',
+                        function () use ($messages, $schema): LlmResponse {
+                            $resp = $this->llmClient->complete($messages, $schema);
+                            // Set gen_ai.* token/model attributes on THIS span so Langfuse
+                            // classifies it as a GENERATION and infers cost correctly.
+                            // Must be inside the callback — the span is closed when trace() returns.
+                            // Strip any date suffix (e.g. "-20250514") from the Anthropic model ID
+                            // so it matches the model config entry in the Langfuse UI
+                            // (which is registered as "claude-sonnet-4-6", not "claude-sonnet-4-6-20250514").
+                            $langfuseModel = preg_replace('/-\d{8}$/', '', str_replace('.', '-', $resp->modelId))
+                                ?? str_replace('.', '-', $resp->modelId);
+                            $attrs = [
+                                self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $langfuseModel,
+                                self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $langfuseModel,
+                                self::semConvAttr('GEN_AI_USAGE_INPUT_TOKENS', 'gen_ai.usage.input_tokens') => $resp->inputTokens,
+                                self::semConvAttr('GEN_AI_USAGE_OUTPUT_TOKENS', 'gen_ai.usage.output_tokens') => $resp->outputTokens,
+                                self::semConvAttr('GEN_AI_USAGE_PROMPT_TOKENS', 'gen_ai.usage.prompt_tokens') => $resp->inputTokens,
+                                self::semConvAttr('GEN_AI_USAGE_COMPLETION_TOKENS', 'gen_ai.usage.completion_tokens') => $resp->outputTokens,
+                                self::semConvAttr('GEN_AI_USAGE_TOTAL_TOKENS', 'gen_ai.usage.total_tokens') => $resp->inputTokens + $resp->outputTokens,
+                            ];
+                            if ($resp->costUsd !== null) {
+                                $attrs['openemr.copilot.estimated_cost_usd'] = $resp->costUsd;
+                                // Langfuse reads gen_ai.usage.cost from OTel spans to bypass
+                                // the model registry lookup and show cost directly in the UI.
+                                // Confirmed working attribute per Langfuse issue #11030.
+                                // (The previously used usage.total_cost / usage.input_cost /
+                                // usage.output_cost names are not recognized by Langfuse OTel.)
+                                $attrs['gen_ai.usage.cost'] = $resp->costUsd;
+                            }
+                            $this->observability->setCurrentSpanAttributes($attrs);
+                            return $resp;
+                        },
+                        [
+                            'openemr.copilot.request_type' => 'briefing',
+                            'gen_ai.system' => self::LLM_PROVIDER_NAME,
+                            self::semConvAttr('GEN_AI_OPERATION_NAME', 'gen_ai.operation.name') => self::semConvValue('GEN_AI_OPERATION_NAME_CHAT', 'chat'),
+                            'openemr.copilot.briefing_schema_enabled' => $jsonSchemaEnabled,
+                            'openemr.copilot.briefing_stats_enabled' => $briefingStatsEnabled,
+                        ],
+                        self::spanKind('KIND_CLIENT'),
+                    );
+                } catch (CoPilotException $e) {
+                    $providerFallback = true;
+                    $this->logger->warning('ClinicalCoPilot: LLM unavailable; using deterministic briefing fallback', [
+                        'pid' => $pid,
+                        'error' => $e->getMessage(),
+                    ]);
+                    $this->addSafeEvent('clinical_copilot.provider_fallback_used', [
                         'openemr.copilot.request_type' => 'briefing',
-                        'gen_ai.system' => self::LLM_PROVIDER_NAME,
-                        self::semConvAttr('GEN_AI_OPERATION_NAME', 'gen_ai.operation.name') => self::semConvValue('GEN_AI_OPERATION_NAME_CHAT', 'chat'),
-                        'openemr.copilot.briefing_schema_enabled' => $jsonSchemaEnabled,
-                        'openemr.copilot.briefing_stats_enabled' => $briefingStatsEnabled,
-                    ],
-                    self::spanKind('KIND_CLIENT'),
-                );
+                        'openemr.copilot.llm_called' => true,
+                    ]);
+                    $llmResponse = new LlmResponse(
+                        text: '',
+                        inputTokens: 0,
+                        outputTokens: 0,
+                        modelId: 'provider-unavailable',
+                        latencyMs: 0.0,
+                        costUsd: 0.0,
+                    );
+                }
 
-                if ($jsonSchemaEnabled) {
+                if ($providerFallback) {
+                    $violations = [];
+                    $usedFallback = true;
+                    if ($jsonSchemaEnabled) {
+                        $structuredPayload = $this->observability->trace(
+                            'clinical_copilot.fallback.build',
+                            fn() => $this->validator->buildSafeFallbackStructured($bundle),
+                            ['openemr.copilot.request_type' => 'briefing'],
+                            self::spanKind('KIND_INTERNAL'),
+                        );
+                        $briefingText = (new BriefingTemplate())->render($structuredPayload);
+                    } else {
+                        $briefingText = $this->observability->trace(
+                            'clinical_copilot.fallback.build',
+                            fn() => $this->validator->buildSafeFallback($bundle),
+                            ['openemr.copilot.request_type' => 'briefing'],
+                            self::spanKind('KIND_INTERNAL'),
+                        );
+                    }
+                } elseif ($jsonSchemaEnabled) {
                     $structuredPayload = $this->decodeStructuredPayload($llmResponse->text);
                     $structuredViolations = $this->observability->trace(
                         'clinical_copilot.validation.structured',

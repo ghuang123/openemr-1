@@ -326,7 +326,7 @@
     line-height: 1.4;
 }
 
-/* Bottom-row right: "Chart synced" pill */
+/* Bottom-row right: chart-loading pill */
 .cp-root .cp-drawer-header__synced-pill {
     font-size: 11px;
     letter-spacing: 0.04em;
@@ -1111,6 +1111,30 @@
     white-space: nowrap;
 }
 
+.cp-root .cp-source-pill--chart {
+    border-color: rgba(28, 53, 87, 0.18);
+    background: rgba(28, 53, 87, 0.07);
+    color: #1c3557;
+}
+
+.cp-root .cp-source-pill--pdf {
+    border-color: rgba(194, 123, 45, 0.24);
+    background: rgba(194, 123, 45, 0.12);
+    color: #7b4f15;
+}
+
+.cp-root .cp-source-pill--transcript {
+    border-color: rgba(26, 107, 92, 0.22);
+    background: rgba(26, 107, 92, 0.10);
+    color: #1a6b5c;
+}
+
+.cp-root .cp-source-pill--guideline {
+    border-color: rgba(92, 70, 156, 0.20);
+    background: rgba(92, 70, 156, 0.10);
+    color: #4c3f84;
+}
+
 .cp-root .cp-source-pill:hover,
 .cp-root .cp-source-pill:focus-visible {
     border-color: var(--cp-indigo);
@@ -1121,57 +1145,6 @@
 .cp-root .cp-source-pill:focus-visible {
     outline: 2px solid var(--cp-indigo);
     outline-offset: 2px;
-}
-
-.cp-root .cp-answer-actions {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-top: 10px;
-}
-
-.cp-root .cp-answer-action-btn {
-    min-height: 28px;
-    border: 1px solid #d8dfef;
-    border-radius: 999px;
-    background: #ffffff;
-    color: #34415e;
-    font-size: 12px;
-    font-weight: 800;
-    line-height: 1.2;
-    padding: 5px 9px;
-}
-
-.cp-root .cp-answer-action-btn:hover {
-    border-color: var(--cp-indigo);
-    background: #f8fbff;
-}
-
-.cp-root .cp-answer-action-btn:disabled {
-    cursor: wait;
-    opacity: 0.62;
-}
-
-.cp-root .cp-answer-action-btn.is-active {
-    border-color: #8fd7b8;
-    background: #effaf5;
-    color: #126446;
-}
-
-.cp-root .cp-answer-action-status {
-    min-height: 18px;
-    color: #6b7280;
-    font-size: 12px;
-    font-weight: 700;
-}
-
-.cp-root .cp-answer-action-status--ok {
-    color: #126446;
-}
-
-.cp-root .cp-answer-action-status--err {
-    color: var(--cp-rose);
 }
 
 .cp-root .cp-copy-fallback {

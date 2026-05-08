@@ -22,9 +22,6 @@
 <link rel="stylesheet" href="{{ webroot }}/public/copilot/css/pdf-citation-modal.css?v={{ assetVersion }}">
 
 {# Drawer redesign — indigo design system (overlays the existing tokens). #}
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{{ webroot }}/public/copilot/css/copilot-indigo.css?v={{ assetVersion }}">
 <style>
 /* ── Co-Pilot Design Tokens ───────────────────────────────────────────── */
@@ -1079,33 +1076,62 @@
     gap: 8px;
 }
 .cp-insight-item {
-    padding: 8px 10px;
+    position: relative;
+    display: grid;
+    grid-template-columns: 10px minmax(0, 1fr);
+    gap: 9px;
+    padding: 10px 11px;
     border: 1px solid var(--cp-border);
-    border-radius: var(--cp-radius-sm);
+    border-radius: 8px;
     background: var(--cp-surface);
-    transition: opacity 200ms, border-color 200ms;
+    box-shadow: 0 8px 18px rgba(18, 51, 78, 0.06);
+    transition: opacity 200ms, border-color 200ms, background 200ms;
+}
+.cp-insight-item::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    margin-top: 7px;
+    border-radius: 999px;
+    background: var(--cp-teal);
+    box-shadow: 0 0 0 3px rgba(26, 107, 92, 0.12);
 }
 .cp-insight-item--accepted { border-color: var(--cp-teal); background: rgba(26, 107, 92, 0.04); }
 .cp-insight-item--edited   { border-color: #b58900; background: rgba(181, 137, 0, 0.06); }
 .cp-insight-item--dismissed { opacity: 0.55; }
+.cp-insight-item--red_flag::before {
+    background: #b91c1c;
+    box-shadow: 0 0 0 3px rgba(185, 28, 28, 0.12);
+}
+.cp-insight-main {
+    min-width: 0;
+}
+.cp-insight-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+}
 .cp-insight-kind {
-    display: inline-block;
-    padding: 1px 6px;
-    border-radius: 3px;
+    display: inline-flex;
+    align-items: center;
+    min-height: 20px;
+    padding: 0 7px;
+    border-radius: 999px;
     background: var(--cp-ground);
     font-size: 10px;
     font-weight: 700;
     letter-spacing: .04em;
     text-transform: uppercase;
     color: var(--cp-text-secondary);
-    margin-bottom: 4px;
+    margin: 0;
 }
 .cp-insight-kind--red_flag { background: #fee2e2; color: #b91c1c; }
 .cp-insight-text {
     font-size: 13px;
     line-height: 1.45;
     color: var(--cp-text);
-    margin: 4px 0 4px;
+    margin: 7px 0 6px;
 }
 .cp-insight-quote {
     font-size: 11px;
@@ -1120,13 +1146,14 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    margin-top: 8px;
+    flex-wrap: wrap;
+    margin-top: 9px;
 }
 .cp-insight-actions button.cp-insight-accept,
 .cp-insight-actions button.cp-insight-edit,
 .cp-insight-actions button.cp-insight-dismiss {
-    flex: 1;
-    padding: 4px 8px;
+    flex: 0 0 auto;
+    padding: 5px 9px;
     border-radius: 3px;
     border: 1px solid var(--cp-border);
     background: var(--cp-surface);
@@ -1253,12 +1280,155 @@
     font-style: italic;
 }
 .cp-insight-dest {
+    flex: 0 0 auto;
     font-size: 10px;
     font-weight: 600;
     letter-spacing: .04em;
     text-transform: uppercase;
     color: var(--cp-teal);
     margin-left: auto;
+}
+.cp-insight-chip-row {
+    margin-top: 6px;
+}
+.cp-proof-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.cp-proof-chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: 21px;
+    max-width: 100%;
+    padding: 0 8px;
+    border: 1px solid rgba(18, 51, 78, 0.12);
+    border-radius: 999px;
+    background: #f8fbff;
+    color: #34415e;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: .04em;
+    line-height: 1.2;
+    text-transform: uppercase;
+}
+.cp-proof-chip--chart {
+    border-color: rgba(28, 53, 87, 0.18);
+    background: rgba(28, 53, 87, 0.07);
+    color: var(--cp-navy);
+}
+.cp-proof-chip--pdf {
+    border-color: rgba(194, 123, 45, 0.24);
+    background: rgba(194, 123, 45, 0.12);
+    color: #7b4f15;
+}
+.cp-proof-chip--transcript {
+    border-color: rgba(26, 107, 92, 0.22);
+    background: rgba(26, 107, 92, 0.10);
+    color: var(--cp-teal);
+}
+.cp-proof-chip--guideline {
+    border-color: rgba(92, 70, 156, 0.20);
+    background: rgba(92, 70, 156, 0.10);
+    color: #4c3f84;
+}
+.cp-proof-chain {
+    margin-top: 8px;
+    border-top: 1px solid rgba(18, 51, 78, 0.08);
+}
+.cp-proof-row {
+    display: grid;
+    grid-template-columns: 88px minmax(0, 1fr);
+    gap: 8px;
+    padding: 7px 0;
+    border-bottom: 1px solid rgba(18, 51, 78, 0.06);
+}
+.cp-proof-row:last-child {
+    border-bottom: 0;
+}
+.cp-proof-row-title {
+    color: var(--cp-muted);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: .06em;
+    line-height: 1.4;
+    text-transform: uppercase;
+}
+.cp-proof-row-body {
+    color: var(--cp-text-secondary);
+    font-size: 12px;
+    line-height: 1.45;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.cp-writeback-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 9px;
+    padding: 7px 9px;
+    border: 1px solid rgba(18, 51, 78, 0.10);
+    border-radius: 6px;
+    background: var(--cp-ground);
+    color: var(--cp-text-secondary);
+    font-size: 11px;
+    font-weight: 650;
+    line-height: 1.35;
+}
+.cp-writeback-bar[hidden] {
+    display: none !important;
+}
+.cp-writeback-bar--ready {
+    background: rgba(28, 53, 87, 0.06);
+    color: var(--cp-navy);
+}
+.cp-writeback-bar--writing {
+    background: rgba(194, 123, 45, 0.10);
+    border-color: rgba(194, 123, 45, 0.22);
+    color: #7b4f15;
+}
+.cp-writeback-bar--written {
+    background: rgba(26, 107, 92, 0.10);
+    border-color: rgba(26, 107, 92, 0.22);
+    color: var(--cp-teal);
+}
+.cp-writeback-bar--review,
+.cp-writeback-bar--failed {
+    background: rgba(185, 28, 28, 0.08);
+    border-color: rgba(185, 28, 28, 0.18);
+    color: #8a2d25;
+}
+.cp-chart-link-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    min-height: 22px;
+    padding: 0 8px;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+}
+.cp-chart-link-btn[hidden] {
+    display: none !important;
+}
+.cp-chart-anchor-flash {
+    outline: 3px solid rgba(26, 107, 92, 0.35);
+    outline-offset: 3px;
+    transition: outline-color 700ms ease;
+}
+@media (max-width: 640px) {
+    .cp-proof-row {
+        grid-template-columns: 1fr;
+        gap: 2px;
+    }
 }
 
 /* ── Clarify Section ──────────────────────────────────────────────────── */
@@ -1673,22 +1843,18 @@
     font-weight: 700;
     letter-spacing: 0.02em;
 }
-.cp-live-qa-chip--review {
-    background: rgba(191, 117, 38, 0.14);
-    color: #7b4f15;
-}
 .cp-qa-answers-wrap {
     margin-top: 10px;
 }
 .cp-qa-card {
     position: relative;
     overflow: hidden;
-    background: rgba(255, 255, 255, 0.88);
-    border: 1px solid rgba(18, 51, 78, 0.08);
-    border-radius: 16px;
-    padding: 14px 15px 13px;
+    background: #fff;
+    border: 1px solid rgba(18, 51, 78, 0.10);
+    border-radius: 8px;
+    padding: 13px 14px 12px;
     margin-bottom: 10px;
-    box-shadow: 0 10px 22px rgba(18, 51, 78, 0.07);
+    box-shadow: 0 8px 18px rgba(18, 51, 78, 0.06);
 }
 .cp-qa-card::before {
     content: "";
@@ -1700,18 +1866,25 @@
 .cp-qa-card--fallback::before {
     background: linear-gradient(180deg, #c27b2d 0%, #8f4a15 100%);
 }
-.cp-qa-card--reviewed-up::before {
-    background: linear-gradient(180deg, #1b8f5a 0%, #146c43 100%);
-}
-.cp-qa-card--reviewed-down::before {
-    background: linear-gradient(180deg, #bb4b3d 0%, #8a2d25 100%);
-}
 .cp-qa-card-head {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
     margin-bottom: 7px;
+}
+.cp-qa-title-stack {
+    min-width: 0;
+}
+.cp-qa-label {
+    display: block;
+    color: var(--cp-muted);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: .08em;
+    line-height: 1.35;
+    margin-bottom: 2px;
+    text-transform: uppercase;
 }
 .cp-qa-status {
     display: inline-flex;
@@ -1725,6 +1898,9 @@
     font-weight: 700;
     letter-spacing: 0.08em;
     text-transform: uppercase;
+}
+.cp-qa-status:empty {
+    display: none;
 }
 .cp-qa-status--fallback {
     background: rgba(194, 123, 45, 0.14);
@@ -1766,6 +1942,9 @@
     letter-spacing: 0.05em;
     text-transform: uppercase;
 }
+.cp-qa-body .cp-proof-chain {
+    margin-top: 9px;
+}
 .cp-qa-sources {
     display: none;
 }
@@ -1804,93 +1983,17 @@
 .cp-qa-footer {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     gap: 12px;
     margin-top: 10px;
     padding-top: 10px;
     border-top: 1px solid rgba(18, 51, 78, 0.08);
-}
-.cp-qa-feedback {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-}
-.cp-qa-feedback-label {
-    color: var(--cp-muted);
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-}
-.cp-qa-thumb {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 28px;
-    padding: 0 11px;
-    border-radius: 999px;
-    border: 1px solid rgba(18, 51, 78, 0.12);
-    background: rgba(255, 255, 255, 0.9);
-    color: var(--cp-text-secondary);
-    font-size: 11px;
-    font-weight: 700;
-    cursor: pointer;
-    transition: transform 120ms, border-color 120ms, background 120ms, color 120ms;
-}
-.cp-qa-thumb:hover {
-    transform: translateY(-1px);
-    border-color: rgba(18, 51, 78, 0.22);
-}
-.cp-qa-thumb:focus-visible {
-    outline: 2px solid var(--cp-navy);
-    outline-offset: 2px;
-}
-.cp-qa-thumb.is-active[data-review-status="up"] {
-    background: rgba(27, 143, 90, 0.12);
-    border-color: rgba(27, 143, 90, 0.34);
-    color: #146c43;
-}
-.cp-qa-thumb.is-active[data-review-status="down"] {
-    background: rgba(187, 75, 61, 0.12);
-    border-color: rgba(187, 75, 61, 0.32);
-    color: #8a2d25;
 }
 .cp-qa-meta {
     color: var(--cp-muted);
     font-size: 11px;
     text-align: right;
     line-height: 1.4;
-}
-.cp-qa-reason-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-top: 10px;
-}
-.cp-qa-reason-btn {
-    display: inline-flex;
-    align-items: center;
-    min-height: 24px;
-    padding: 0 9px;
-    border-radius: 999px;
-    border: 1px solid rgba(18, 51, 78, 0.12);
-    background: rgba(255, 255, 255, 0.92);
-    color: var(--cp-text-secondary);
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.03em;
-    cursor: pointer;
-}
-.cp-qa-reason-btn.is-active {
-    background: rgba(187, 75, 61, 0.1);
-    border-color: rgba(187, 75, 61, 0.24);
-    color: #8a2d25;
-}
-.cp-qa-review-note {
-    margin-top: 8px;
-    color: var(--cp-muted);
-    font-size: 11px;
 }
 .cp-qa-session-feedback {
     margin-top: 12px;
@@ -2032,8 +2135,8 @@
                 <span class="cp-drawer-header__sub-line">{{ subLineParts|join(' · ') }}</span>
                 {% endif %}
             </div>
-            <span class="cp-drawer-header__synced-pill mono" aria-label="Chart synced">
-                ● Chart synced
+            <span class="cp-drawer-header__synced-pill mono" aria-label="Chart loading">
+                ● Chart loading
             </span>
         </div>
     </header>
@@ -2788,7 +2891,7 @@
         if (!CP.$composerFooter || !CP.$composerFooter.length) { return; }
         var model = CP._composerModelFallback;
         if (traceMetadata && traceMetadata.model_id) {
-            model = String(traceMetadata.model_id);
+            model = CP._displayModelLabel(traceMetadata.model_id);
         }
         CP.$composerFooter.text(model + ' · ⏎ send · ⇧⏎ newline · ⌘Space scribe');
     };
@@ -2882,16 +2985,6 @@
             CP._commitReviewedProposals();
         });
 
-        $(document).on('click.copilot', '.cp-answer-review-btn', function () {
-            CP._submitAnswerReview($(this));
-        });
-        $(document).on('click.copilot', '.cp-answer-copy-btn', function () {
-            CP._copyAnswerFromActionRow($(this));
-        });
-        $(document).on('click.copilot', '.cp-answer-regenerate-btn', function () {
-            CP._regenerateBriefing($(this));
-        });
-
         /* Action cards — progressive disclosure toggles */
         CP.$patientQuestionsMore.on('click', function () {
             CP._toggleActionList('patient');
@@ -2937,20 +3030,6 @@
         /* Transcript inline edit — cancel without saving */
         CP.$transcriptCancelBtn.on('click', function () {
             CP._cancelTranscriptEdit();
-        });
-
-        CP.$qaAnswers.on('click', '.cp-qa-thumb', function () {
-            var $btn = $(this);
-            CP._submitLiveQueryReview($btn.closest('.cp-qa-card'), String($btn.attr('data-review-status') || ''));
-        });
-
-        CP.$qaAnswers.on('click', '.cp-qa-reason-btn', function () {
-            var $btn = $(this);
-            var reason = String($btn.attr('data-review-reason') || '');
-            if ($btn.hasClass('is-active')) {
-                reason = '';
-            }
-            CP._submitLiveQueryReview($btn.closest('.cp-qa-card'), 'down', reason);
         });
 
         CP.$qaSessionFeedbackSave.on('click', function () {
@@ -3134,6 +3213,8 @@
         CP.$qaSessionFeedbackStatus.text('');
         CP._qaLastQuestion  = '';
         CP._qaLastQuestionTime = 0;
+        CP._qaLastIntent = '';
+        CP._qaLastIntentTime = 0;
         CP._setScribeRecordingUi(true, 'Rec');
         CP.$sessionTimer.prop('hidden', false).text('0:00');
 
@@ -3239,6 +3320,37 @@
      * from the Speech API's rolling-window re-emit behaviour.               */
     CP._qaLastQuestion     = '';
     CP._qaLastQuestionTime = 0;
+    CP._qaLastIntent       = '';
+    CP._qaLastIntentTime   = 0;
+
+    CP._normalizeLiveQuestion = function (question) {
+        var q = String(question || '')
+            .replace(/\s+/g, ' ')
+            .replace(/^(?:and\s+)?(?:can you|could you|please|ask|tell me|look up)\s+/i, '')
+            .replace(/[.?!\s,]+$/g, '')
+            .trim();
+        if (/^(?:what|why|how|who|when|where|which)$/i.test(q)) {
+            return '';
+        }
+        if (/^(?:allergies?|medications?|meds?|labs?|vitals?|problems?)$/i.test(q)) {
+            q = 'What ' + q.toLowerCase() + ' are documented in the chart';
+        }
+        if (q.length < 8) {
+            return '';
+        }
+        return q;
+    };
+
+    CP._liveQuestionIntent = function (question) {
+        var q = String(question || '').toLowerCase();
+        if (/\ballerg(?:y|ies|ic)\b/.test(q)) { return 'allergies'; }
+        if (/\b(?:medication|medications|medicine|meds|drug|drugs|dose|doses)\b/.test(q)) { return 'medications'; }
+        if (/\b(?:lab|labs|a1c|glucose|cholesterol|creatinine|potassium|sodium|inr|cbc)\b/.test(q)) { return 'labs'; }
+        if (/\b(?:vital|vitals|blood pressure|bp|pulse|heart rate|weight|height)\b/.test(q)) { return 'vitals'; }
+        if (/\b(?:problem|problems|diagnosis|diagnoses|condition|conditions)\b/.test(q)) { return 'problems'; }
+        if (/\b(?:smok|tobacco|alcohol|drug use|social)\b/.test(q)) { return 'social_history'; }
+        return q.replace(/[^a-z0-9]+/g, ' ').trim().split(' ').slice(0, 6).join('_');
+    };
 
     CP._detectAndAnswerQuestion = function (text) {
         if (!text || !CP._activeRecordingSessionId || !CP._voiceScribeEnabled) { return; }
@@ -3267,19 +3379,24 @@
                 afterWake = $.trim(boundaryMatch[1]);
             }
             afterWake = afterWake.replace(/[.?!\s,]+$/, '');
-            if (afterWake.length >= 8) {
-                question = afterWake;
+            question = CP._normalizeLiveQuestion(afterWake);
+            if (question) {
+                afterWake = question;
             }
         }
         if (!question) {
             /* Fallback: extract sentences ending with '?' */
             var sentences = rawText.match(/[^.!?]*\?/g);
             if (!sentences || sentences.length === 0) { return; }
-            question = $.trim(sentences[sentences.length - 1]);
+            question = CP._normalizeLiveQuestion(sentences[sentences.length - 1]);
         }
         if (!question) { return; }
-        /* Dedupe: skip if same question within 30 s */
+        var intent = CP._liveQuestionIntent(question);
         var now = Date.now();
+        if (intent && intent === CP._qaLastIntent && (now - CP._qaLastIntentTime) < 45000) { return; }
+        CP._qaLastIntent = intent;
+        CP._qaLastIntentTime = now;
+        /* Dedupe: skip if same question within 30 s */
         if (question === CP._qaLastQuestion && (now - CP._qaLastQuestionTime) < 30000) { return; }
         CP._qaLastQuestion     = question;
         CP._qaLastQuestionTime = now;
@@ -3753,6 +3870,171 @@
         return String(value || '').replace(/^get_/, '').replace(/_/g, ' ');
     };
 
+    CP._formatLiveQueryAnswer = function (value) {
+        var raw = String(value || '').trim();
+        if (!raw) { return ''; }
+        var lines = raw
+            .replace(/\*\*/g, '')
+            .replace(/__/g, '')
+            .split(/\r?\n+/)
+            .map(function (line) { return $.trim(line); })
+            .filter(function (line) {
+                return line && !/^\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?$/.test(line);
+            })
+            .map(function (line) {
+                if (line.indexOf('|') === -1) { return line; }
+                return line
+                    .replace(/^\|+|\|+$/g, '')
+                    .split('|')
+                    .map(function (part) { return $.trim(part); })
+                    .filter(function (part) { return part && !/^[-:\s]+$/.test(part); })
+                    .join('; ');
+            });
+        return $.trim(lines.join(' '))
+            .replace(/\s{2,}/g, ' ')
+            .replace(/\s+([,.;:])/g, '$1');
+    };
+
+    CP._SOURCE_KIND_LABELS = {
+        chart: 'Chart',
+        pdf: 'PDF',
+        transcript: 'Transcript',
+        guideline: 'Guideline',
+        unknown: 'Source'
+    };
+
+    CP._sourceKindFromLabel = function (value) {
+        var text = String(value || '').toLowerCase();
+        if (!text) { return 'unknown'; }
+        if (text.indexOf('transcript') !== -1 || text.indexOf('scribe') !== -1 || text.indexOf('session') !== -1) {
+            return 'transcript';
+        }
+        if (text.indexOf('.pdf') !== -1 || text.indexOf('pdf') !== -1 || text.indexOf('document') !== -1 || text.indexOf('upload') !== -1) {
+            return 'pdf';
+        }
+        if (text.indexOf('guideline') !== -1 || text.indexOf('reminder') !== -1 || text.indexOf('rule') !== -1) {
+            return 'guideline';
+        }
+        return 'chart';
+    };
+
+    CP._appendProofChip = function ($row, kind, label) {
+        var safeKind = CP._SOURCE_KIND_LABELS[kind] ? kind : 'unknown';
+        var kindLabel = CP._SOURCE_KIND_LABELS[safeKind] || CP._SOURCE_KIND_LABELS.unknown;
+        var cleanLabel = String(label || kindLabel).trim();
+        var text = cleanLabel.toLowerCase() === kindLabel.toLowerCase()
+            ? kindLabel
+            : kindLabel + ': ' + cleanLabel;
+        var $chip = $('<span class="cp-proof-chip"></span>')
+            .addClass('cp-proof-chip--' + safeKind)
+            .attr('data-source-kind', safeKind)
+            .text(text);
+        $row.append($chip);
+        return $chip;
+    };
+
+    CP._buildProofRow = function (kind, title, body) {
+        return $('<div class="cp-proof-row"></div>')
+            .attr('data-source-kind', kind || 'unknown')
+            .append($('<div class="cp-proof-row-title"></div>').text(title || 'Evidence'))
+            .append($('<div class="cp-proof-row-body"></div>').text(body || ''));
+    };
+
+    CP._insightKindLabel = function (kind) {
+        var labels = {
+            chart_update: 'Chart update',
+            medication_check: 'Medication check',
+            follow_up_question: 'Ask patient',
+            red_flag: 'Red flag',
+            patient_education: 'Patient education'
+        };
+        return labels[kind] || String(kind || 'Insight').replace(/_/g, ' ');
+    };
+
+    CP._chartDestinationForCategory = function (category, section, anchor) {
+        var key = String(category || '').toLowerCase();
+        var map = {
+            problem:    { label: 'Problems',    section: 'stats',  anchor: 'medical_problem_ps_expand' },
+            medication: { label: 'Medications', section: 'stats',  anchor: 'medication_ps_expand' },
+            allergy:    { label: 'Allergies',   section: 'stats',  anchor: 'allergy_ps_expand' },
+            note:       { label: 'Notes',       section: 'pnotes', anchor: 'pnotes_ps_expand' },
+            vital:      { label: 'Vitals',      section: 'stats',  anchor: 'vitals_ps_expand' }
+        };
+        var target = map[key] || {
+            label: key ? key.charAt(0).toUpperCase() + key.slice(1) : '',
+            section: section || '',
+            anchor: anchor || ''
+        };
+        if (section) { target.section = section; }
+        if (anchor) { target.anchor = anchor; }
+        target.category = key;
+        return target;
+    };
+
+    CP._refreshChartSection = function (section) {
+        var loader = typeof placeHtml === 'function'
+            ? placeHtml
+            : (typeof window.placeHtml === 'function' ? window.placeHtml : null);
+        if (!loader) { return null; }
+        try {
+            if (section === 'stats') {
+                return loader('stats.php', 'stats_div', true);
+            }
+            if (section === 'pnotes') {
+                return loader('pnotes_fragment.php', 'pnotes_ps_expand');
+            }
+        } catch (e) {
+            console.warn('[copilot chart-link] refresh failed', e);
+        }
+        return null;
+    };
+
+    CP._scrollToChartAnchor = function (anchorId) {
+        var el = document.getElementById(anchorId);
+        if (!el) { return; }
+        if (typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        el.classList.add('cp-chart-anchor-flash');
+        setTimeout(function () { el.classList.remove('cp-chart-anchor-flash'); }, 1800);
+    };
+
+    CP._focusChartDestination = function (category, section, anchor) {
+        var target = CP._chartDestinationForCategory(category, section, anchor);
+        var scroll = function () {
+            if (target.anchor) { CP._scrollToChartAnchor(target.anchor); }
+        };
+        var refresh = target.section ? CP._refreshChartSection(target.section) : null;
+        if (refresh && typeof refresh.then === 'function') {
+            refresh.then(function () { setTimeout(scroll, 150); });
+        } else {
+            setTimeout(scroll, 450);
+        }
+    };
+
+    CP._setInsightWriteback = function ($li, state, message, target) {
+        if (!$li || !$li.length) { return; }
+        var $bar = $li.find('.cp-writeback-bar').first();
+        if (!$bar.length) { return; }
+        var safeState = ['ready', 'writing', 'written', 'review', 'failed'].indexOf(state) === -1 ? 'ready' : state;
+        $bar
+            .removeClass('cp-writeback-bar--ready cp-writeback-bar--writing cp-writeback-bar--written cp-writeback-bar--review cp-writeback-bar--failed')
+            .addClass('cp-writeback-bar--' + safeState)
+            .prop('hidden', false);
+        $bar.find('.cp-writeback-message').text(message || '');
+        var $btn = $bar.find('.cp-chart-link-btn');
+        if (safeState === 'written' && target && target.anchor) {
+            $btn
+                .prop('hidden', false)
+                .off('click')
+                .on('click', function () {
+                    CP._focusChartDestination(target.category, target.section, target.anchor);
+                });
+        } else {
+            $btn.prop('hidden', true).off('click');
+        }
+    };
+
     CP._buildLiveQueryStatus = function (record) {
         // Loading state (placeholder card before the LLM responds): suppress
         // the badge entirely. The previous behaviour treated the synthetic
@@ -3777,7 +4059,7 @@
         var $card = selector ? CP.$qaAnswers.find(selector).first() : $();
 
         if (!$card.length) {
-            $card = $('<article class="cp-qa-card"><div class="cp-qa-card-head"><p class="cp-qa-question"></p><span class="cp-qa-status"></span></div><div class="cp-qa-body"></div><div class="cp-qa-footer"><div class="cp-qa-feedback"><span class="cp-qa-feedback-label">Doctor review</span><button type="button" class="cp-qa-thumb" data-review-status="up">Helpful</button><button type="button" class="cp-qa-thumb" data-review-status="down">Needs work</button></div><div class="cp-qa-meta"></div></div><div class="cp-qa-reason-row" hidden><button type="button" class="cp-qa-reason-btn" data-review-reason="missed_chart_data">Missed chart data</button><button type="button" class="cp-qa-reason-btn" data-review-reason="not_accurate">Not accurate</button><button type="button" class="cp-qa-reason-btn" data-review-reason="too_vague">Too vague</button><button type="button" class="cp-qa-reason-btn" data-review-reason="not_useful">Not useful</button></div><p class="cp-qa-review-note" hidden></p></article>');
+            $card = $('<article class="cp-qa-card"><div class="cp-qa-card-head"><div class="cp-qa-title-stack"><span class="cp-qa-label">Chart question</span><p class="cp-qa-question"></p></div><span class="cp-qa-status"></span></div><div class="cp-qa-body"></div><div class="cp-qa-footer"><div class="cp-qa-meta"></div></div></article>');
             CP.$qaAnswers.prepend($card);
         }
 
@@ -3787,23 +4069,28 @@
         $card.attr('data-cost-usd', (typeof record.cost_usd === 'number' && isFinite(record.cost_usd)) ? String(record.cost_usd) : '');
         $card.attr('data-used-fallback', record.used_fallback === true ? '1' : '0');
         $card.attr('data-confidence', String(record.confidence || 0));
-        $card.find('.cp-qa-question').text('Q: ' + String(record.question || ''));
+        $card.find('.cp-qa-question').text(String(record.question || ''));
 
         var status = CP._buildLiveQueryStatus(record);
         $card.find('.cp-qa-status').attr('class', status.cls).text(status.label);
 
         var $body = $card.find('.cp-qa-body').empty();
         if (record.answer) {
-            $body.append($('<p class="cp-qa-answer"></p>').text('A: ' + String(record.answer || '')));
+            $body.append($('<p class="cp-qa-answer"></p>').text(CP._formatLiveQueryAnswer(record.answer)));
         }
         if (Array.isArray(record.source_domains) && record.source_domains.length) {
-            var $sourceRow = $('<div class="cp-qa-source-row"></div>');
+            var $sourceRow = $('<div class="cp-proof-chips cp-qa-source-row" aria-label="Answer evidence"></div>');
+            var proofLabels = [];
             record.source_domains.forEach(function (domain) {
-                $('<span class="cp-qa-source-pill"></span>')
-                    .text(CP._formatLiveQueryDomain(domain))
-                    .appendTo($sourceRow);
+                var label = CP._formatLiveQueryDomain(domain);
+                proofLabels.push(label);
+                CP._appendProofChip($sourceRow, CP._sourceKindFromLabel(domain), label);
             });
             $body.append($sourceRow);
+            $body.append(
+                $('<div class="cp-proof-chain" aria-label="Answer proof"></div>')
+                    .append(CP._buildProofRow('chart', 'Checked', proofLabels.join(', ')))
+            );
         }
         if (record.used_fallback === true || Number(record.confidence || 0) < 0.5) {
             $body.append($('<p class="cp-qa-low-confidence"></p>').text('This answer may need a quick doctor review before relying on it.'));
@@ -3818,35 +4105,12 @@
         if (typeof record.cost_usd === 'number' && isFinite(record.cost_usd)) {
             metaBits.push(CP._formatUsd(record.cost_usd));
         }
-        $card.find('.cp-qa-meta').text(metaBits.join('  |  '));
+        $card.find('.cp-qa-meta').text(metaBits.join(' | '));
+        $card.find('.cp-qa-footer').prop('hidden', metaBits.length === 0);
 
-        $card.removeClass('cp-qa-card--fallback cp-qa-card--reviewed-up cp-qa-card--reviewed-down');
+        $card.removeClass('cp-qa-card--fallback');
         if (record.used_fallback === true || Number(record.confidence || 0) < 0.5) {
             $card.addClass('cp-qa-card--fallback');
-        }
-        if (record.review_status === 'up') {
-            $card.addClass('cp-qa-card--reviewed-up');
-        } else if (record.review_status === 'down') {
-            $card.addClass('cp-qa-card--reviewed-down');
-        }
-
-        $card.find('.cp-qa-thumb').removeClass('is-active').attr('aria-pressed', 'false');
-        if (record.review_status === 'up' || record.review_status === 'down') {
-            $card.find('.cp-qa-thumb[data-review-status="' + record.review_status + '"]').addClass('is-active').attr('aria-pressed', 'true');
-        }
-
-        var $reasonRow = $card.find('.cp-qa-reason-row');
-        $reasonRow.prop('hidden', record.review_status !== 'down');
-        $reasonRow.find('.cp-qa-reason-btn').removeClass('is-active').attr('aria-pressed', 'false');
-        if (record.review_reason) {
-            $reasonRow.find('.cp-qa-reason-btn[data-review-reason="' + record.review_reason + '"]').addClass('is-active').attr('aria-pressed', 'true');
-        }
-
-        var $reviewNote = $card.find('.cp-qa-review-note');
-        if (record.review_note) {
-            $reviewNote.text('Doctor note: ' + record.review_note).prop('hidden', false);
-        } else {
-            $reviewNote.text('').prop('hidden', true);
         }
 
         CP.$liveQaSection.prop('hidden', false);
@@ -3873,57 +4137,13 @@
             return;
         }
 
-        var reviewed = CP.$qaAnswers.find('.cp-qa-thumb.is-active').closest('.cp-qa-card').length;
-        var pending = Math.max(total - reviewed, 0);
         CP.$liveQaMeta.empty();
         $('<span class="cp-live-qa-chip"></span>').text(total + ' answers').appendTo(CP.$liveQaMeta);
         if (CP._liveQaReviewMode) {
-            $('<span class="cp-live-qa-chip cp-live-qa-chip--review"></span>').text(pending + ' awaiting review').appendTo(CP.$liveQaMeta);
             CP.$qaSessionFeedback.prop('hidden', false);
         } else {
             CP.$qaSessionFeedback.prop('hidden', true);
         }
-    };
-
-    CP._submitLiveQueryReview = function ($card, reviewStatus, reviewReason) {
-        if (!$card || !$card.length) { return; }
-        var eventId = String($card.attr('data-live-query-event-id') || '');
-        var sessionId = String($card.attr('data-session-id') || CP._liveQaReviewSessionId || CP._activeRecordingSessionId || '');
-        if (!eventId || !sessionId || !reviewStatus) { return; }
-
-        $.post(CP.ajaxUrl, {
-            csrf_token_form: CP.csrf,
-            action: 'live_query_review',
-            pid: CP.pid,
-            session_id: sessionId,
-            live_query_event_id: eventId,
-            review_status: reviewStatus,
-            review_reason: reviewReason || ''
-        }).done(function (resp) {
-            if (!resp || !resp.ok) { return; }
-            var existingSourceDomains = $card.find('.cp-qa-source-pill').map(function () {
-                return String($(this).text() || '').toLowerCase().replace(/\s+/g, '_');
-            }).get();
-            CP._upsertLiveQueryCard({
-                live_query_event_id: eventId,
-                session_id: sessionId,
-                question: $card.find('.cp-qa-question').text().replace(/^Q:\s*/, ''),
-                answer: $card.find('.cp-qa-answer').text().replace(/^A:\s*/, ''),
-                source_domains: existingSourceDomains,
-                confidence: parseFloat(String($card.attr('data-confidence') || '0')) || 0,
-                used_fallback: String($card.attr('data-used-fallback') || '') === '1',
-                model_id: String($card.attr('data-model-id') || ''),
-                cost_usd: (function () {
-                    var raw = String($card.attr('data-cost-usd') || '');
-                    var value = parseFloat(raw);
-                    return isFinite(value) ? value : null;
-                })(),
-                review_status: reviewStatus,
-                review_reason: resp.review_reason || reviewReason || null,
-                review_note: null,
-                trace_metadata: null
-            });
-        });
     };
 
     CP._enterLiveQaReviewMode = function (sessionId) {
@@ -4009,16 +4229,35 @@
         if (ins.review_status === 'dismissed') { statusClass = ' cp-insight-item--dismissed'; }
 
         var kind = ins.kind || 'chart_update';
+        var kindClass = String(kind).replace(/[^a-z0-9_-]/gi, '_');
         var helpText = CP._INSIGHT_HELP_TEXT[kind] || CP._INSIGHT_HELP_TEXT['chart_update'];
+        var category = String(ins.chart_target_category || '');
+        var destination = CP._chartDestinationForCategory(category);
+        var hasDestination = !!(category && destination.label);
 
-        var $li = $('<li class="cp-insight-item' + statusClass + '" data-insight-id="' + ins.insight_event_id + '"></li>');
-        var $kind = $('<span class="cp-insight-kind cp-insight-kind--' + kind + '"></span>').text(kind);
+        var $li = $('<li class="cp-insight-item' + statusClass + '" data-insight-id="' + ins.insight_event_id + '"></li>')
+            .addClass('cp-insight-item--' + kindClass)
+            .attr('data-chart-target-category', category);
+        var $main = $('<div class="cp-insight-main"></div>');
+        var $head = $('<div class="cp-insight-head"></div>');
+        var $kindWrap = $('<div></div>');
+        var $kind = $('<span class="cp-insight-kind cp-insight-kind--' + kindClass + '"></span>').text(CP._insightKindLabel(kind));
         var $help = $('<button type="button" class="cp-insight-help" aria-label="What do these buttons do?">?</button>')
             .attr('data-tooltip', helpText);
-        var categoryLabel = {'problem': '→ Problems', 'medication': '→ Medications', 'allergy': '→ Allergies', 'note': '→ Notes'}[ins.chart_target_category] || '';
-        var $dest = $('<span class="cp-insight-dest"></span>').text(categoryLabel);
+        var $dest = $('<span class="cp-insight-dest"></span>').text(hasDestination ? ('Writes to ' + destination.label) : '');
         var $text  = $('<p class="cp-insight-text"></p>').text(ins.text || '');
-        var $quote = $('<p class="cp-insight-quote"></p>').text('“' + (ins.quote || '') + '”');
+        var $chips = $('<div class="cp-proof-chips cp-insight-chip-row" aria-label="Insight evidence"></div>');
+        CP._appendProofChip($chips, 'transcript', 'Transcript');
+        if (hasDestination) {
+            CP._appendProofChip($chips, 'chart', destination.label);
+        }
+        var $proof = $('<div class="cp-proof-chain" aria-label="Insight proof"></div>');
+        if (ins.quote) {
+            $proof.append(CP._buildProofRow('transcript', 'Transcript', '"' + String(ins.quote || '') + '"'));
+        }
+        if (hasDestination) {
+            $proof.append(CP._buildProofRow('chart', 'Chart target', 'Doctor approval writes this update to ' + destination.label + '.'));
+        }
         var $actions = $('<div class="cp-insight-actions"></div>');
         var $accept  = $('<button type="button" class="cp-insight-accept">Accept</button>');
         var $edit    = $('<button type="button" class="cp-insight-edit">Edit</button>');
@@ -4026,30 +4265,50 @@
         var $status  = $('<span class="cp-insight-status" aria-live="polite"></span>');
         var $editArea = $('<div class="cp-insight-edit-area"><textarea></textarea><button type="button" class="cp-insight-save-btn">Save edit</button></div>');
         var $editTextarea = $editArea.find('textarea');
+        var $writeback = $('<div class="cp-writeback-bar cp-writeback-bar--ready"><span class="cp-writeback-message"></span><button type="button" class="cp-chart-link-btn" hidden>View in chart</button></div>');
         $editTextarea.val(ins.edited_text || ins.text || '');
 
         $accept.on('click',  function () {
             console.info('[copilot insight-review] click', { kind: kind, status: 'accepted', insight_id: ins.insight_event_id });
-            CP._voiceReview(ins.insight_event_id, 'accepted', null, $li, $status, kind);
+            CP._voiceReview(ins.insight_event_id, 'accepted', null, $li, $status, kind, category);
         });
         $dismiss.on('click', function () {
             console.info('[copilot insight-review] click', { kind: kind, status: 'dismissed', insight_id: ins.insight_event_id });
-            CP._voiceReview(ins.insight_event_id, 'dismissed', null, $li, $status, kind);
+            CP._voiceReview(ins.insight_event_id, 'dismissed', null, $li, $status, kind, category);
         });
         $edit.on('click', function () { $editArea.toggleClass('cp-insight-edit-area--open'); });
         $editArea.find('.cp-insight-save-btn').on('click', function () {
             var edited = String($editTextarea.val() || '').trim();
             if (!edited) { return; }
             console.info('[copilot insight-review] click', { kind: kind, status: 'edited', insight_id: ins.insight_event_id, edit_len: edited.length });
-            CP._voiceReview(ins.insight_event_id, 'edited', edited, $li, $status, kind);
+            CP._voiceReview(ins.insight_event_id, 'edited', edited, $li, $status, kind, category);
         });
 
         $actions.append($accept, $edit, $dismiss, $status);
-        $li.append($kind, $help, $dest, $text, $quote, $actions, $editArea);
+        $kindWrap.append($kind, $help);
+        $head.append($kindWrap);
+        if (hasDestination) {
+            $head.append($dest);
+        }
+        $main.append($head, $text, $chips);
+        if ($proof.children().length) {
+            $main.append($proof);
+        }
+        $main.append($actions, $editArea, $writeback);
+        $li.append($main);
+        if (hasDestination) {
+            if (ins.review_status === 'accepted' || ins.review_status === 'edited') {
+                CP._setInsightWriteback($li, 'written', 'Written to ' + destination.label + '.', destination);
+            } else {
+                CP._setInsightWriteback($li, 'ready', 'Ready to write to ' + destination.label + '.', destination);
+            }
+        } else {
+            $writeback.prop('hidden', true);
+        }
         return $li;
     };
 
-    CP._voiceReview = function (insightEventId, reviewStatus, editedText, $li, $status, kind) {
+    CP._voiceReview = function (insightEventId, reviewStatus, editedText, $li, $status, kind, chartTargetCategory) {
         var data = {
             csrf_token_form:  CP.csrf,
             action:           'session_record_review',
@@ -4063,39 +4322,59 @@
         if ($status && $status.length) {
             $status.removeClass('cp-insight-status--ok cp-insight-status--err').text('Saving…');
         }
+        var initialTarget = CP._chartDestinationForCategory(chartTargetCategory);
+        var expectsChartWrite = (reviewStatus === 'accepted' || reviewStatus === 'edited') && !!initialTarget.label;
+        if (expectsChartWrite) {
+            CP._setInsightWriteback($li, 'writing', 'Writing to ' + initialTarget.label + '...', initialTarget);
+        }
         $.post(CP.ajaxUrl, data).done(function (resp) {
             console.info('[copilot insight-review] response', { status: reviewStatus, insight_id: insightEventId, ok: !!(resp && resp.ok), chart_section: resp && resp.chart_section, error_code: resp && resp.error_code });
             if (resp && resp.ok) {
+                var responseCategory = resp.chart_target_category || chartTargetCategory;
+                var responseTarget = CP._chartDestinationForCategory(responseCategory, resp.chart_section, resp.chart_anchor);
+                var chartStatus = resp.chart_write_status || '';
                 if ($status && $status.length) {
-                    $status.addClass('cp-insight-status--ok').text('Saved ✓');
+                    if (resp.chart_section) {
+                        $status.addClass('cp-insight-status--ok').text(chartStatus === 'duplicate' ? 'Already saved' : 'Written');
+                    } else if (reviewStatus === 'dismissed') {
+                        $status.addClass('cp-insight-status--ok').text('Dismissed');
+                    } else {
+                        $status.addClass('cp-insight-status--ok').text('Reviewed');
+                    }
                 }
                 if ($li) {
-                    if (reviewStatus === 'accepted' || reviewStatus === 'dismissed') {
-                        // Fade out the card after the user has had time to see the status flash.
+                    $li.removeClass('cp-insight-item--accepted cp-insight-item--edited cp-insight-item--dismissed');
+                    if (reviewStatus === 'accepted') {
+                        $li.addClass('cp-insight-item--accepted');
+                    } else if (reviewStatus === 'edited') {
+                        $li.addClass('cp-insight-item--edited');
+                    } else if (reviewStatus === 'dismissed') {
+                        $li.addClass('cp-insight-item--dismissed');
                         setTimeout(function () {
                             $li.css({'transition': 'opacity 400ms, transform 400ms', 'opacity': '0', 'transform': 'translateX(20px)'});
                             setTimeout(function () { $li.remove(); }, 420);
                         }, 700);
-                    } else if (reviewStatus === 'edited') {
-                        $li.removeClass('cp-insight-item--accepted cp-insight-item--edited cp-insight-item--dismissed');
-                        $li.addClass('cp-insight-item--edited');
                     }
                 }
-                // Refresh the chart section if a chart write happened
-                if (resp.chart_section === 'stats') {
+                if (resp.chart_section && responseTarget.label) {
+                    CP._setInsightWriteback(
+                        $li,
+                        'written',
+                        (chartStatus === 'duplicate' ? 'Already in ' : 'Written to ') + responseTarget.label + '.',
+                        responseTarget
+                    );
                     setTimeout(function () {
-                        if (typeof placeHtml === 'function') { placeHtml('stats.php', 'stats_div', true); }
-                        else if (typeof window.placeHtml === 'function') { window.placeHtml('stats.php', 'stats_div', true); }
-                    }, 500);
-                } else if (resp.chart_section === 'pnotes') {
-                    setTimeout(function () {
-                        if (typeof placeHtml === 'function') { placeHtml('pnotes_fragment.php', 'pnotes_ps_expand'); }
-                        else if (typeof window.placeHtml === 'function') { window.placeHtml('pnotes_fragment.php', 'pnotes_ps_expand'); }
-                    }, 500);
+                        CP._refreshChartSection(resp.chart_section);
+                    }, 350);
+                } else if (expectsChartWrite) {
+                    CP._setInsightWriteback($li, 'review', 'Reviewed; chart unchanged.', initialTarget);
                 }
             } else if ($status && $status.length) {
                 var msg = (resp && (resp.error || resp.error_code)) || 'unknown';
                 $status.addClass('cp-insight-status--err').text('Failed: ' + msg);
+                if (expectsChartWrite) {
+                    CP._setInsightWriteback($li, 'failed', 'Chart write failed: ' + msg, initialTarget);
+                }
             }
         }).fail(function (xhr, textStatus, errorThrown) {
             console.warn('[copilot insight-review] POST failed', { status: xhr && xhr.status, statusText: xhr && xhr.statusText, textStatus: textStatus, error: errorThrown });
@@ -4112,6 +4391,9 @@
                     }
                 }
                 $status.addClass('cp-insight-status--err').text('Failed: ' + httpMsg);
+                if (expectsChartWrite) {
+                    CP._setInsightWriteback($li, 'failed', 'Chart write failed: ' + httpMsg, initialTarget);
+                }
             }
         });
     };
@@ -4612,12 +4894,6 @@
         CP._renderFreshness(data.generated_at_utc || '');
         CP._renderConfidence(data.confidence_signal || null, CP.$confidenceBadge, status, !!data.used_fallback);
         CP._renderTraceMeta(data.trace_metadata || null);
-        CP._renderAnswerActions(CP.$briefingText, {
-            traceId: CP._traceIdFromMetadata(data.trace_metadata || null),
-            surface: 'briefing',
-            copyText: function () { return CP._collectBriefingCopyText(); },
-            allowRegenerate: true
-        });
     };
 
     /* ── Action Lists (patient questions + clinician chart-update prompts) ─── */
@@ -5050,12 +5326,6 @@
                 .appendTo($bubble);
         }
 
-        CP._renderAnswerActions($bubble, {
-            traceId: traceId,
-            surface: 'clarify',
-            copyText: function () { return data.answer || ''; },
-            allowRegenerate: false
-        });
     };
 
     CP._normalizeClarifyActions = function (items) {
@@ -5179,9 +5449,13 @@
             $pill = pillTemplate && pillTemplate.content && pillTemplate.content.firstElementChild
                 ? $(pillTemplate.content.firstElementChild.cloneNode(true))
                 : $('<button type="button" class="cp-source-pill mono">');
+            var kind = CP._sourceKindFromLabel(label);
+            var kindLabel = CP._SOURCE_KIND_LABELS[kind] || CP._SOURCE_KIND_LABELS.unknown;
             $pill
-                .text('↗ ' + label)
+                .addClass('cp-source-pill--' + kind)
+                .text(kindLabel + ': ' + label)
                 .attr('data-source-name', label)
+                .attr('data-source-kind', kind)
                 .attr('aria-label', 'Show source ' + label)
                 .on('click', function () { CP._focusSourcePanelPill(label); });
             $row.append($pill);
@@ -5233,97 +5507,6 @@
         return /^[a-f0-9]{32}$/.test(traceId) ? traceId : '';
     };
 
-    CP._renderAnswerActions = function ($host, opts) {
-        var traceId = opts && opts.traceId ? String(opts.traceId) : '';
-        var surface = opts && opts.surface ? String(opts.surface) : 'answer';
-        var allowRegenerate = !!(opts && opts.allowRegenerate);
-        var copyTextFn = opts && typeof opts.copyText === 'function' ? opts.copyText : function () { return ''; };
-        var $row = $('<div class="cp-answer-actions">')
-            .attr('data-answer-surface', surface)
-            .data('copyTextFn', copyTextFn);
-
-        if (traceId) {
-            $row.attr('data-trace-id', traceId);
-            $('<button type="button" class="cp-answer-action-btn cp-answer-review-btn" data-outcome="helpful">')
-                .text('👍 Helpful')
-                .appendTo($row);
-            $('<button type="button" class="cp-answer-action-btn cp-answer-review-btn" data-outcome="not_helpful">')
-                .text('👎 Needs work')
-                .appendTo($row);
-        }
-
-        if (allowRegenerate) {
-            $('<button type="button" class="cp-answer-action-btn cp-answer-regenerate-btn">')
-                .text('↻ Regenerate')
-                .appendTo($row);
-        }
-
-        $('<button type="button" class="cp-answer-action-btn cp-answer-copy-btn">')
-            .text('📋 Copy')
-            .appendTo($row);
-        $('<span class="cp-answer-action-status" aria-live="polite">').appendTo($row);
-        $host.append($row);
-    };
-
-    CP._submitAnswerReview = function ($btn) {
-        var $row = $btn.closest('.cp-answer-actions');
-        var traceId = String($row.attr('data-trace-id') || '');
-        var outcome = String($btn.attr('data-outcome') || '');
-        if (!/^[a-f0-9]{32}$/.test(traceId)) {
-            return;
-        }
-        if (outcome !== 'helpful' && outcome !== 'not_helpful') {
-            return;
-        }
-
-        CP._setAnswerActionStatus($row, 'Saving…', '');
-        $row.find('.cp-answer-review-btn').prop('disabled', true);
-        $.post(CP.ajaxUrl, {
-            csrf_token_form: CP.csrf,
-            action: 'answer_review',
-            pid: CP.pid,
-            trace_id: traceId,
-            outcome: outcome
-        })
-        .done(function (resp) {
-            if (resp && resp.ok === true) {
-                $row.find('.cp-answer-review-btn').removeClass('is-active').attr('aria-pressed', 'false');
-                $btn.addClass('is-active').attr('aria-pressed', 'true');
-                $btn.text(outcome === 'helpful' ? '✓ Helpful' : '✓ Needs work');
-                CP._setAnswerActionStatus($row, resp.idempotent ? 'Saved' : 'Saved', 'ok');
-            } else {
-                CP._setAnswerActionStatus($row, 'Review not saved', 'err');
-            }
-        })
-        .fail(function (xhr) {
-            if (xhr && xhr.status === 400) {
-                CP._setAnswerActionStatus($row, '', '');
-                return;
-            }
-            CP._setAnswerActionStatus($row, 'Review not saved', 'err');
-        })
-        .always(function () {
-            $row.find('.cp-answer-review-btn').prop('disabled', false);
-        });
-    };
-
-    CP._copyAnswerFromActionRow = function ($btn) {
-        var $row = $btn.closest('.cp-answer-actions');
-        var copyTextFn = $row.data('copyTextFn');
-        var text = typeof copyTextFn === 'function' ? copyTextFn() : '';
-        if (!text) {
-            text = $row.closest('.cp-chat-bubble').find('.cp-chat-text').first().text();
-        }
-        CP._copyText(text || '')
-            .then(function () {
-                CP._setAnswerActionStatus($row, 'Copied!', 'ok');
-                window.setTimeout(function () { CP._setAnswerActionStatus($row, '', ''); }, 1000);
-            })
-            .catch(function () {
-                CP._setAnswerActionStatus($row, 'Copy failed', 'err');
-            });
-    };
-
     CP._copyText = function (text) {
         if (navigator.clipboard && navigator.clipboard.writeText) {
             return navigator.clipboard.writeText(text).catch(function () {
@@ -5349,30 +5532,6 @@
                 $textarea.remove();
             }
         });
-    };
-
-    CP._collectBriefingCopyText = function () {
-        var $clone = CP.$briefingText.clone();
-        $clone.find('.cp-answer-actions').remove();
-        return $.trim($clone.text());
-    };
-
-    CP._setAnswerActionStatus = function ($row, text, kind) {
-        var $status = $row.find('.cp-answer-action-status');
-        $status
-            .removeClass('cp-answer-action-status--ok cp-answer-action-status--err')
-            .text(text || '');
-        if (kind === 'ok') {
-            $status.addClass('cp-answer-action-status--ok');
-        } else if (kind === 'err') {
-            $status.addClass('cp-answer-action-status--err');
-        }
-    };
-
-    CP._regenerateBriefing = function ($btn) {
-        var $row = $btn.closest('.cp-answer-actions');
-        CP._setAnswerActionStatus($row, 'Regenerating…', '');
-        CP._startBriefing(true);
     };
 
     CP._generateClientSessionId = function () {
@@ -5800,6 +5959,14 @@
         return '$' + value.toFixed(4);
     };
 
+    CP._displayModelLabel = function (modelId) {
+        var model = String(modelId || '').trim();
+        if (model === 'provider-unavailable') {
+            return 'chart-only fallback';
+        }
+        return model || '–';
+    };
+
     CP._renderTraceMeta = function (traceMetadata) {
         if (!CP.$traceMeta || !CP.$traceMeta.length) { return; }
         if (!traceMetadata) {
@@ -5808,7 +5975,7 @@
             return;
         }
         CP._renderComposerFooter(traceMetadata);
-        var model = traceMetadata.model_id || '–';
+        var model = CP._displayModelLabel(traceMetadata.model_id);
         var cost = traceMetadata.estimated_cost_usd;
         var inputTokens = Number(traceMetadata.input_tokens || 0);
         var outputTokens = Number(traceMetadata.output_tokens || 0);
@@ -6405,28 +6572,11 @@
     };
 
     CP._renderBriefingSourcePills = function (traceMetadata) {
-        var names = CP._extractBriefingSourceNames(traceMetadata);
-        if (names.length === 0 && traceMetadata && traceMetadata.trace_id) {
-            names.push('Trace ' + String(traceMetadata.trace_id).slice(0, 8));
-        }
-        if (names.length === 0) {
-            names.push('Chart evidence');
-        }
-        CP._renderSourcePills(CP.$briefingText, names.slice(0, 8));
-        window.setTimeout(function () {
-            var refreshed = CP._extractBriefingSourceNames(traceMetadata);
-            var $actions;
-            var $row;
-            if (refreshed.length > 0) {
-                CP.$briefingText.find('> .cp-source-pills').remove();
-                CP._renderSourcePills(CP.$briefingText, refreshed.slice(0, 8));
-                $actions = CP.$briefingText.children('.cp-answer-actions').first();
-                $row = CP.$briefingText.children('.cp-source-pills').last();
-                if ($actions.length && $row.length) {
-                    $row.insertBefore($actions);
-                }
-            }
-        }, 1200);
+        /* The dedicated PDF Sources block is the briefing proof surface.
+         * Rendering the same trace/PDF/fact chips under the briefing made the
+         * drawer read as duplicate chart metadata. Keep source chips on Q&A
+         * answers, but leave the briefing itself uncluttered. */
+        CP.$briefingText.find('> .cp-source-pills').remove();
     };
 
     CP._extractBriefingSourceNames = function (traceMetadata) {

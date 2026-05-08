@@ -1197,6 +1197,9 @@ try {
                 $chartWriteSection = null;
                 $chartWriteStatus = null;
                 $chartWriteError = null;
+                $chartWriteCategory = null;
+                $chartWriteAnchor = null;
+                $chartWriteExternalId = null;
                 if ($ok && in_array($reviewStatus, ['accepted', 'edited'], true)) {
                     try {
                         $payload      = $voiceScribe->getInsightPayload($insightIdIn);
@@ -1206,6 +1209,7 @@ try {
                             : $pid;
                         if ($chartTarget !== null && is_string($chartTarget['category'] ?? null)) {
                             $category = $chartTarget['category'];
+                            $chartWriteCategory = $category;
                             // Generate a proper UUIDv4 as proposal_id (required by validateProposal).
                             $uuidBytes    = random_bytes(16);
                             $uuidBytes[6] = chr((ord($uuidBytes[6]) & 0x0f) | 0x40);
@@ -1230,11 +1234,20 @@ try {
                             $writer     = new \OpenEMR\ClinicalCoPilot\PostVisit\PostVisitChartWriter($auditSvc);
                             $writeResult = $writer->commitProposal($proposal, $userId);
                             $chartWriteStatus = is_string($writeResult['status'] ?? null) ? $writeResult['status'] : 'unknown';
+                            $chartWriteExternalId = is_string($writeResult['external_id'] ?? null) ? $writeResult['external_id'] : null;
                             // Set chart_section so JS knows which fragment to refresh.
                             if (in_array($chartWriteStatus, ['committed', 'duplicate'], true)) {
                                 $chartWriteSection = match ($category) {
                                     'problem', 'medication', 'allergy' => 'stats',
                                     'note' => 'pnotes',
+                                    default => null,
+                                };
+                                $chartWriteAnchor = match ($category) {
+                                    'problem' => 'medical_problem_ps_expand',
+                                    'medication' => 'medication_ps_expand',
+                                    'allergy' => 'allergy_ps_expand',
+                                    'note' => 'pnotes_ps_expand',
+                                    'vital' => 'vitals_ps_expand',
                                     default => null,
                                 };
                             } else {
@@ -1274,6 +1287,9 @@ try {
                     'edit_distance'    => $editDistance,
                     'chart_section'    => $chartWriteSection,
                     'chart_write_status' => $chartWriteStatus,
+                    'chart_target_category' => $chartWriteCategory,
+                    'chart_anchor'      => $chartWriteAnchor,
+                    'chart_write_external_id' => $chartWriteExternalId,
                     'error'            => $chartWriteError,
                 ]);
             } catch (\Throwable $e) {
