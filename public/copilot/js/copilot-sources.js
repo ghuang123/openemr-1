@@ -476,7 +476,10 @@
                     SourcesController._afterExtractSuccess();
                 } else {
                     SourcesController._afterExtractFailure(
-                        new Error('Extraction did not complete (server returned not-ok).')
+                        SourcesController._errorFromResponse(
+                            resp,
+                            'Extraction did not complete (server returned not-ok).'
+                        )
                     );
                 }
             }).catch(function (err) {
@@ -557,7 +560,10 @@
                 } else {
                     SourcesController._uploadInFlight = false;
                     SourcesController._afterUploadFailure(
-                        new Error('Upload did not complete (server returned not-ok).')
+                        SourcesController._errorFromResponse(
+                            resp,
+                            'Upload did not complete (server returned not-ok).'
+                        )
                     );
                 }
             }).catch(function (err) {
@@ -635,7 +641,10 @@
                     SourcesController._afterExtractSuccess();
                 } else {
                     SourcesController._afterUploadExtractFailure(
-                        new Error('Extraction did not complete (server returned not-ok).')
+                        SourcesController._errorFromResponse(
+                            extractResp,
+                            'Extraction did not complete (server returned not-ok).'
+                        )
                     );
                 }
             }).catch(function (err) {
@@ -827,6 +836,19 @@
                 && SourcesController.$root.classList.contains('cp-sources--inline'));
         },
 
+        _errorFromResponse: function (resp, fallbackMessage) {
+            var err = new Error(fallbackMessage);
+            if (resp && resp.error_code) {
+                err.code = String(resp.error_code);
+                err.serverMessage = String(resp.error || resp.message || '');
+                err.retryable = Boolean(resp.retryable);
+                if (resp.document_id !== undefined) {
+                    err.documentId = String(resp.document_id);
+                }
+            }
+            return err;
+        },
+
         _errorFromXhr: function (xhr, fallbackMessage) {
             var err = new Error(fallbackMessage);
             err.httpStatus = xhr.status;
@@ -859,11 +881,15 @@
                 ERR_UPLOAD_MISSING: 'Choose a PDF before uploading.',
                 ERR_PERMISSION_DENIED: 'You do not have document permission for this chart.',
                 ERR_ACTIVE_PATIENT_MISMATCH: 'Upload stopped: refresh this chart before attaching a source.',
+                ERR_CSRF_INVALID: 'Upload stopped: refresh this chart before attaching a source.',
                 ERR_PROVIDER_UNAVAILABLE: 'Extraction provider unavailable. Retry in a minute.',
                 ERR_UPLOAD_SAVE_FAILED: 'Upload failed: OpenEMR could not save the PDF.'
             };
             if (messages[code]) {
                 return messages[code];
+            }
+            if (err && err.serverMessage) {
+                return String(err.serverMessage);
             }
             if (err && err.message && /timed out/i.test(err.message)) {
                 return context === 'upload'
