@@ -98,6 +98,37 @@ final class SourceListServiceTest extends TestCase
         self::assertTrue($row['available']);
     }
 
+    public function testRetrievedEncryptedDocumentUsesDecryptedBytesForCacheLookup(): void
+    {
+        $filename = 'p30-bosco-a1c.pdf';
+        $plainBytes = "%PDF-1.4 decrypted lab bytes";
+        $encryptedAbs = $this->writeFixture('openemr-uuid', 'encrypted-drive-blob');
+        $hash = hash('sha256', $plainBytes);
+
+        $locator = new FakePatientDocumentLocator();
+        $locator->register(new PatientDocumentDescriptor(
+            documentId: 4243,
+            foreignId:  self::PID,
+            filename:   $filename,
+            absolutePath: $encryptedAbs,
+            uploadedAt: '2026-05-04 12:00:00',
+            mimetype: 'application/pdf',
+            encrypted: true,
+        ));
+        $locator->setDocumentBytes(4243, $plainBytes);
+
+        $cache = new InMemoryExtractionCache();
+        $cache->put($this->fakeFacts($hash, ExtractedFacts::DOC_TYPE_LAB_PDF, factCount: 5), pid: self::PID);
+
+        $service = new SourceListService($locator, $cache, new NullLogger());
+        $result = $service->build(self::PID);
+
+        self::assertSame(1, $result['retrieved_count']);
+        self::assertSame(0, $result['new_count']);
+        self::assertSame('retrieved', $result['sources'][0]['status']);
+        self::assertSame(5, $result['sources'][0]['fact_count']);
+    }
+
     public function testNewDocumentSurfacesAsNew(): void
     {
         $filename = 'p30-bosco-intake.pdf';

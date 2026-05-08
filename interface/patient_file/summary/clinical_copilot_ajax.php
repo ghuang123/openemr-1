@@ -1860,6 +1860,7 @@ try {
             break;
 
         case 'upload_source':
+            $uploadStartedAt = microtime(true);
             if (!AclMain::aclCheckCore('patients', 'docs')) {
                 copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
             }
@@ -1931,6 +1932,28 @@ try {
                     'doc_id'        => $documentId,
                     'filename_hash' => SourceListService::filenameHash($validated['name']),
                 ]);
+
+                $uploadObs = LangfuseObservabilityFactory::createFromEnvironment($logger);
+                /** @var array<string, mixed> $payload */
+                $payload = $uploadObs->trace(
+                    'w2.ajax.upload_source',
+                    static fn (): array => $payload,
+                    [
+                        'openemr.copilot.request_type'          => 'w2_upload_source',
+                        'openemr.copilot.pid_hash'              => SourceListService::pidHash($pid),
+                        'openemr.copilot.doc_id'                => $documentId,
+                        'openemr.copilot.upload.size_bytes'     => (int) $validated['size'],
+                        'openemr.copilot.upload.filename_hash'  => SourceListService::filenameHash($validated['name']),
+                        'openemr.copilot.upload.latency_ms'     => round((microtime(true) - $uploadStartedAt) * 1000.0, 2),
+                        'langfuse.user.id'                      => (string) $userId,
+                    ],
+                    0,
+                );
+                $traceId = $uploadObs->currentTraceId();
+                if ($traceId !== null && $traceId !== '') {
+                    header('X-Langfuse-Trace-Id: ' . $traceId);
+                    $payload['trace_id'] = $traceId;
+                }
 
                 echo json_encode($payload);
             } catch (SourceUploadValidationException $e) {

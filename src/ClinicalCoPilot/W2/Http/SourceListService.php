@@ -143,7 +143,7 @@ final class SourceListService
             ];
         }
 
-        $hash = $this->safeHashFile($descriptor->absolutePath);
+        $hash = $this->safeHashDescriptor($descriptor);
         if ($hash === null) {
             return $base + [
                 'status'    => 'new',
@@ -219,6 +219,15 @@ final class SourceListService
             return null;
         }
         return $hash === false ? null : $hash;
+    }
+
+    private function safeHashDescriptor(PatientDocumentDescriptor $descriptor): ?string
+    {
+        $bytes = $this->locator->readDocumentBytes($descriptor);
+        if (is_string($bytes) && $bytes !== '') {
+            return hash('sha256', $bytes);
+        }
+        return $this->safeHashFile($descriptor->absolutePath);
     }
 
     /**

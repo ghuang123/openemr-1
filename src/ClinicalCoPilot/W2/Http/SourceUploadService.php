@@ -133,8 +133,11 @@ final class SourceUploadService
             if (!$descriptor->fileExistsAndReadable()) {
                 continue;
             }
-            $existingHash = hash_file('sha256', $descriptor->absolutePath);
-            if ($existingHash !== false && hash_equals($sha256, $existingHash)) {
+            $existingBytes = $this->locator->readDocumentBytes($descriptor);
+            $existingHash = is_string($existingBytes) && $existingBytes !== ''
+                ? hash('sha256', $existingBytes)
+                : hash_file('sha256', $descriptor->absolutePath);
+            if (is_string($existingHash) && hash_equals($sha256, $existingHash)) {
                 return $descriptor;
             }
         }

@@ -110,14 +110,20 @@ class PatientDocumentLocator
         $foreignId = is_numeric($foreignIdRaw) ? (int) $foreignIdRaw : 0;
 
         /** @var mixed $filenameRaw */
-        $filenameRaw = $document->get_url_file();
-        $filename    = is_string($filenameRaw) ? $filenameRaw : '';
+        $filenameRaw = $document->get_name();
+        if (!is_string($filenameRaw) || trim($filenameRaw) === '') {
+            $filenameRaw = $document->get_url_file();
+        }
+        $filename = is_string($filenameRaw) ? $filenameRaw : '';
 
         /** @var mixed $uploadedRaw */
         $uploadedRaw = $document->get_date();
         $uploaded    = is_string($uploadedRaw) ? $uploadedRaw : '';
 
         $absolutePath = $this->resolveAbsolutePath($document);
+        /** @var mixed $mimetypeRaw */
+        $mimetypeRaw = $document->get_mimetype();
+        $mimetype    = is_string($mimetypeRaw) ? $mimetypeRaw : '';
 
         return new PatientDocumentDescriptor(
             documentId:   $documentId,
@@ -125,7 +131,41 @@ class PatientDocumentLocator
             filename:     $filename,
             absolutePath: $absolutePath,
             uploadedAt:   $uploaded,
+            mimetype:     $mimetype,
+            encrypted:    $document->is_encrypted(),
         );
+    }
+
+    /**
+     * Reads the logical document bytes, letting OpenEMR decrypt files saved with
+     * drive encryption enabled. Falls back to the resolved filesystem path for
+     * older seed fixtures and isolated tests that are not backed by `documents`.
+     */
+    public function readDocumentBytes(PatientDocumentDescriptor $descriptor): ?string
+    {
+        try {
+            $document = new Document($descriptor->documentId);
+            $loadedIdRaw = $document->get_id();
+            $loadedId = is_numeric($loadedIdRaw) ? (int) $loadedIdRaw : 0;
+            if ($loadedId === $descriptor->documentId) {
+                $data = $document->get_data(false);
+                if (is_string($data) && $data !== '') {
+                    return $data;
+                }
+            }
+        } catch (\Throwable) {
+            // Isolated tests use in-memory descriptors. For those, reading the
+            // descriptor path below is the intended behavior.
+        }
+
+        if ($descriptor->fileExistsAndReadable()) {
+            $data = file_get_contents($descriptor->absolutePath);
+            if (is_string($data) && $data !== '') {
+                return $data;
+            }
+        }
+
+        return null;
     }
 
     /**

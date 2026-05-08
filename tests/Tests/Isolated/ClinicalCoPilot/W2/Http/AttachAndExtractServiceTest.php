@@ -118,6 +118,38 @@ final class AttachAndExtractServiceTest extends TestCase
         self::assertSame(1, $fakeLlm->getCallCount());
     }
 
+    public function testEncryptedOpenEmrDocumentUsesDecryptedBytesForExtraction(): void
+    {
+        $encryptedPath = $this->writeFixture('openemr-uuid', 'encrypted-drive-blob');
+        $plainBytes = "%PDF-1.4\nLab result plaintext bytes\n%%EOF\n";
+
+        $locator = new FakePatientDocumentLocator();
+        $locator->register(new PatientDocumentDescriptor(
+            documentId: self::DOC_ID,
+            foreignId:  self::PID,
+            filename:   'uploaded-lab.pdf',
+            absolutePath: $encryptedPath,
+            uploadedAt: '2026-05-04 12:00:00',
+            mimetype: 'application/pdf',
+            encrypted: true,
+        ));
+        $locator->setDocumentBytes(self::DOC_ID, $plainBytes);
+
+        $fakeLlm = new FakeDocumentExtractorClient(payload: $this->validLabPdfPayload());
+        $cache   = new InMemoryExtractionCache();
+        $service = new AttachAndExtractService(
+            $locator,
+            $this->makeExtractor($fakeLlm, $cache),
+            new NullLogger(),
+        );
+
+        $result = $service->run(self::DOC_ID, self::PID, ExtractedFacts::DOC_TYPE_LAB_PDF);
+
+        self::assertSame(self::DOC_ID, $result['document_id']);
+        self::assertSame($plainBytes, $fakeLlm->getLastDocumentBytes());
+        self::assertNotSame($encryptedPath, $fakeLlm->getLastFilePath());
+    }
+
     public function testCacheHitOnSecondCall(): void
     {
         // Same PDF bytes, but uploaded twice → two different document_ids.

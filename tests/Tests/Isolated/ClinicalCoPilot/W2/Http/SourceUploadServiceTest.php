@@ -102,6 +102,29 @@ final class SourceUploadServiceTest extends TestCase
         self::assertSame(30003, $duplicate->documentId);
     }
 
+    public function testDuplicateDetectionUsesDecryptedDocumentBytes(): void
+    {
+        $plainBytes = "%PDF-1.4\nexisting plaintext PDF\n%%EOF\n";
+        $encryptedPath = $this->writeText('openemr-uuid', 'encrypted-drive-blob');
+        $locator = new FakePatientDocumentLocator();
+        $locator->register(new PatientDocumentDescriptor(
+            documentId:   30003,
+            foreignId:    self::PID,
+            filename:     'existing.pdf',
+            absolutePath: $encryptedPath,
+            uploadedAt:   '2026-05-07 08:00:00',
+            mimetype:     'application/pdf',
+            encrypted:    true,
+        ));
+        $locator->setDocumentBytes(30003, $plainBytes);
+
+        $service = new SourceUploadService($locator);
+        $duplicate = $service->findDuplicateDocument(self::PID, hash('sha256', $plainBytes));
+
+        self::assertNotNull($duplicate);
+        self::assertSame(30003, $duplicate->documentId);
+    }
+
     public function testDuplicateDetectionSkipsUnavailableDocumentsSoReuploadCanRepair(): void
     {
         $path = $this->writePdf('new-copy.pdf');

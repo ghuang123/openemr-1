@@ -22,6 +22,8 @@ use OpenEMR\ClinicalCoPilot\Llm\ExtractFromDocumentResult;
 final class FakeDocumentExtractorClient implements DocumentExtractorClient
 {
     private int $callCount = 0;
+    private ?string $lastFilePath = null;
+    private ?string $lastDocumentBytes = null;
 
     /**
      * @param array<string, mixed> $payload
@@ -52,6 +54,16 @@ final class FakeDocumentExtractorClient implements DocumentExtractorClient
         return $this->callCount;
     }
 
+    public function getLastFilePath(): ?string
+    {
+        return $this->lastFilePath;
+    }
+
+    public function getLastDocumentBytes(): ?string
+    {
+        return $this->lastDocumentBytes;
+    }
+
     /**
      * @param array{name: string, strict: bool, schema: array<string, mixed>} $responseSchema
      */
@@ -65,6 +77,9 @@ final class FakeDocumentExtractorClient implements DocumentExtractorClient
             throw new CoPilotException('FakeDocumentExtractorClient: configured to throw');
         }
         $this->callCount++;
+        $this->lastFilePath = $filePath;
+        $bytes = file_get_contents($filePath);
+        $this->lastDocumentBytes = is_string($bytes) ? $bytes : null;
 
         return new ExtractFromDocumentResult(
             payload:      $this->payload,

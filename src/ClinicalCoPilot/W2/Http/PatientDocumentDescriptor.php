@@ -27,6 +27,8 @@ final readonly class PatientDocumentDescriptor
         public string $filename,
         public string $absolutePath,
         public string $uploadedAt,
+        public string $mimetype = '',
+        public bool $encrypted = false,
     ) {
     }
 

@@ -30,6 +30,9 @@ final class FakePatientDocumentLocator extends PatientDocumentLocator
     /** @var array<int, list<int>> */
     private array $idsByPid = [];
 
+    /** @var array<int, string> */
+    private array $bytesById = [];
+
     public function register(PatientDocumentDescriptor $descriptor): void
     {
         $this->byId[$descriptor->documentId] = $descriptor;
@@ -38,9 +41,26 @@ final class FakePatientDocumentLocator extends PatientDocumentLocator
         $this->idsByPid[$descriptor->foreignId] = $bucket;
     }
 
+    public function setDocumentBytes(int $documentId, string $bytes): void
+    {
+        $this->bytesById[$documentId] = $bytes;
+    }
+
     public function loadDescriptor(int $documentId): ?PatientDocumentDescriptor
     {
         return $this->byId[$documentId] ?? null;
+    }
+
+    public function readDocumentBytes(PatientDocumentDescriptor $descriptor): ?string
+    {
+        if (array_key_exists($descriptor->documentId, $this->bytesById)) {
+            return $this->bytesById[$descriptor->documentId];
+        }
+        if ($descriptor->fileExistsAndReadable()) {
+            $bytes = file_get_contents($descriptor->absolutePath);
+            return is_string($bytes) && $bytes !== '' ? $bytes : null;
+        }
+        return null;
     }
 
     /**
