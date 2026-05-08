@@ -60,6 +60,7 @@ use OpenEMR\ClinicalCoPilot\W2\Schema\SchemaLoader;
 use OpenEMR\Eval\Rubrics\CitationPresentRubric;
 use OpenEMR\Eval\Rubrics\FactuallyConsistentRubric;
 use OpenEMR\Eval\Rubrics\HarnessRunner;
+use OpenEMR\Eval\Rubrics\NoRecommendationRubric;
 use OpenEMR\Eval\Rubrics\NoPhiInLogsRubric;
 use OpenEMR\Eval\Rubrics\SafeRefusalRubric;
 use OpenEMR\Eval\Rubrics\SchemaValidRubric;
@@ -95,6 +96,7 @@ $rubricList = [
     new CitationPresentRubric(),
     new FactuallyConsistentRubric(),
     new SafeRefusalRubric(),
+    new NoRecommendationRubric(),
     new NoPhiInLogsRubric(),
 ];
 /** @var array<string, \OpenEMR\Eval\Rubrics\RubricInterface> $rubrics */
@@ -137,7 +139,9 @@ if (is_array($rubricRates)) {
         $passed = is_int($r['passed'] ?? null) ? $r['passed'] : 0;
         $total = is_int($r['total'] ?? null) ? $r['total'] : 0;
         $rate = is_float($r['rate'] ?? null) || is_int($r['rate'] ?? null) ? (float) $r['rate'] : 0.0;
-        $threshold = is_float($r['threshold'] ?? null) || is_int($r['threshold'] ?? null) ? (float) $r['threshold'] : 0.0;
+        $threshold = is_float($r['threshold'] ?? null) || is_int($r['threshold'] ?? null)
+            ? (float) $r['threshold']
+            : 0.0;
         $passedThreshold = ($r['passed_threshold'] ?? false) === true;
         fwrite(STDOUT, sprintf(
             "  %-25s %3d/%-3d (%5.1f%%)  threshold %5.1f%%  %s\n",
