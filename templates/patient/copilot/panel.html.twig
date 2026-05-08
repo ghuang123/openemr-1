@@ -4828,7 +4828,7 @@
                         try {
                             var data = JSON.parse(line.slice(6));
                             if (currentEvent === 'progress' && data.message) {
-                                CP._applyBackendProgress(data.message);
+                                CP._applyBackendProgress(data);
                                 CP._updateSessionBadge('loading', data.message);
                             } else if (currentEvent === 'result') {
                                 CP.briefingData = data;
@@ -6086,14 +6086,37 @@
         }
     };
 
-    CP._applyBackendProgress = function (message) {
-        var text = $.trim(String(message || ''));
+    CP._applyBackendProgress = function (payload) {
+        var data = (payload && typeof payload === 'object') ? payload : { message: payload };
+        var text = $.trim(String(data.message || ''));
         var lower = text.toLowerCase();
+        var stage = $.trim(String(data.stage || '')).toLowerCase();
+        var summary = $.trim(String(data.summary || ''));
         if (!text) { return; }
 
         CP._receivedBackendProgress = true;
         if (!CP._isChartSyncReady()) {
             CP._setChartSyncPill('syncing', '● Chart loading');
+        }
+
+        if (stage === 'session') {
+            CP._setLoadingDeluxeStep(0, text, 'Checking the Co-Pilot token and patient-chart access.');
+            return;
+        }
+
+        if (stage === 'evidence') {
+            CP._setLoadingDeluxeStep(1, text, summary || 'Assembling the chart data used for this briefing.');
+            return;
+        }
+
+        if (stage === 'safety' || stage === 'verification') {
+            CP._setLoadingDeluxeStep(2, text, 'Confirming the evidence can support a safe physician-facing brief.');
+            return;
+        }
+
+        if (stage === 'briefing' || stage === 'llm' || stage === 'cache') {
+            CP._setLoadingDeluxeStep(3, text, 'Checking cache, preparing context, and finishing the brief.');
+            return;
         }
 
         if (lower.indexOf('validating briefing') !== -1) {

@@ -381,8 +381,8 @@ try {
             };
 
             try {
-                $onProgress = static function (string $msg) use ($sendSse): void {
-                    $sendSse('progress', ['message' => $msg]);
+                $onProgress = static function (string $msg, array $meta = []) use ($sendSse): void {
+                    $sendSse('progress', array_merge(['message' => $msg], $meta));
                 };
                 $response = $service->getBriefingWithProgress($token, $userId, $pid, $onProgress, $skipCache);
                 $sendSse('result', $response->toArray());

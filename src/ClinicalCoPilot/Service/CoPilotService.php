@@ -292,7 +292,7 @@ final class CoPilotService
                 $this->observability->setCurrentSpanAttributes([
                     'langfuse.user.id' => (string) $userId,
                 ]);
-                $this->emitProgress('Validating Co-Pilot session…');
+                $this->emitProgress('Validating Co-Pilot session…', 'session');
                 $this->observability->trace(
                     'clinical_copilot.session.validate',
                     fn() => $this->sessionManager->validate($token, $userId, $pid),
@@ -300,14 +300,19 @@ final class CoPilotService
                     self::spanKind('KIND_INTERNAL'),
                 );
 
-                $this->emitProgress('Reading chart evidence…');
+                $this->emitProgress('Reading chart evidence…', 'evidence');
                 $evidence = $this->observability->trace(
                     'clinical_copilot.evidence.assemble',
                     fn() => $this->evidenceAssembler->assembleForPatient($pid),
                     ['openemr.copilot.request_type' => 'briefing'],
                     self::spanKind('KIND_INTERNAL'),
                 );
-                $this->emitProgress('Checking evidence safety…');
+                $this->emitProgress(
+                    'Chart evidence assembled…',
+                    'evidence',
+                    $this->evidenceProgressDetail($evidence),
+                );
+                $this->emitProgress('Checking evidence safety…', 'safety');
                 $bundle = $this->observability->trace(
                     'clinical_copilot.verification.run',
                     fn() => $this->verificationLayer->verify($evidence, $pid),
@@ -354,7 +359,7 @@ final class CoPilotService
                 $evidenceHash  = $evidence->evidenceHash();
                 $promptVersion = PromptRegistry::getVersion($briefingStatsEnabled);
                 if ($this->cache !== null && !$skipCache) {
-                    $this->emitProgress('Checking briefing cache…');
+                    $this->emitProgress('Checking briefing cache…', 'briefing');
                     $this->addSafeEvent('clinical_copilot.cache_lookup', [
                         'openemr.copilot.request_type' => 'briefing',
                     ]);
@@ -373,7 +378,7 @@ final class CoPilotService
                         }
                     }
                     if ($cached !== null) {
-                        $this->emitProgress('Using current cached briefing…');
+                        $this->emitProgress('Using current cached briefing…', 'briefing', ['cache_hit' => true]);
                         $cachedTraceId = is_string(($cached['trace_metadata']['trace_id'] ?? null))
                             ? $cached['trace_metadata']['trace_id']
                             : null;
@@ -449,7 +454,7 @@ final class CoPilotService
                         'openemr.copilot.cache_hit' => false,
                     ]);
                 } elseif ($skipCache) {
-                    $this->emitProgress('Bypassing briefing cache…');
+                    $this->emitProgress('Bypassing briefing cache…', 'briefing', ['cache_hit' => false]);
                     $this->addSafeEvent('clinical_copilot.cache_skip_requested', [
                         'openemr.copilot.request_type' => 'briefing',
                         'openemr.copilot.cache_hit' => false,
@@ -459,7 +464,7 @@ final class CoPilotService
                 // Track 7 #1 Phase 2.1: enforce the chart-context token budget.
                 // Compresses oversized slices in tier order; throws on Critical
                 // exhaustion (routed to CannotAnswer below).
-                $this->emitProgress('Preparing chart context…');
+                $this->emitProgress('Preparing chart context…', 'briefing');
                 $bundle = $this->applyTokenBudget($bundle, 'briefing');
 
                 // S12: structured-output path is on by default for the
@@ -480,7 +485,7 @@ final class CoPilotService
 
                 $providerFallback = false;
                 try {
-                    $this->emitProgress('Synthesizing briefing…');
+                    $this->emitProgress('Synthesizing briefing…', 'briefing');
                     $llmResponse = $this->observability->trace(
                         'clinical_copilot.llm.complete',
                         function () use ($messages, $schema): LlmResponse {
@@ -523,7 +528,7 @@ final class CoPilotService
                         ],
                         self::spanKind('KIND_CLIENT'),
                     );
-                    $this->emitProgress('Validating briefing output…');
+                    $this->emitProgress('Validating briefing output…', 'briefing');
                 } catch (CoPilotException $e) {
                     $providerFallback = true;
                     $this->logger->warning('ClinicalCoPilot: LLM unavailable; using deterministic briefing fallback', [
@@ -737,7 +742,7 @@ final class CoPilotService
      * The callback is always cleared (via finally) regardless of outcome so
      * subsequent calls through the same client instance are unaffected.
      *
-     * @param callable(string): void $onProgress
+     * @param callable(string, array<string, mixed>): void $onProgress
      * @throws \OpenEMR\ClinicalCoPilot\Exception\InvalidSessionException on bad token.
      * @throws CoPilotException on LLM or assembly failure.
      */
@@ -748,8 +753,11 @@ final class CoPilotService
         callable $onProgress,
         bool $skipCache = false,
     ): BriefingResponse {
-        $this->progressCallback = \Closure::fromCallable($onProgress);
-        $this->llmClient->setProgressCallback($onProgress);
+        $callback = \Closure::fromCallable($onProgress);
+        $this->progressCallback = $callback;
+        $this->llmClient->setProgressCallback(static function (string $message) use ($callback): void {
+            $callback($message, ['stage' => 'briefing']);
+        });
         try {
             return $this->getBriefing($token, $userId, $pid, $skipCache);
         } finally {
