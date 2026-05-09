@@ -1,7 +1,7 @@
 <?php
 
 /**
- * SourceUploadService — validates Co-Pilot PDF uploads and detects duplicate
+ * SourceUploadService — validates Co-Pilot source uploads and detects duplicate
  * source files already attached to the same patient chart.
  *
  * @package   OpenEMR
@@ -19,14 +19,30 @@ final class SourceUploadService
 {
     public const MAX_UPLOAD_BYTES = 10_485_760;
 
-    /** @var list<string> */
-    private const PDF_MIME_TYPES = [
-        'application/pdf',
-        'application/x-pdf',
-        'application/acrobat',
-        'application/vnd.pdf',
-        'text/pdf',
-        'text/x-pdf',
+    /** @var array<string, list<string>> */
+    private const SOURCE_MIME_TYPES_BY_EXTENSION = [
+        'pdf' => [
+            'application/pdf',
+            'application/x-pdf',
+            'application/acrobat',
+            'application/vnd.pdf',
+            'text/pdf',
+            'text/x-pdf',
+        ],
+        'png' => [
+            'image/png',
+            'image/x-png',
+        ],
+        'jpg' => [
+            'image/jpeg',
+            'image/pjpeg',
+            'image/jpg',
+        ],
+        'jpeg' => [
+            'image/jpeg',
+            'image/pjpeg',
+            'image/jpg',
+        ],
     ];
 
     public function __construct(private readonly PatientDocumentLocator $locator)
@@ -39,18 +55,27 @@ final class SourceUploadService
      */
     public function validatePdfUpload(array $file): array
     {
+        return $this->validateSourceUpload($file);
+    }
+
+    /**
+     * @param array<string, mixed> $file
+     * @return array{name: string, type: string, tmp_name: string, size: int, sha256: string}
+     */
+    public function validateSourceUpload(array $file): array
+    {
         $errorRaw = $file['error'] ?? UPLOAD_ERR_NO_FILE;
         $error = is_numeric($errorRaw) ? (int) $errorRaw : UPLOAD_ERR_NO_FILE;
         if ($error === UPLOAD_ERR_NO_FILE) {
             throw new SourceUploadValidationException(
                 'ERR_UPLOAD_MISSING',
-                'Choose a PDF before uploading.'
+                'Choose a PDF, PNG, or JPEG before uploading.'
             );
         }
         if ($error === UPLOAD_ERR_INI_SIZE || $error === UPLOAD_ERR_FORM_SIZE) {
             throw new SourceUploadValidationException(
                 'ERR_UPLOAD_TOO_LARGE',
-                'Upload failed: PDF is over the 10 MB limit.',
+                'Upload failed: source file is over the 10 MB limit.',
                 413
             );
         }
@@ -82,13 +107,13 @@ final class SourceUploadService
         if ($size <= 0) {
             throw new SourceUploadValidationException(
                 'ERR_UPLOAD_EMPTY',
-                'Upload failed: the PDF file is empty.'
+                'Upload failed: the source file is empty.'
             );
         }
         if ($size > self::MAX_UPLOAD_BYTES) {
             throw new SourceUploadValidationException(
                 'ERR_UPLOAD_TOO_LARGE',
-                'Upload failed: PDF is over the 10 MB limit.',
+                'Upload failed: source file is over the 10 MB limit.',
                 413
             );
         }
@@ -96,10 +121,10 @@ final class SourceUploadService
         $name = $this->safeFilename(is_string($file['name'] ?? null) ? $file['name'] : '');
         $extension = strtolower(pathinfo($name, PATHINFO_EXTENSION));
         $mimeType = $this->serverMimeType($tmpName);
-        if ($extension !== 'pdf' || !in_array($mimeType, self::PDF_MIME_TYPES, true)) {
+        if (!$this->isSupportedSourceType($extension, $mimeType)) {
             throw new SourceUploadValidationException(
                 'ERR_INVALID_UPLOAD_TYPE',
-                'Upload failed: PDF files only.',
+                'Upload failed: PDF, PNG, or JPEG files only.',
                 415
             );
         }
@@ -108,7 +133,7 @@ final class SourceUploadService
         if ($hash === false) {
             throw new SourceUploadValidationException(
                 'ERR_UPLOAD_FAILED',
-                'Upload failed: could not read the PDF bytes.',
+                'Upload failed: could not read the source file bytes.',
                 400,
                 true
             );
@@ -116,7 +141,7 @@ final class SourceUploadService
 
         return [
             'name'     => $name,
-            'type'     => 'application/pdf',
+            'type'     => $this->normalizedMimeType($extension),
             'tmp_name' => $tmpName,
             'size'     => $size,
             'sha256'   => $hash,
@@ -164,5 +189,22 @@ final class SourceUploadService
     {
         $mimeType = mime_content_type($path);
         return is_string($mimeType) ? strtolower($mimeType) : '';
+    }
+
+    private function isSupportedSourceType(string $extension, string $mimeType): bool
+    {
+        if (!array_key_exists($extension, self::SOURCE_MIME_TYPES_BY_EXTENSION)) {
+            return false;
+        }
+        return in_array($mimeType, self::SOURCE_MIME_TYPES_BY_EXTENSION[$extension], true);
+    }
+
+    private function normalizedMimeType(string $extension): string
+    {
+        return match ($extension) {
+            'png' => 'image/png',
+            'jpg', 'jpeg' => 'image/jpeg',
+            default => 'application/pdf',
+        };
     }
 }

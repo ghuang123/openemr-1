@@ -39,10 +39,24 @@
  */
 
 use OpenEMR\Common\Csrf\CsrfUtils;
+use OpenEMR\ClinicalCoPilot\Observability\LangfuseObservabilityFactory;
+use OpenEMR\ClinicalCoPilot\W2\Cache\ExtractionCache;
+use OpenEMR\ClinicalCoPilot\W2\Http\AttachAndExtractService;
+use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentIdentityMismatchException;
+use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentLocator;
+use OpenEMR\ClinicalCoPilot\W2\Http\SourceListService;
+use OpenEMR\ClinicalCoPilot\W2\Retrieval\PatientFactVectorIndexer;
+use OpenEMR\ClinicalCoPilot\W2\Schema\JsonSchemaValidator;
+use OpenEMR\ClinicalCoPilot\W2\Schema\SchemaLoader;
+use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
+use OpenEMR\ClinicalCoPilot\W2\Worker\IntakeExtractor;
 use OpenEMR\Common\Session\SessionUtil;
 use OpenEMR\Common\Session\SessionWrapperFactory;
+use OpenEMR\Common\Database\QueryUtils;
 use OpenEMR\Core\OEGlobalsBag;
 use OpenEMR\Services\MessageService;
+use Monolog\Handler\StreamHandler;
+use Monolog\Logger;
 
 // Dropzone posts to upload.php with patient_id, parent_id, and csrf_token_form
 // in the URL — but no `site`. globals.php's site router exits with
@@ -181,8 +195,96 @@ if (!empty($_FILES)) {
     $size = $_FILES['file']['size'];
     $owner = OEGlobalsBag::getInstance()->get('userauthorized');
 
-    addNewDocument($name, $type, $tmp_name, '', $size, $owner, $patient_id, $category_id);
+    $result = addNewDocument($name, $type, $tmp_name, '', $size, $owner, $patient_id, $category_id);
+    if (is_array($result) && is_numeric($result['doc_id'] ?? null)) {
+        copilot_try_ingest_uploaded_source((int) $result['doc_id'], (int) $patient_id, (string) $name, (string) $type);
+    }
     exit;
+}
+
+function copilot_try_ingest_uploaded_source(int $documentId, int $patientId, string $filename, string $mimeType): void
+{
+    if ($documentId <= 0 || $patientId <= 0 || !copilot_is_supported_source_upload($filename, $mimeType)) {
+        return;
+    }
+
+    try {
+        $logger = new Logger('clinical_copilot');
+        $logger->pushHandler(new StreamHandler('php://stderr', Logger::WARNING));
+        $observability = LangfuseObservabilityFactory::createFromEnvironment($logger);
+        $extractor = new IntakeExtractor(
+            new AnthropicClient(
+                (string) (getenv('ANTHROPIC_API_KEY') ?: ''),
+                $logger,
+                (string) (getenv('COPILOT_MODEL') ?: ''),
+                (string) getenv('COPILOT_LLM_BASE_URL'),
+            ),
+            new SchemaLoader(dirname(__DIR__, 2) . '/schemas'),
+            new JsonSchemaValidator(),
+            new ExtractionCache($logger),
+            $logger,
+        );
+        $service = new AttachAndExtractService(
+            new PatientDocumentLocator(),
+            $extractor,
+            $logger,
+            null,
+            PatientFactVectorIndexer::fromEnvironment($logger, $observability),
+        );
+        $service->run(
+            $documentId,
+            $patientId,
+            SourceListService::guessDocType($filename),
+            null,
+            copilot_uploaded_pdf_patient_identity($patientId),
+        );
+    } catch (PatientDocumentIdentityMismatchException $e) {
+        error_log('CoPilot PDF ingestion rejected after document upload: ' . $e->getMessage());
+    } catch (\Throwable $e) {
+        error_log('CoPilot PDF ingestion skipped after document upload: ' . $e->getMessage());
+    }
+}
+
+function copilot_is_supported_source_upload(string $filename, string $mimeType): bool
+{
+    $extension = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
+    $mime = strtolower(trim($mimeType));
+    if ($extension === 'pdf') {
+        return in_array($mime, ['application/pdf', 'application/x-pdf', 'application/vnd.pdf', 'text/pdf', 'text/x-pdf'], true);
+    }
+    if ($extension === 'png') {
+        return in_array($mime, ['image/png', 'image/x-png'], true);
+    }
+    if ($extension === 'jpg' || $extension === 'jpeg') {
+        return in_array($mime, ['image/jpeg', 'image/pjpeg', 'image/jpg'], true);
+    }
+    return false;
+}
+
+/**
+ * @return array{fname: string, lname: string, DOB: string}
+ */
+function copilot_uploaded_pdf_patient_identity(int $pid): array
+{
+    try {
+        $rows = QueryUtils::fetchRecords(
+            'SELECT fname, lname, DOB FROM patient_data WHERE pid = ? LIMIT 1',
+            [$pid],
+            noLog: true,
+        );
+    } catch (\Throwable) {
+        return ['fname' => '', 'lname' => '', 'DOB' => ''];
+    }
+    $row = $rows[0] ?? null;
+    if (!is_array($row)) {
+        return ['fname' => '', 'lname' => '', 'DOB' => ''];
+    }
+
+    return [
+        'fname' => is_scalar($row['fname'] ?? null) ? (string) $row['fname'] : '',
+        'lname' => is_scalar($row['lname'] ?? null) ? (string) $row['lname'] : '',
+        'DOB'   => is_scalar($row['DOB'] ?? null) ? (string) $row['DOB'] : '',
+    ];
 }
 
 function dicom_history_action($action, $doc_id, $json_data = ''): bool|string

@@ -42,6 +42,7 @@ use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\CoPilotW2Supervisor;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\DocumentToExtract;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\SupervisorContext;
+use OpenEMR\ClinicalCoPilot\W2\Retrieval\PatientFactVectorIndexer;
 use OpenEMR\ClinicalCoPilot\W2\Worker\IntakeExtractor;
 use Psr\Log\LoggerInterface;
 
@@ -59,6 +60,7 @@ final class AttachAndExtractService
         // Nullable + default null = explicit transitional state. Existing call
         // sites pass no supervisor; new wiring passes a real CoPilotW2Supervisor.
         private readonly ?CoPilotW2Supervisor $supervisor = null,
+        private readonly ?PatientFactVectorIndexer $patientFactIndexer = null,
     ) {
     }
 
@@ -81,15 +83,23 @@ final class AttachAndExtractService
      *     document_id: int,
      *     doc_type: string,
      *     has_ambiguity: bool,
+     *     indexed_fact_count: int,
      * }
      *
      * @throws PatientDocumentNotFoundException
      * @throws PatientDocumentOwnershipException
      * @throws PatientDocumentUnavailableException
+     * @param array{fname?: string, lname?: string, DOB?: string}|null $expectedPatient
+     * @throws PatientDocumentIdentityMismatchException when extracted demographics do not match `$expectedPatient`.
      * @throws \DomainException for invalid doc_type input.
      */
-    public function run(int $documentId, int $pid, string $docType, ?VerifiedBundle $verifiedBundle = null): array
-    {
+    public function run(
+        int $documentId,
+        int $pid,
+        string $docType,
+        ?VerifiedBundle $verifiedBundle = null,
+        ?array $expectedPatient = null,
+    ): array {
         if (!in_array($docType, self::ALLOWED_DOC_TYPES, true)) {
             throw new \DomainException('Unsupported docType: ' . $docType);
         }
@@ -148,6 +158,11 @@ final class AttachAndExtractService
                     $factCount  = $firstFacts !== null ? $firstFacts->factCount : 0;
                     $cacheHit   = $firstFacts !== null ? $firstFacts->cacheHit : false;
                     $hasAmbig   = $firstFacts !== null ? $firstFacts->hasAmbiguity : false;
+                    $indexedCount = 0;
+                    if ($firstFacts !== null) {
+                        $this->assertPatientIdentityMatch($firstFacts, $expectedPatient);
+                        $indexedCount = $this->indexApprovedFacts($firstFacts, $pid);
+                    }
 
                     $this->logger->info('W2: attach_and_extract.supervisor.completed', [
                         'pid_hash'      => SourceListService::pidHash($pid),
@@ -166,14 +181,16 @@ final class AttachAndExtractService
                         'document_id'   => $descriptor->documentId,
                         'doc_type'      => $docType,
                         'has_ambiguity' => $hasAmbig,
+                        'indexed_fact_count' => $indexedCount,
                     ];
                 } catch (
                     PatientDocumentNotFoundException
                     | PatientDocumentOwnershipException
-                    | PatientDocumentUnavailableException $e
+                    | PatientDocumentUnavailableException
+                    | PatientDocumentIdentityMismatchException $e
                 ) {
                     // Let ownership/not-found exceptions propagate unchanged so the
-                    // AJAX layer can map them to the correct 403 shape.
+                    // AJAX layer can map them to the correct doctor-facing shape.
                     throw $e;
                 } catch (\Throwable $e) {
                     // Any other supervisor failure collapses to a generic error so
@@ -196,6 +213,8 @@ final class AttachAndExtractService
                 documentId: $descriptor->documentId,
                 pid:        $pid,
             );
+            $this->assertPatientIdentityMatch($facts, $expectedPatient);
+            $indexedCount = $this->indexApprovedFacts($facts, $pid);
 
             $this->logger->info('W2: attach_and_extract.completed', [
                 'pid_hash'      => SourceListService::pidHash($pid),
@@ -215,11 +234,84 @@ final class AttachAndExtractService
                 'document_id'   => $descriptor->documentId,
                 'doc_type'      => $docType,
                 'has_ambiguity' => $facts->hasAmbiguity,
+                'indexed_fact_count' => $indexedCount,
             ];
         } finally {
             if ($tempPath !== null) {
                 @unlink($tempPath);
             }
         }
+    }
+
+    private function indexApprovedFacts(ExtractedFacts $facts, int $pid): int
+    {
+        if ($this->patientFactIndexer === null) {
+            return 0;
+        }
+
+        try {
+            return $this->patientFactIndexer->upsertApprovedFacts($facts, $pid);
+        } catch (\Throwable $e) {
+            $this->logger->warning('W2: patient fact indexing skipped after approved extraction', [
+                'pid_hash'  => SourceListService::pidHash($pid),
+                'doc_id'    => $facts->documentId,
+                'doc_type'  => $facts->docType,
+                'exception' => $e,
+            ]);
+            return 0;
+        }
+    }
+
+    /**
+     * @param array{fname?: string, lname?: string, DOB?: string}|null $expectedPatient
+     */
+    private function assertPatientIdentityMatch(ExtractedFacts $facts, ?array $expectedPatient): void
+    {
+        if ($expectedPatient === null) {
+            return;
+        }
+
+        $patient = $facts->patient();
+        $docName = self::normalizedName(self::scalarString($patient['full_name'] ?? null));
+        $docDob = substr(self::scalarString($patient['dob'] ?? null), 0, 10);
+        $expectedFirst = self::normalizedName(self::scalarString($expectedPatient['fname'] ?? null));
+        $expectedLast = self::normalizedName(self::scalarString($expectedPatient['lname'] ?? null));
+        $expectedDob = substr(self::scalarString($expectedPatient['DOB'] ?? null), 0, 10);
+        if ($expectedFirst === '' || $expectedLast === '' || $expectedDob === '') {
+            return;
+        }
+
+        $nameMatches = $docName !== ''
+            && str_contains(' ' . $docName . ' ', ' ' . $expectedFirst . ' ')
+            && str_contains(' ' . $docName . ' ', ' ' . $expectedLast . ' ');
+        $dobMatches = $expectedDob !== '' && $docDob !== '' && $docDob === $expectedDob;
+
+        if ($nameMatches && $dobMatches) {
+            return;
+        }
+
+        $this->logger->warning('W2: document identity mismatch', [
+            'expected_name_hash' => SourceListService::filenameHash(trim($expectedFirst . ' ' . $expectedLast)),
+            'document_name_hash' => SourceListService::filenameHash($docName),
+            'dob_match'          => $dobMatches,
+            'doc_type'           => $facts->docType,
+            'document_id'        => $facts->documentId,
+        ]);
+
+        throw new PatientDocumentIdentityMismatchException(
+            'This PDF appears to belong to a different patient. Upload stopped before using it as evidence.'
+        );
+    }
+
+    private static function scalarString(mixed $value): string
+    {
+        return is_scalar($value) ? trim((string) $value) : '';
+    }
+
+    private static function normalizedName(string $value): string
+    {
+        $value = strtolower($value);
+        $value = preg_replace('/[^a-z0-9]+/', ' ', $value) ?? $value;
+        return trim(preg_replace('/\s+/', ' ', $value) ?? $value);
     }
 }

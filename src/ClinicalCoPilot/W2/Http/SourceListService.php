@@ -163,7 +163,7 @@ final class SourceListService
         }
 
         // Cache miss for the guessed type — try the other type as a fallback,
-        // because a doctor may have already extracted this PDF as an intake
+        // because a doctor may have already extracted this source as an intake
         // form even though the filename now matches the lab regex (or v.v.).
         $alternate = $docTypeGuess === ExtractedFacts::DOC_TYPE_LAB_PDF
             ? ExtractedFacts::DOC_TYPE_INTAKE_FORM

@@ -72,6 +72,7 @@ use OpenEMR\ClinicalCoPilot\VisitCapture\TranscriptPersistenceService;
 use OpenEMR\ClinicalCoPilot\W2\Cache\ExtractionCache;
 use OpenEMR\ClinicalCoPilot\W2\Critic\CriticAdapter;
 use OpenEMR\ClinicalCoPilot\W2\Http\AttachAndExtractService;
+use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentIdentityMismatchException;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentLocator;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentNotFoundException;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentOwnershipException;
@@ -83,6 +84,7 @@ use OpenEMR\ClinicalCoPilot\W2\Retrieval\AnthropicRerankerClientAdapter;
 use OpenEMR\ClinicalCoPilot\W2\Retrieval\BM25Retriever;
 use OpenEMR\ClinicalCoPilot\W2\Retrieval\EvidenceRetrieverWorker;
 use OpenEMR\ClinicalCoPilot\W2\Retrieval\HaikuReranker;
+use OpenEMR\ClinicalCoPilot\W2\Retrieval\PatientFactVectorIndexer;
 use OpenEMR\ClinicalCoPilot\W2\Schema\JsonSchemaValidator;
 use OpenEMR\ClinicalCoPilot\W2\Schema\SchemaLoader;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\CoPilotW2Supervisor;
@@ -97,6 +99,7 @@ use OpenEMR\Common\Acl\AclMain;
 use OpenEMR\Common\Crypto\CryptoGen;
 use OpenEMR\Common\Csrf\CsrfInvalidException;
 use OpenEMR\Common\Csrf\CsrfUtils;
+use OpenEMR\Common\Database\QueryUtils;
 use OpenEMR\Common\Session\SessionWrapperFactory;
 use Psr\Clock\ClockInterface;
 
@@ -146,6 +149,48 @@ function copilot_source_upload_category_id(): int
     }
 
     return $fallback;
+}
+
+/**
+ * @return array{fname: string, lname: string, DOB: string}
+ */
+function copilot_patient_identity(int $pid): array
+{
+    $rows = QueryUtils::fetchRecords(
+        'SELECT fname, lname, DOB FROM patient_data WHERE pid = ? LIMIT 1',
+        [$pid],
+        true,
+    );
+    $row = $rows[0] ?? null;
+    if (!is_array($row)) {
+        return ['fname' => '', 'lname' => '', 'DOB' => ''];
+    }
+
+    return [
+        'fname' => is_scalar($row['fname'] ?? null) ? (string) $row['fname'] : '',
+        'lname' => is_scalar($row['lname'] ?? null) ? (string) $row['lname'] : '',
+        'DOB'   => is_scalar($row['DOB'] ?? null) ? (string) $row['DOB'] : '',
+    ];
+}
+
+function copilot_soft_delete_document(int $documentId, \Psr\Log\LoggerInterface $logger): void
+{
+    if ($documentId <= 0) {
+        return;
+    }
+    try {
+        require_once(dirname(__DIR__, 3) . '/library/classes/Document.class.php');
+        $document = new Document($documentId);
+        $loadedIdRaw = $document->get_id();
+        if (is_numeric($loadedIdRaw) && (int) $loadedIdRaw === $documentId) {
+            $document->process_deleted();
+        }
+    } catch (\Throwable $e) {
+        $logger->warning('W2: failed to delete mismatched uploaded source', [
+            'doc_id' => $documentId,
+            'error'  => $e->getMessage(),
+        ]);
+    }
 }
 
 function copilot_normalize_workflow_session_id(?string $workflowSessionId): string
@@ -1766,7 +1811,13 @@ try {
                 $liveQueryLlm = new AnthropicClient($apiKey, $logger, $llmModel, $llmBaseUrl);
                 $assembler    = new EvidenceAssembler($clock, $logger);
                 $liveObs      = LangfuseObservabilityFactory::createFromEnvironment($logger);
-                $liveService  = new LiveVisitQueryService($liveQueryLlm, $assembler, $logger, $liveObs);
+                $liveService  = new LiveVisitQueryService(
+                    $liveQueryLlm,
+                    $assembler,
+                    $logger,
+                    $liveObs,
+                    $evidenceSourceFactory->forPatient($pid),
+                );
                 $workflowSessionId = copilot_normalize_workflow_session_id(
                     $_POST['workflow_session_id'] ?? ($sessionRow['workflow_session_id'] ?? null)
                 );
@@ -1913,7 +1964,7 @@ try {
             $uploadService = new SourceUploadService(new PatientDocumentLocator());
 
             try {
-                $validated = $uploadService->validatePdfUpload($uploadedFile);
+                $validated = $uploadService->validateSourceUpload($uploadedFile);
                 $duplicate = $uploadService->findDuplicateDocument($pid, $validated['sha256']);
                 if ($duplicate !== null) {
                     $logger->info('W2: upload_source duplicate detected', [
@@ -1923,7 +1974,7 @@ try {
                     copilot_error(
                         409,
                         'ERR_DUPLICATE_SOURCE',
-                        'Duplicate source: this PDF is already attached to this chart.',
+                        'Duplicate source: this file is already attached to this chart.',
                         false,
                         ['document_id' => $duplicate->documentId]
                     );
@@ -1945,7 +1996,7 @@ try {
                     $logger->error('W2: upload_source document save failed', [
                         'pid_hash' => SourceListService::pidHash($pid),
                     ]);
-                    copilot_error(500, 'ERR_UPLOAD_SAVE_FAILED', 'Upload failed: OpenEMR could not save the PDF.', true);
+                    copilot_error(500, 'ERR_UPLOAD_SAVE_FAILED', 'Upload failed: OpenEMR could not save the source file.', true);
                 }
 
                 $documentId = (int) $result['doc_id'];
@@ -1993,7 +2044,7 @@ try {
                     'exception' => $e,
                     'pid_hash'  => SourceListService::pidHash($pid),
                 ]);
-                copilot_error(500, 'ERR_UPLOAD_SAVE_FAILED', 'Upload failed: OpenEMR could not save the PDF.', true);
+                copilot_error(500, 'ERR_UPLOAD_SAVE_FAILED', 'Upload failed: OpenEMR could not save the source file.', true);
             }
             break;
 
@@ -2026,11 +2077,12 @@ try {
             try {
                 $extractObs = LangfuseObservabilityFactory::createFromEnvironment($logger);
                 $startedAt  = microtime(true);
+                $expectedPatient = copilot_patient_identity($pid);
 
                 /** @var array<string, mixed> $payload */
                 $payload = $extractObs->trace(
                     'w2.ajax.attach_and_extract',
-                    static function () use ($logger, $documentId, $pid, $docType, $apiKey, $llmModel, $llmBaseUrl, $extractObs, $evidenceSourceFactory): array {
+                    static function () use ($logger, $documentId, $pid, $docType, $apiKey, $llmModel, $llmBaseUrl, $extractObs, $expectedPatient): array {
                         $locator = new PatientDocumentLocator();
                         $factory = new W2SupervisorFactory(
                             logger: $logger,
@@ -2043,34 +2095,22 @@ try {
                             pineconeIndexHost: (string) (getenv('PINECONE_INDEX_HOST') ?: ''),
                         );
                         $extractor = $factory->buildExtractor();
-                        $supervisor = $factory->build();
 
-                        // Build the W1 VerifiedBundle so the critic node can run
-                        // real validation (PostGenerationValidator requires it).
-                        // If evidence assembly fails, fall back to null so the
-                        // critic logs a WARNING and passes through gracefully —
-                        // never block the extraction result over a bundle failure.
-                        $verifiedBundle = null;
-                        try {
-                            $evidenceBundle = $evidenceSourceFactory
-                                ->forPatient($pid)
-                                ->assembleForPatient($pid);
-                            $verifiedBundle = (new VerificationLayer($logger))->verify(
-                                $evidenceBundle,
-                                $pid,
-                            );
-                        } catch (\Throwable $bundleException) {
-                            $logger->warning(
-                                'W2: attach_and_extract — evidence assembly failed; critic will pass through',
-                                [
-                                    'pid_hash' => SourceListService::pidHash($pid),
-                                    'error'    => $bundleException->getMessage(),
-                                ],
-                            );
-                        }
-
-                        $service = new AttachAndExtractService($locator, $extractor, $logger, $supervisor);
-                        return $service->run($documentId, $pid, $docType, $verifiedBundle);
+                        // Keep the source-ingestion endpoint focused on the
+                        // doctor-visible contract: attach the PDF, extract
+                        // facts, and refresh source status. Running the full
+                        // answer graph here couples extraction to retrieval
+                        // and synthesis health, which can turn a successful
+                        // ingestion into a 503. Clarify/briefing exercise the
+                        // supervisor answer path separately.
+                        $service = new AttachAndExtractService(
+                            $locator,
+                            $extractor,
+                            $logger,
+                            null,
+                            PatientFactVectorIndexer::fromEnvironment($logger, $extractObs),
+                        );
+                        return $service->run($documentId, $pid, $docType, null, $expectedPatient);
                     },
                     [
                         'openemr.copilot.request_type' => 'w2_attach_and_extract',
@@ -2116,7 +2156,20 @@ try {
                 copilot_error(
                     409,
                     'ERR_SOURCE_UNAVAILABLE',
-                    'Source file is unavailable. Upload the PDF again.'
+                    'Source file is unavailable. Upload the file again.'
+                );
+            } catch (PatientDocumentIdentityMismatchException $e) {
+                $logger->warning('W2: attach_and_extract document identity mismatch', [
+                    'pid_hash' => SourceListService::pidHash($pid),
+                    'doc_id'   => $documentId,
+                ]);
+                copilot_soft_delete_document($documentId, $logger);
+                copilot_error(
+                    409,
+                    'ERR_DOCUMENT_PATIENT_MISMATCH',
+                    $e->getMessage() ?: 'Upload stopped: this file appears to belong to a different patient.',
+                    false,
+                    ['document_id' => $documentId],
                 );
             } catch (\DomainException $e) {
                 copilot_error(400, 'ERR_INVALID_DOC_TYPE', $e->getMessage());

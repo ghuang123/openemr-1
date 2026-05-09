@@ -39,6 +39,7 @@ use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
 use OpenEMR\ClinicalCoPilot\W2\Http\AttachAndExtractService;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentDescriptor;
+use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentIdentityMismatchException;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentNotFoundException;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentOwnershipException;
 use OpenEMR\ClinicalCoPilot\W2\Http\PatientDocumentUnavailableException;
@@ -116,6 +117,38 @@ final class AttachAndExtractServiceTest extends TestCase
         self::assertSame(2, $result['fact_count']);
         self::assertFalse($result['has_ambiguity']);
         self::assertSame(1, $fakeLlm->getCallCount());
+    }
+
+    public function testPatientIdentityMismatchFailsBeforeUsingSourceAsEvidence(): void
+    {
+        $abs = $this->writeFixture('wrong-patient-labs.pdf', "%PDF-1.4 fake wrong patient bytes");
+
+        $locator = new FakePatientDocumentLocator();
+        $locator->register(new PatientDocumentDescriptor(
+            documentId: self::DOC_ID,
+            foreignId:  self::PID,
+            filename:   'wrong-patient-labs.pdf',
+            absolutePath: $abs,
+            uploadedAt: '2026-05-04 12:00:00',
+        ));
+
+        $service = new AttachAndExtractService(
+            $locator,
+            $this->makeExtractor(
+                new FakeDocumentExtractorClient(payload: $this->validLabPdfPayload()),
+                new InMemoryExtractionCache(),
+            ),
+            new NullLogger(),
+        );
+
+        $this->expectException(PatientDocumentIdentityMismatchException::class);
+        $service->run(
+            self::DOC_ID,
+            self::PID,
+            ExtractedFacts::DOC_TYPE_LAB_PDF,
+            null,
+            ['fname' => 'Maria', 'lname' => 'Bosco', 'DOB' => '1970-02-10'],
+        );
     }
 
     public function testEncryptedOpenEmrDocumentUsesDecryptedBytesForExtraction(): void

@@ -1,7 +1,7 @@
 <?php
 
 /**
- * SourceUploadServiceTest — isolated coverage for Co-Pilot drawer PDF uploads.
+ * SourceUploadServiceTest — isolated coverage for Co-Pilot drawer source uploads.
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
@@ -49,7 +49,7 @@ final class SourceUploadServiceTest extends TestCase
         $path = $this->writePdf('Bailey CMP.pdf');
         $service = new SourceUploadService(new FakePatientDocumentLocator());
 
-        $result = $service->validatePdfUpload([
+        $result = $service->validateSourceUpload([
             'name'     => '../Bailey CMP.pdf',
             'type'     => 'application/pdf',
             'tmp_name' => $path,
@@ -63,13 +63,49 @@ final class SourceUploadServiceTest extends TestCase
         self::assertSame(hash_file('sha256', $path), $result['sha256']);
     }
 
+    public function testValidateSourceUploadAcceptsPng(): void
+    {
+        $path = $this->writePng('reyes-hba1c.png');
+        $service = new SourceUploadService(new FakePatientDocumentLocator());
+
+        $result = $service->validateSourceUpload([
+            'name'     => 'reyes-hba1c.png',
+            'type'     => 'image/png',
+            'tmp_name' => $path,
+            'error'    => UPLOAD_ERR_OK,
+            'size'     => filesize($path),
+        ]);
+
+        self::assertSame('reyes-hba1c.png', $result['name']);
+        self::assertSame('image/png', $result['type']);
+        self::assertSame(hash_file('sha256', $path), $result['sha256']);
+    }
+
+    public function testValidateSourceUploadAcceptsJpeg(): void
+    {
+        $path = $this->writeJpeg('kowalski-intake.jpg');
+        $service = new SourceUploadService(new FakePatientDocumentLocator());
+
+        $result = $service->validateSourceUpload([
+            'name'     => 'kowalski-intake.jpg',
+            'type'     => 'image/jpeg',
+            'tmp_name' => $path,
+            'error'    => UPLOAD_ERR_OK,
+            'size'     => filesize($path),
+        ]);
+
+        self::assertSame('kowalski-intake.jpg', $result['name']);
+        self::assertSame('image/jpeg', $result['type']);
+        self::assertSame(hash_file('sha256', $path), $result['sha256']);
+    }
+
     public function testRejectsNonPdfUploadWithSpecificErrorCode(): void
     {
         $path = $this->writeText('not-a-pdf.txt', 'plain text');
         $service = new SourceUploadService(new FakePatientDocumentLocator());
 
         try {
-            $service->validatePdfUpload([
+            $service->validateSourceUpload([
                 'name'     => 'not-a-pdf.txt',
                 'type'     => 'text/plain',
                 'tmp_name' => $path,
@@ -152,6 +188,28 @@ final class SourceUploadServiceTest extends TestCase
             . "2 0 obj << /Type /Pages /Count 0 >> endobj\n"
             . "trailer << /Root 1 0 R >>\n"
             . "%%EOF\n"
+        );
+    }
+
+    private function writePng(string $name): string
+    {
+        return $this->writeText(
+            $name,
+            base64_decode(
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAC0lEQVR4nGP4zwAAAgEBAC3v7XQAAAAASUVORK5CYII=',
+                true
+            ) ?: ''
+        );
+    }
+
+    private function writeJpeg(string $name): string
+    {
+        return $this->writeText(
+            $name,
+            base64_decode(
+                '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAABAP/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPxB//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPxB//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxB//9k=',
+                true
+            ) ?: ''
         );
     }
 

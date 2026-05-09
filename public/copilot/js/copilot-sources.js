@@ -5,8 +5,8 @@
  *   1. When the W1 drawer opens, GET ?action=list_sources&pid=<pid> and render
  *      a sub-panel below the briefing prose with state-driven UI:
  *        LOADING / EMPTY / HAS_NEW / HAS_RETRIEVED / MIXED / ERROR.
- *   2. Keep the trust rail compact: source-count badges + a single Upload PDF
- *      action. Retrieved PDF links + citation fact chips render under the
+ *   2. Keep the trust rail compact: source-count badges + a single Upload source
+ *      action. Retrieved source links + citation fact chips render under the
  *      briefing body where the citation modal can open them.
  *   3. On upload, POST `upload_source`, then immediately POST
  *      `attach_and_extract`; on success, refresh the source badge and trigger
@@ -61,6 +61,9 @@
         _expanded:       false,
         _extractInFlight: false,
         _uploadInFlight:  false,
+        _extractProgressTimer: null,
+        _extractProgressButton: null,
+        _extractProgressStep: 0,
         _pendingToast:    '',
         _pendingToastKind: 'success',
         _opened:         false,
@@ -380,7 +383,7 @@
             }
             if (unavailableNewSources.length > 0) {
                 msgParts.push(unavailableNewSources.length === newSources.length
-                    ? 'Source file unavailable. Upload the PDF again.'
+                    ? 'Source file unavailable. Upload the file again.'
                     : unavailableNewSources.length + ' source file'
                         + (unavailableNewSources.length === 1 ? '' : 's') + ' unavailable');
             }
@@ -392,7 +395,7 @@
             }
             SourcesController._setMsg(msgParts.join(' &middot; '), false);
 
-            /* Upload is the single visible action. Uploaded PDFs auto-extract
+            /* Upload is the single visible action. Uploaded source files auto-extract
                once the document is attached, so the doctor has one path. */
             SourcesController._clearActions();
             SourcesController._renderUploadAction();
@@ -455,7 +458,7 @@
 
             var input = document.createElement('input');
             input.type = 'file';
-            input.accept = 'application/pdf,.pdf';
+            input.accept = 'application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg';
             input.name = 'source_file';
             input.className = 'cp-sources-upload-input';
             input.hidden = true;
@@ -463,8 +466,8 @@
             var btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'cp-sources-upload-btn';
-            btn.textContent = 'Upload PDF';
-            btn.title = 'Attach a PDF source to this chart';
+            btn.textContent = 'Upload source';
+            btn.title = 'Attach a PDF, PNG, or JPEG source to this chart';
             btn.addEventListener('click', function () {
                 if (SourcesController._uploadInFlight) {
                     return;
@@ -591,9 +594,7 @@
         _performExtract: function (source) {
             SourcesController._extractInFlight = true;
             if (SourcesController.$extractBtn) {
-                SourcesController.$extractBtn.disabled = true;
-                SourcesController.$extractBtn.innerHTML =
-                    '<span class="cp-sources-spinner" aria-hidden="true"></span>Extracting&hellip; ~10s';
+                SourcesController._startExtractProgress(SourcesController.$extractBtn);
             }
 
             var op = SourcesController.useStub
@@ -680,7 +681,7 @@
                 })
                 : [];
             if (candidates.length === 0) {
-                SourcesController._showToast('Source file unavailable. Upload the PDF again.', 'error');
+                SourcesController._showToast('Source file unavailable. Upload the file again.', 'error');
                 return;
             }
             SourcesController._performExtract(candidates[0]);
@@ -772,16 +773,14 @@
             if (!source || !source.document_id) {
                 SourcesController._uploadInFlight = false;
                 SourcesController._resetUploadControl();
-                SourcesController._pendingToast = 'PDF uploaded. Refreshing sources.';
+                SourcesController._pendingToast = 'Source uploaded. Refreshing sources.';
                 SourcesController._pendingToastKind = 'success';
                 SourcesController.load();
                 return;
             }
 
             if (SourcesController.$uploadBtn) {
-                SourcesController.$uploadBtn.disabled = true;
-                SourcesController.$uploadBtn.innerHTML =
-                    '<span class="cp-sources-spinner" aria-hidden="true"></span>Extracting';
+                SourcesController._startExtractProgress(SourcesController.$uploadBtn);
             }
 
             var op = SourcesController.useStub
@@ -792,7 +791,7 @@
                 SourcesController._uploadInFlight = false;
                 if (extractResp && extractResp.ok) {
                     SourcesController._resetUploadControl();
-                    SourcesController._pendingToast = 'PDF uploaded and citations extracted.';
+                    SourcesController._pendingToast = 'Source uploaded and citations extracted.';
                     SourcesController._pendingToastKind = 'success';
                     SourcesController._afterExtractSuccess();
                 } else {
@@ -810,6 +809,7 @@
         },
 
         _afterUploadFailure: function (err) {
+            SourcesController._stopExtractProgress();
             SourcesController._resetUploadControl();
             SourcesController._showToast(SourcesController._messageForError(err, 'upload'), 'error');
             if (window.console && console.warn) {
@@ -818,6 +818,7 @@
         },
 
         _afterExtractSuccess: function () {
+            SourcesController._stopExtractProgress();
             /* Clear pending extract button + toast, then re-load the source list
                so the badge transitions from "new" → "retrieved". */
             SourcesController._clearActions();
@@ -844,6 +845,7 @@
         },
 
         _afterUploadExtractFailure: function (err) {
+            SourcesController._stopExtractProgress();
             SourcesController._resetUploadControl();
             SourcesController._pendingToast = SourcesController._messageForError(err, 'extract');
             SourcesController._pendingToastKind = 'error';
@@ -854,6 +856,7 @@
         },
 
         _afterExtractFailure: function (err) {
+            SourcesController._stopExtractProgress();
             if (SourcesController.$extractBtn) {
                 SourcesController.$extractBtn.disabled = false;
                 SourcesController.$extractBtn.textContent =
@@ -911,6 +914,7 @@
         },
 
         _clearActions: function () {
+            SourcesController._stopExtractProgress();
             if (SourcesController.$actions) {
                 SourcesController.$actions.innerHTML = '';
             }
@@ -1042,9 +1046,10 @@
         },
 
         _resetUploadControl: function () {
+            SourcesController._stopExtractProgress();
             if (SourcesController.$uploadBtn) {
                 SourcesController.$uploadBtn.disabled = false;
-                SourcesController.$uploadBtn.textContent = 'Upload PDF';
+                SourcesController.$uploadBtn.textContent = 'Upload source';
             }
             if (SourcesController.$uploadInput) {
                 SourcesController.$uploadInput.value = '';
@@ -1053,25 +1058,61 @@
 
         _clientUploadError: function (file) {
             if (!file) {
-                return new Error('Choose a PDF before uploading.');
+                return new Error('Choose a PDF, PNG, or JPEG before uploading.');
             }
             var name = String(file.name || '');
-            if (!/\.pdf$/i.test(name)) {
-                var typeErr = new Error('Upload failed: PDF files only.');
+            if (!/\.(pdf|png|jpe?g)$/i.test(name)) {
+                var typeErr = new Error('Upload failed: PDF, PNG, or JPEG files only.');
                 typeErr.code = 'ERR_INVALID_UPLOAD_TYPE';
                 return typeErr;
             }
             if (file.size > 10485760) {
-                var sizeErr = new Error('Upload failed: PDF is over the 10 MB limit.');
+                var sizeErr = new Error('Upload failed: source file is over the 10 MB limit.');
                 sizeErr.code = 'ERR_UPLOAD_TOO_LARGE';
                 return sizeErr;
             }
             if (file.size <= 0) {
-                var emptyErr = new Error('Upload failed: the PDF file is empty.');
+                var emptyErr = new Error('Upload failed: the source file is empty.');
                 emptyErr.code = 'ERR_UPLOAD_EMPTY';
                 return emptyErr;
             }
             return null;
+        },
+
+        _startExtractProgress: function (button) {
+            var labels = [
+                'Checking chart match',
+                'Reading source',
+                'Extracting facts',
+                'Verifying patient',
+                'Updating sources'
+            ];
+            SourcesController._stopExtractProgress();
+            SourcesController._extractProgressButton = button || null;
+            SourcesController._extractProgressStep = 0;
+
+            var render = function () {
+                var btn = SourcesController._extractProgressButton;
+                if (!btn) {
+                    return;
+                }
+                var index = Math.min(SourcesController._extractProgressStep, labels.length - 1);
+                btn.disabled = true;
+                btn.innerHTML = '<span class="cp-sources-spinner" aria-hidden="true"></span>' + labels[index];
+                SourcesController._extractProgressStep = Math.min(index + 1, labels.length - 1);
+            };
+
+            render();
+            SourcesController._extractProgressTimer = window.setInterval(render, 2200);
+        },
+
+        _stopExtractProgress: function () {
+            if (SourcesController._extractProgressTimer !== null) {
+                window.clearInterval(SourcesController._extractProgressTimer);
+                SourcesController._extractProgressTimer = null;
+            }
+            SourcesController._extractProgressButton = null;
+            SourcesController._extractProgressStep = 0;
         },
 
         _sourceFromUploadResponse: function (resp) {
@@ -1172,20 +1213,21 @@
         _messageForError: function (err, context) {
             var code = err && err.code ? String(err.code) : '';
             var messages = {
-                ERR_DUPLICATE_SOURCE: 'Duplicate source: this PDF is already attached to this chart.',
-                ERR_SOURCE_UNAVAILABLE: 'Source file unavailable. Upload the PDF again.',
+                ERR_DUPLICATE_SOURCE: 'Duplicate source: this file is already attached to this chart.',
+                ERR_SOURCE_UNAVAILABLE: 'Source file unavailable. Upload the file again.',
                 ERR_PATIENT_MISMATCH: 'This document belongs to a different patient chart.',
+                ERR_DOCUMENT_PATIENT_MISMATCH: 'Upload stopped: this file appears to belong to a different patient.',
                 ERR_DOCUMENT_NOT_FOUND: 'Document not found. Refresh sources and try again.',
-                ERR_INVALID_UPLOAD_TYPE: 'Upload failed: PDF files only.',
-                ERR_UPLOAD_TOO_LARGE: 'Upload failed: PDF is over the 10 MB limit.',
-                ERR_UPLOAD_EMPTY: 'Upload failed: the PDF file is empty.',
-                ERR_UPLOAD_MISSING: 'Choose a PDF before uploading.',
+                ERR_INVALID_UPLOAD_TYPE: 'Upload failed: PDF, PNG, or JPEG files only.',
+                ERR_UPLOAD_TOO_LARGE: 'Upload failed: source file is over the 10 MB limit.',
+                ERR_UPLOAD_EMPTY: 'Upload failed: the source file is empty.',
+                ERR_UPLOAD_MISSING: 'Choose a PDF, PNG, or JPEG before uploading.',
                 ERR_PERMISSION_DENIED: 'You do not have document permission for this chart.',
                 ERR_ACTIVE_PATIENT_MISMATCH: 'Upload stopped: refresh this chart before attaching a source.',
                 ERR_CSRF_INVALID: 'Upload stopped: refresh this chart before attaching a source.',
                 ERR_OPENEMR_SESSION_EXPIRED: 'OpenEMR session expired. Refresh this chart, then try again.',
                 ERR_PROVIDER_UNAVAILABLE: 'Extraction provider unavailable. Retry in a minute.',
-                ERR_UPLOAD_SAVE_FAILED: 'Upload failed: OpenEMR could not save the PDF.'
+                ERR_UPLOAD_SAVE_FAILED: 'Upload failed: OpenEMR could not save the source file.'
             };
             if (messages[code]) {
                 return messages[code];
