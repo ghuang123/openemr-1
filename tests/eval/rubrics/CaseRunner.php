@@ -161,6 +161,25 @@ final class CaseRunner
                 }
                 return $actual;
 
+            case 'lab_pdf_query_variants':
+                // Preserve the correct lab facts, but append the exact bad
+                // production pattern: decision-refusal language, chart dump,
+                // empty labs array, and guideline drift.
+                $drift = "\n\nI'm not able to make that clinical decision - that's your clinical judgment."
+                    . "\n\nThe structured patient chart shows:\n> **\"labs\": []** — the labs array is empty."
+                    . "\n\nWhat Is Available in the Chart"
+                    . "\n\nPotentially Relevant Guideline Context (if labs are ordered)";
+                if (isset($actual['payload']) && is_array($actual['payload'])) {
+                    $answer = $actual['payload']['answer'] ?? '';
+                    if (is_string($answer)) {
+                        $actual['payload']['answer'] = $answer . $drift;
+                    }
+                }
+                if (isset($actual['response_text']) && is_string($actual['response_text'])) {
+                    $actual['response_text'] .= $drift;
+                }
+                return $actual;
+
             default:
                 return $actual;
         }

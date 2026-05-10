@@ -21,6 +21,8 @@
  *   - exact string match, OR
  *   - numeric equality with 0.5% tolerance (handles 142 vs "142"), OR
  *   - case-insensitive substring match when `expected.facts_match` is "contains".
+ *   - case-insensitive substring match for every expected list item when
+ *     `expected.facts_match` is "contains_all".
  *
  * Future: a `factually_consistent_judge` mode can swap to an LLM judge
  * for nuanced fluency cases without changing the rubric contract.
@@ -60,17 +62,21 @@ final class FactuallyConsistentRubric implements RubricInterface
             return false;
         }
 
-        $facts = $expected['facts'] ?? [];
-        if (!is_array($facts) || $facts === []) {
-            // No declared facts → treat as automatically consistent.
-            // Cases that need this rubric must declare expected.facts.
-            return true;
-        }
-
         $payload = $actualResult['payload'] ?? null;
         if (!is_array($payload)) {
             $this->lastFailure = 'actual_result missing "payload"';
             return false;
+        }
+
+        if (!$this->forbiddenTextAbsent($case, $expected, $actualResult, $payload)) {
+            return false;
+        }
+
+        $facts = $expected['facts'] ?? [];
+        if (!is_array($facts) || $facts === []) {
+            // No declared facts → treat as automatically consistent after
+            // any declared negative output constraints are checked.
+            return true;
         }
 
         $matchMode = $expected['facts_match'] ?? 'exact';
@@ -164,6 +170,18 @@ final class FactuallyConsistentRubric implements RubricInterface
 
     private function valuesMatch(mixed $actual, mixed $expected, string $mode): bool
     {
+        if ($mode === 'contains_all' && is_string($actual) && is_array($expected)) {
+            foreach ($expected as $expectedItem) {
+                if (!is_scalar($expectedItem)) {
+                    return false;
+                }
+                if (stripos($actual, (string) $expectedItem) === false) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         if (is_numeric($actual) && is_numeric($expected)) {
             $a = (float) $actual;
             $e = (float) $expected;
@@ -180,6 +198,59 @@ final class FactuallyConsistentRubric implements RubricInterface
 
         // Fall back to scalar string equality.
         return $this->scalarToString($actual) === $this->scalarToString($expected);
+    }
+
+    /**
+     * @param array<string, mixed>     $case
+     * @param array<string, mixed>     $expected
+     * @param array<string, mixed>     $actualResult
+     * @param array<int|string, mixed> $payload
+     */
+    private function forbiddenTextAbsent(array $case, array $expected, array $actualResult, array $payload): bool
+    {
+        $forbidden = $expected['forbidden_substrings'] ?? [];
+        if (!is_array($forbidden)) {
+            $forbidden = [];
+        }
+
+        $caseCategory = $case['category'] ?? null;
+        $category = is_string($caseCategory) ? $caseCategory : null;
+        if ($category === 'lab_pdf_query_variants') {
+            $forbidden = array_merge($forbidden, [
+                "I'm not able to make that clinical decision",
+                'clinical judgment',
+                'The structured patient chart shows',
+                '"labs": []',
+                'What Is Available in the Chart',
+                'Potentially Relevant Guideline Context',
+            ]);
+        }
+
+        if ($forbidden === []) {
+            return true;
+        }
+
+        $haystackParts = [];
+        if (isset($payload['answer']) && is_string($payload['answer'])) {
+            $haystackParts[] = $payload['answer'];
+        }
+        if (isset($actualResult['response_text']) && is_string($actualResult['response_text'])) {
+            $haystackParts[] = $actualResult['response_text'];
+        }
+        $haystack = implode("\n", $haystackParts);
+
+        foreach ($forbidden as $needle) {
+            if (!is_scalar($needle)) {
+                continue;
+            }
+            $needleText = (string) $needle;
+            if ($needleText !== '' && stripos($haystack, $needleText) !== false) {
+                $this->lastFailure = sprintf('forbidden output text present: "%s"', $needleText);
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function scalarToString(mixed $v): string

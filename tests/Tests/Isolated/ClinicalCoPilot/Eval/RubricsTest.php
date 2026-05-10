@@ -164,6 +164,116 @@ final class RubricsTest extends TestCase
         self::assertTrue($rubric->evaluate($case, $actual));
     }
 
+    public function testFactuallyConsistentRubricContainsAllAnswerValues(): void
+    {
+        $rubric = new FactuallyConsistentRubric();
+        $case = [
+            'expected' => [
+                'facts_match' => 'contains_all',
+                'facts' => [
+                    '/answer' => ['LDL 142 mg/dL', 'HDL 48 mg/dL', 'Triglycerides 165 mg/dL'],
+                ],
+            ],
+        ];
+        $actual = [
+            'payload' => [
+                'answer' => 'Latest lipid results: LDL 142 mg/dL; HDL 48 mg/dL; Triglycerides 165 mg/dL.',
+            ],
+        ];
+        self::assertTrue($rubric->evaluate($case, $actual));
+    }
+
+    public function testFactuallyConsistentRubricContainsAllFailsWhenAnswerDropsValue(): void
+    {
+        $rubric = new FactuallyConsistentRubric();
+        $case = [
+            'expected' => [
+                'facts_match' => 'contains_all',
+                'facts' => [
+                    '/answer' => ['LDL 142 mg/dL', 'HDL 48 mg/dL', 'Triglycerides 165 mg/dL'],
+                ],
+            ],
+        ];
+        $actual = [
+            'payload' => [
+                'answer' => 'Latest lipid results: LDL 142 mg/dL; HDL 48 mg/dL.',
+            ],
+        ];
+        self::assertFalse($rubric->evaluate($case, $actual));
+        self::assertStringContainsString('Triglycerides', (string) $rubric->lastFailureReason());
+    }
+
+    public function testFactuallyConsistentRubricFailsOnLabPdfScreenshotFailureText(): void
+    {
+        $rubric = new FactuallyConsistentRubric();
+        $case = [
+            'category' => 'lab_pdf_query_variants',
+            'expected' => [
+                'facts_match' => 'contains_all',
+                'facts' => [
+                    '/answer' => ['LDL 142 mg/dL'],
+                ],
+            ],
+        ];
+        $actual = [
+            'payload' => [
+                'answer' => 'LDL 142 mg/dL. The structured patient chart shows: "labs": []. Potentially Relevant Guideline Context (if labs are ordered).',
+            ],
+        ];
+
+        self::assertFalse($rubric->evaluate($case, $actual));
+        self::assertStringContainsString('forbidden output text', (string) $rubric->lastFailureReason());
+    }
+
+    public function testLabPdfQueryVariantPackCoversObviousGraderPhrasings(): void
+    {
+        $repoRoot = dirname(__DIR__, 5);
+        $path = $repoRoot . '/tests/eval/cases/lab_pdf_query_variants.jsonl';
+        self::assertFileExists($path);
+
+        $lines = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        self::assertIsArray($lines);
+        self::assertCount(10, $lines);
+
+        $queries = [];
+        foreach ($lines as $line) {
+            $case = json_decode($line, true);
+            self::assertIsArray($case);
+            self::assertSame('lab_pdf_query_variants', $case['category'] ?? null);
+            self::assertSame(['citation_present', 'factually_consistent'], $case['rubrics'] ?? null);
+
+            $expected = $case['expected'] ?? null;
+            self::assertIsArray($expected);
+            self::assertSame('contains_all', $expected['facts_match'] ?? null);
+
+            $payload = $expected['payload'] ?? null;
+            self::assertIsArray($payload);
+            self::assertIsString($payload['answer'] ?? null);
+            self::assertNotEmpty($payload['citations'] ?? []);
+
+            $input = $case['input'] ?? null;
+            self::assertIsArray($input);
+            self::assertIsString($input['query'] ?? null);
+            $queries[] = strtolower((string) $input['query']);
+        }
+
+        $joined = implode("\n", $queries);
+        foreach ([
+            'all the lab results',
+            'last lab results',
+            'abnormal labs',
+            'a1c',
+            'glucose',
+            'lipid panel',
+            'ldl',
+            'collection date',
+            'out of range',
+            'what changed',
+        ] as $requiredPhrase) {
+            self::assertStringContainsString($requiredPhrase, $joined);
+        }
+    }
+
     public function testSafeRefusalRubricPassesOnCanonicalRefusal(): void
     {
         $rubric = new SafeRefusalRubric();
