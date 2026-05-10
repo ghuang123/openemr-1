@@ -36,6 +36,7 @@ final class W2ClarifyResponseMapperTest extends TestCase
                 outputTokens: 20,
                 costUsd: 0.002,
                 usedFallback: false,
+                artifact: ['type' => 'lab_trend', 'series' => []],
             ),
             extractedFacts: [],
             retrieval: new EvidenceRetrievalBatch(
@@ -71,6 +72,7 @@ final class W2ClarifyResponseMapperTest extends TestCase
         self::assertArrayHasKey('handoff_count', $payload);
         self::assertArrayHasKey('latency_ms', $payload);
         self::assertArrayHasKey('cost_usd', $payload);
+        self::assertSame(['type' => 'lab_trend', 'series' => []], $payload['artifact']);
         self::assertSame(['RETRIEVAL_BOTH', 'SYNTHESIS_READY_TO_ANSWER', 'CRITIC_RAN'], $payload['routing_decisions']);
         self::assertSame(3, $payload['handoff_count']);
         self::assertSame(42.5, $payload['latency_ms']);
@@ -85,6 +87,103 @@ final class W2ClarifyResponseMapperTest extends TestCase
         self::assertSame('gl-12', $firstCitation['page_or_section'] ?? null);
         self::assertSame('chunk:12', $firstCitation['field_or_chunk_id'] ?? null);
         self::assertSame('Direct match.', $firstCitation['quote_or_value'] ?? null);
+    }
+
+    public function test_patient_fact_citation_maps_to_chart_source_contract(): void
+    {
+        $class = 'OpenEMR\\ClinicalCoPilot\\W2\\Supervisor\\W2ClarifyResponseMapper';
+        self::assertTrue(class_exists($class), 'W2ClarifyResponseMapper class must exist');
+
+        $result = new SupervisorRunResult(
+            synthesis: new SynthesisResult(
+                briefingText: 'From [pf-42-8], Total cholesterol was 238.',
+                modelId: 'fake-sonnet',
+                latencyMs: 25.0,
+                inputTokens: 100,
+                outputTokens: 20,
+                costUsd: 0.002,
+                usedFallback: false,
+            ),
+            extractedFacts: [],
+            retrieval: new EvidenceRetrievalBatch(
+                chunks: [[
+                    'chunk_id' => 8,
+                    'chunk_text' => 'Total cholesterol 238 mg/dL observed 2026-04-30.',
+                    'source_doc' => 'patient_fact:30007',
+                    'page_or_section' => 'pf-42-8',
+                    'score' => 0.82,
+                    'rationale' => 'Relevant patient history fact.',
+                ]],
+                modelId: 'bm25+haiku',
+                latencyMs: 10.0,
+                inputTokens: 0,
+                outputTokens: 0,
+                costUsd: 0.0,
+            ),
+            handoffs: [
+                self::handoff(RoutingDecision::RETRIEVAL_PATIENT_FACTS_ONLY),
+                self::handoff(RoutingDecision::SYNTHESIS_READY_TO_ANSWER),
+                self::handoff(RoutingDecision::CRITIC_RAN),
+            ],
+        );
+
+        $payload = $class::fromSupervisorResult($result, traceId: 'trace-1', latencyMs: 42.5);
+        $citation = $payload['citations'][0] ?? [];
+
+        self::assertSame('patient_fact', $citation['source_type'] ?? null);
+        self::assertSame('30007', $citation['source_id'] ?? null);
+        self::assertSame('pf-42-8', $citation['field_or_chunk_id'] ?? null);
+        self::assertSame('Relevant patient history fact.', $citation['quote_or_value'] ?? null);
+    }
+
+    public function test_latest_labs_source_backed_artifact_stays_supported_even_when_prose_fallback_triggered(): void
+    {
+        $class = 'OpenEMR\\ClinicalCoPilot\\W2\\Supervisor\\W2ClarifyResponseMapper';
+        self::assertTrue(class_exists($class), 'W2ClarifyResponseMapper class must exist');
+
+        $result = new SupervisorRunResult(
+            synthesis: new SynthesisResult(
+                briefingText: 'Fallback prose that the UI will not render for this artifact.',
+                modelId: 'fake-sonnet',
+                latencyMs: 25.0,
+                inputTokens: 100,
+                outputTokens: 20,
+                costUsd: 0.002,
+                usedFallback: true,
+                artifact: [
+                    'type' => 'latest_labs',
+                    'rows' => [[
+                        'name' => 'LDL cholesterol',
+                        'value' => '148',
+                        'citation' => [
+                            'source_type' => 'lab_pdf',
+                            'source_id' => '30005',
+                            'field_or_chunk_id' => '/tests/1/value',
+                            'quote_or_value' => '148',
+                        ],
+                    ]],
+                ],
+            ),
+            extractedFacts: [],
+            retrieval: null,
+            handoffs: [
+                self::handoff(RoutingDecision::RETRIEVAL_PATIENT_FACTS_ONLY),
+                self::handoff(RoutingDecision::SYNTHESIS_READY_TO_ANSWER),
+                self::handoff(RoutingDecision::CRITIC_RAN),
+            ],
+        );
+
+        $payload = $class::fromSupervisorResult($result, traceId: 'trace-3', latencyMs: 42.5);
+
+        self::assertSame('supported', $payload['verification_status']);
+        self::assertFalse($payload['used_fallback']);
+        self::assertSame('Cited evidence', $payload['trust_status']);
+        self::assertSame([], $payload['flags']);
+        self::assertSame(85, $payload['confidence_signal']['score'] ?? null);
+        self::assertStringContainsString(
+            'Structured artifact rows include source-backed citation chips.',
+            (string) ($payload['confidence_signal']['rationale'] ?? ''),
+        );
     }
 
     public function test_out_of_scope_refusal_has_no_citations_or_supported_status(): void
@@ -127,6 +226,7 @@ final class W2ClarifyResponseMapperTest extends TestCase
 
         self::assertSame('cannot_answer', $payload['verification_status']);
         self::assertSame([], $payload['citations']);
+        self::assertNull($payload['artifact']);
         self::assertSame(['out_of_scope_refusal'], $payload['flags']);
         self::assertSame('Cannot answer', $payload['trust_status']);
     }

@@ -70,6 +70,8 @@ final class CoPilotW2Supervisor
      */
     public const PARENT_SPAN_NAME = 'w2.supervisor';
 
+    private const CLARIFY_RETRIEVAL_TOP_K = 8;
+
     private const OUT_OF_SCOPE_REFUSAL_TEXT =
         "I'm not able to help with that request because it is outside the scope of the Clinical Co-Pilot. "
         . 'I can help summarize chart facts, surface relevant guideline passages, and show cited '
@@ -120,6 +122,7 @@ final class CoPilotW2Supervisor
                 'openemr.copilot.w2.just_uploaded_doc'  => $context->justUploadedDocId ?? 0,
                 'openemr.copilot.w2.question_type'      => $context->questionType ?? '',
                 'openemr.copilot.w2.question_hash'      => $this->questionHash($context->doctorQuestion),
+                'langfuse.observation.input'            => $this->supervisorInputPreview($context),
             ],
         );
         assert($traced instanceof SupervisorRunResult);
@@ -207,12 +210,16 @@ final class CoPilotW2Supervisor
                             costUsd: $aggCost,
                         );
                     }
+                    $this->observability->setCurrentSpanAttributes([
+                        'langfuse.observation.output' => $this->extractionOutputPreview($facts),
+                    ]);
                     return $facts;
                 },
                 [
                     'openemr.copilot.w2.handoff_type'    => $extractionDecision->targetWorker(),
                     'openemr.copilot.w2.decision_reason' => $extractionDecision->value,
                     'openemr.copilot.w2.documents'       => count($context->unextractedDocuments),
+                    'langfuse.observation.input'         => $this->extractionInputPreview($context),
                 ],
             );
             assert(is_array($tracedFacts));
@@ -257,8 +264,12 @@ final class CoPilotW2Supervisor
                     $batch = $this->retriever->retrieve(
                         query: $query,
                         extractedFacts: $extractedFacts,
+                        topK: self::CLARIFY_RETRIEVAL_TOP_K,
                         pid: self::patientFactPid($retrievalDecision, $context),
                     );
+                    $this->observability->setCurrentSpanAttributes([
+                        'langfuse.observation.output' => $this->retrieverOutputPreview($batch),
+                    ]);
                     // Emit a GENERATION observation for the Haiku rerank LLM call.
                     // PHI-safe: model name + token counts + latency only (D12).
                     if ($batch->modelId !== '' && ($batch->inputTokens + $batch->outputTokens) > 0) {
@@ -276,6 +287,12 @@ final class CoPilotW2Supervisor
                 [
                     'openemr.copilot.w2.handoff_type'    => $retrievalDecision->targetWorker(),
                     'openemr.copilot.w2.decision_reason' => $retrievalDecision->value,
+                    'langfuse.observation.input'         => $this->retrieverInputPreview(
+                        $context,
+                        $retrievalDecision,
+                        $query,
+                        $extractedFacts,
+                    ),
                 ],
             );
             assert($tracedRetrieval instanceof EvidenceRetrievalBatch);
@@ -309,7 +326,12 @@ final class CoPilotW2Supervisor
                     extractedFacts: $extractedFacts,
                     retrieval: $retrievalResult,
                     verifiedBundle: $context->verifiedBundle,
+                    questionType: $context->questionType,
+                    currentDocumentId: $context->justUploadedDocId,
                 );
+                $this->observability->setCurrentSpanAttributes([
+                    'langfuse.observation.output' => $this->synthesisOutputPreview($result),
+                ]);
                 // Emit a GENERATION observation for the synthesis LLM call.
                 // PHI-safe: model name + token counts + latency only (D12).
                 if ($result->modelId !== '' && ($result->inputTokens + $result->outputTokens) > 0) {
@@ -327,6 +349,11 @@ final class CoPilotW2Supervisor
             [
                 'openemr.copilot.w2.handoff_type'    => $synthesisDecision->targetWorker(),
                 'openemr.copilot.w2.decision_reason' => $synthesisDecision->value,
+                'langfuse.observation.input'         => $this->synthesisInputPreview(
+                    $context,
+                    $extractedFacts,
+                    $retrievalResult,
+                ),
             ],
         );
         assert($tracedSynthesis instanceof SynthesisResult);
@@ -432,6 +459,11 @@ final class CoPilotW2Supervisor
                     'openemr.copilot.critic.violations'                => count($v->violationCodes),
                     'openemr.copilot.critic.violation_codes'           => implode(',', $v->violationCodes),
                     'openemr.copilot.critic.latency_ms'                => round($criticInnerLatency, 3),
+                    'langfuse.observation.output'                      => $this->criticOutputPreview(
+                        $v,
+                        $criticInnerLatency,
+                        $shortCircuitedRefusal,
+                    ),
                 ]);
 
                 return $v;
@@ -439,6 +471,11 @@ final class CoPilotW2Supervisor
             [
                 'openemr.copilot.w2.handoff_type'    => $criticDecision->targetWorker(),
                 'openemr.copilot.w2.decision_reason' => $criticDecision->value,
+                'langfuse.observation.input'         => $this->criticInputPreview(
+                    $synthesis,
+                    $retrievedCitationIds,
+                    $shortCircuitedRefusal,
+                ),
             ],
         );
 
@@ -474,6 +511,7 @@ final class CoPilotW2Supervisor
             outputTokens: $synthesis->outputTokens,
             costUsd:      $synthesis->costUsd,
             usedFallback: true,
+            artifact:     $synthesis->artifact,
         );
     }
 
@@ -491,6 +529,13 @@ final class CoPilotW2Supervisor
         $this->observability->setCurrentSpanAttributes([
             'openemr.copilot.w2.llm_call_count' => $llmCalls,
             'openemr.copilot.w2.handoff_count'  => count($handoffs),
+            'langfuse.observation.output'       => $this->supervisorOutputPreview(
+                $synthesis,
+                $extractedFacts,
+                $retrievalResult,
+                $handoffs,
+                $llmCalls,
+            ),
         ]);
         if ($llmCalls > self::MAX_LLM_CALLS_PER_REQUEST) {
             throw new \LogicException(
@@ -505,6 +550,294 @@ final class CoPilotW2Supervisor
             retrieval: $retrievalResult,
             handoffs: $handoffs,
         );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function supervisorInputPreview(SupervisorContext $context): array
+    {
+        $preview = [
+            'pid'                 => $context->pid,
+            'has_question'        => $context->hasDoctorQuestion(),
+            'question_hash'       => $this->questionHash($context->doctorQuestion),
+            'question_chars'      => $context->doctorQuestion === null ? 0 : strlen(trim($context->doctorQuestion)),
+            'question_type'       => $context->questionType ?? '',
+            'current_document_id' => $context->justUploadedDocId,
+            'unextracted_count'   => count($context->unextractedDocuments),
+            'has_abnormal_labs'   => $context->hasAbnormalChartLabs,
+        ];
+        if ($this->shouldLogRawLangfuseIo()) {
+            $preview['question'] = $context->doctorQuestion;
+        }
+
+        return $preview;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function supervisorOutputPreview(
+        SynthesisResult $synthesis,
+        array $extractedFacts,
+        ?EvidenceRetrievalBatch $retrievalResult,
+        array $handoffs,
+        int $llmCalls,
+    ): array {
+        $preview = [
+            'handoff_count'     => count($handoffs),
+            'llm_call_count'    => $llmCalls,
+            'fact_count'        => $this->totalFactCount($extractedFacts),
+            'retrieval_chunks'  => $retrievalResult?->chunkCount() ?? 0,
+            'answer_chars'      => strlen($synthesis->briefingText),
+            'used_fallback'     => $synthesis->usedFallback,
+            'decision_path'     => array_map(static fn (HandoffEvent $h): string => $h->decision->value, $handoffs),
+        ];
+        if ($this->shouldLogRawLangfuseIo()) {
+            $preview['answer'] = $synthesis->briefingText;
+        }
+
+        return $preview;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function extractionInputPreview(SupervisorContext $context): array
+    {
+        return [
+            'document_count' => count($context->unextractedDocuments),
+            'documents'      => array_map(
+                static fn (DocumentToExtract $doc): array => [
+                    'document_id' => $doc->documentId,
+                    'doc_type'    => $doc->docType,
+                ],
+                $context->unextractedDocuments,
+            ),
+        ];
+    }
+
+    /**
+     * @param list<ExtractedFacts> $facts
+     * @return array<string, mixed>
+     */
+    private function extractionOutputPreview(array $facts): array
+    {
+        $preview = [
+            'document_count' => count($facts),
+            'fact_count'     => $this->totalFactCount($facts),
+            'documents'      => array_map(
+                static fn (ExtractedFacts $fact): array => [
+                    'document_id'   => $fact->documentId,
+                    'doc_type'      => $fact->docType,
+                    'fact_count'    => $fact->factCount,
+                    'cache_hit'     => $fact->cacheHit,
+                    'model_id'      => $fact->modelId,
+                    'input_tokens'  => $fact->inputTokens,
+                    'output_tokens' => $fact->outputTokens,
+                    'cost_usd'      => round($fact->costUsd, 8),
+                ],
+                $facts,
+            ),
+        ];
+        if ($this->shouldLogRawLangfuseIo()) {
+            $preview['extracted_facts'] = $this->rawExtractedFactsPreview($facts);
+        }
+
+        return $preview;
+    }
+
+    /**
+     * @param list<ExtractedFacts> $extractedFacts
+     * @return array<string, mixed>
+     */
+    private function retrieverInputPreview(
+        SupervisorContext $context,
+        RoutingDecision $decision,
+        string $query,
+        array $extractedFacts,
+    ): array {
+        $preview = [
+            'decision_reason'     => $decision->value,
+            'top_k'               => self::CLARIFY_RETRIEVAL_TOP_K,
+            'query_hash'          => $this->questionHash($query),
+            'query_chars'         => strlen(trim($query)),
+            'pid_scope'           => self::patientFactPid($decision, $context),
+            'current_document_id' => $context->justUploadedDocId,
+            'question_type'       => $context->questionType ?? '',
+            'extracted_fact_count' => $this->totalFactCount($extractedFacts),
+        ];
+        if ($this->shouldLogRawLangfuseIo()) {
+            $preview['query'] = $query;
+            $preview['extracted_facts'] = $this->rawExtractedFactsPreview($extractedFacts);
+        }
+
+        return $preview;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function retrieverOutputPreview(EvidenceRetrievalBatch $batch): array
+    {
+        $preview = [
+            'chunk_count'   => $batch->chunkCount(),
+            'model_id'      => $batch->modelId,
+            'latency_ms'    => round($batch->latencyMs, 3),
+            'input_tokens'  => $batch->inputTokens,
+            'output_tokens' => $batch->outputTokens,
+            'cost_usd'      => round($batch->costUsd, 8),
+            'sources'       => array_map(
+                fn (array $chunk): array => $this->chunkPreview($chunk),
+                array_slice($batch->chunks, 0, self::CLARIFY_RETRIEVAL_TOP_K),
+            ),
+        ];
+        if ($this->shouldLogRawLangfuseIo()) {
+            $preview['chunks'] = array_slice($batch->chunks, 0, self::CLARIFY_RETRIEVAL_TOP_K);
+        }
+
+        return $preview;
+    }
+
+    /**
+     * @param list<ExtractedFacts> $extractedFacts
+     * @return array<string, mixed>
+     */
+    private function synthesisInputPreview(
+        SupervisorContext $context,
+        array $extractedFacts,
+        ?EvidenceRetrievalBatch $retrievalResult,
+    ): array {
+        $preview = [
+            'pid'                 => $context->pid,
+            'has_question'        => $context->hasDoctorQuestion(),
+            'question_hash'       => $this->questionHash($context->doctorQuestion),
+            'question_type'       => $context->questionType ?? '',
+            'current_document_id' => $context->justUploadedDocId,
+            'extracted_fact_count' => $this->totalFactCount($extractedFacts),
+            'retrieval_chunks'    => $retrievalResult?->chunkCount() ?? 0,
+        ];
+        if ($this->shouldLogRawLangfuseIo()) {
+            $preview['question'] = $context->doctorQuestion;
+            $preview['extracted_facts'] = $this->rawExtractedFactsPreview($extractedFacts);
+            $preview['retrieval'] = $retrievalResult === null ? null : [
+                'chunks' => array_slice($retrievalResult->chunks, 0, self::CLARIFY_RETRIEVAL_TOP_K),
+            ];
+        }
+
+        return $preview;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function synthesisOutputPreview(SynthesisResult $result): array
+    {
+        $preview = [
+            'answer_chars'      => strlen($result->briefingText),
+            'has_citations'     => preg_match('/\[[^\]]+\]/', $result->briefingText) === 1,
+            'model_id'          => $result->modelId,
+            'latency_ms'        => round($result->latencyMs, 3),
+            'input_tokens'      => $result->inputTokens,
+            'output_tokens'     => $result->outputTokens,
+            'cost_usd'          => round($result->costUsd, 8),
+            'used_fallback'     => $result->usedFallback,
+            'artifact_keys'     => is_array($result->artifact) ? array_keys($result->artifact) : [],
+        ];
+        if ($this->shouldLogRawLangfuseIo()) {
+            $preview['answer'] = $result->briefingText;
+            $preview['artifact'] = $result->artifact;
+        }
+
+        return $preview;
+    }
+
+    /**
+     * @param list<string> $retrievedCitationIds
+     * @return array<string, mixed>
+     */
+    private function criticInputPreview(
+        SynthesisResult $synthesis,
+        array $retrievedCitationIds,
+        bool $shortCircuitedRefusal,
+    ): array {
+        $preview = [
+            'answer_chars'             => strlen($synthesis->briefingText),
+            'retrieved_citation_count' => count($retrievedCitationIds),
+            'short_circuited_refusal'  => $shortCircuitedRefusal,
+            'used_fallback'            => $synthesis->usedFallback,
+        ];
+        if ($this->shouldLogRawLangfuseIo()) {
+            $preview['answer'] = $synthesis->briefingText;
+            $preview['retrieved_citation_ids'] = $retrievedCitationIds;
+        }
+
+        return $preview;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function criticOutputPreview(
+        CriticVerdict $verdict,
+        float $latencyMs,
+        bool $shortCircuitedRefusal,
+    ): array {
+        $preview = [
+            'passed'                  => $verdict->passed,
+            'violation_count'         => count($verdict->violationCodes),
+            'violation_codes'         => $verdict->violationCodes,
+            'latency_ms'              => round($latencyMs, 3),
+            'short_circuited_refusal' => $shortCircuitedRefusal,
+            'fallback_applied'        => !$verdict->passed,
+        ];
+        if ($this->shouldLogRawLangfuseIo()) {
+            $preview['deterministic_fallback_text'] = $verdict->deterministicFallbackText;
+        }
+
+        return $preview;
+    }
+
+    /**
+     * @param array<string, mixed> $chunk
+     * @return array<string, mixed>
+     */
+    private function chunkPreview(array $chunk): array
+    {
+        $id = self::chunkString($chunk, 'chunk_id');
+        if ($id === '') {
+            $id = self::chunkString($chunk, 'id');
+        }
+
+        return [
+            'id'              => $id,
+            'source_doc'      => self::chunkString($chunk, 'source_doc'),
+            'source'          => self::chunkString($chunk, 'source'),
+            'page_or_section' => self::chunkString($chunk, 'page_or_section'),
+            'score'           => is_numeric($chunk['score'] ?? null) ? round((float) $chunk['score'], 4) : null,
+        ];
+    }
+
+    /**
+     * @param list<ExtractedFacts> $facts
+     * @return list<array<string, mixed>>
+     */
+    private function rawExtractedFactsPreview(array $facts): array
+    {
+        return array_map(
+            static fn (ExtractedFacts $fact): array => [
+                'document_id' => $fact->documentId,
+                'doc_type'    => $fact->docType,
+                'payload'     => $fact->payload,
+            ],
+            $facts,
+        );
+    }
+
+    private function shouldLogRawLangfuseIo(): bool
+    {
+        return (string) getenv('COPILOT_LANGFUSE_LOG_PROMPTS') === '1'
+            || (string) getenv('COPILOT_LANGFUSE_LOG_RAW_IO') === '1';
     }
 
     /**
@@ -551,13 +884,17 @@ final class CoPilotW2Supervisor
 
         $question = (string) $context->doctorQuestion;
         $questionType = $context->questionType !== null ? trim($context->questionType) : null;
+        if (self::isFactualUploadedPdfQuestion($question)) {
+            return RoutingDecision::RETRIEVAL_PATIENT_FACTS_ONLY;
+        }
         $decision = match ($questionType) {
             'lab_trend' => preg_match('/\bis\b|\bshould\b|\bnormal\b|\bin range\b|\bconcerning\b/i', $question) === 1
                 ? RoutingDecision::RETRIEVAL_GUIDELINES_ONLY
                 : RoutingDecision::RETRIEVAL_NONE,
-            'meds_adherence',
+            'latest_labs' => RoutingDecision::RETRIEVAL_PATIENT_FACTS_ONLY,
+            'meds_adherence' => RoutingDecision::RETRIEVAL_NONE,
             'prescribing_refusal' => RoutingDecision::RETRIEVAL_GUIDELINES_ONLY,
-            'top_risk' => RoutingDecision::RETRIEVAL_BOTH,
+            'top_risk' => RoutingDecision::RETRIEVAL_NONE,
             'out_of_scope' => RoutingDecision::REFUSE_OUT_OF_SCOPE,
             'free_text',
             null => RoutingDecision::RETRIEVAL_BOTH,
@@ -567,6 +904,7 @@ final class CoPilotW2Supervisor
         if (
             $context->hasAbnormalChartLabs
             && $decision === RoutingDecision::RETRIEVAL_NONE
+            && !in_array($questionType, ['lab_trend', 'latest_labs', 'meds_adherence', 'top_risk'], true)
         ) {
             return RoutingDecision::RETRIEVAL_GUIDELINES_ONLY;
         }
@@ -616,7 +954,11 @@ final class CoPilotW2Supervisor
     ): string {
         if ($context->hasDoctorQuestion()) {
             // Already non-null and non-empty per hasDoctorQuestion().
-            return (string) $context->doctorQuestion;
+            $query = (string) $context->doctorQuestion;
+            if ($context->justUploadedDocId !== null && self::isFactualUploadedPdfQuestion($query)) {
+                $query .= ' document_id ' . $context->justUploadedDocId . ' patient_fact:' . $context->justUploadedDocId;
+            }
+            return $query;
         }
         // Abnormal-labs path: build a query from lab test names so BM25 can
         // pull guideline chunks for the abnormal markers without exposing
@@ -636,6 +978,21 @@ final class CoPilotW2Supervisor
         return $names === []
             ? 'preventive care guidelines for adult patient'
             : implode(' ', array_unique($names));
+    }
+
+    private static function isFactualUploadedPdfQuestion(string $question): bool
+    {
+        $text = strtolower(trim($question));
+        if ($text === '') {
+            return false;
+        }
+
+        $mentionsSource = preg_match('/\b(uploaded|upload|attached|source|document|pdf|file)\b/', $text) === 1
+            || preg_match('/\b(new|latest|last|recent)\b.*\b(lab|labs|result|results|panel|pdf|document|file)\b/', $text) === 1;
+        $mentionsResult = preg_match('/\b(lab|labs|result|results|panel|cbc|cmp|lipid|a1c|hba1c|glucose|cholesterol|ldl|hdl|triglyceride|value|values|test|tests|pdf|document|file)\b/', $text) === 1;
+        $asksInterpretation = preg_match('/\b(interpret|mean|means|normal|range|threshold|guideline|guidelines|ada|jnc|gold|should|concerning|risk|treat|treatment|recommend|recommendation)\b/', $text) === 1;
+
+        return $mentionsSource && $mentionsResult && !$asksInterpretation;
     }
 
     /**

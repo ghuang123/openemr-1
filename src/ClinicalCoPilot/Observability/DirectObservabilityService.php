@@ -33,12 +33,21 @@ namespace OpenEMR\ClinicalCoPilot\Observability;
 
 final class DirectObservabilityService implements ObservabilityServiceInterface
 {
+    private const OBSERVATION_INPUT_ATTRIBUTE = 'langfuse.observation.input';
+
+    private const OBSERVATION_OUTPUT_ATTRIBUTE = 'langfuse.observation.output';
+
     private string $traceId;
 
     private bool $traceCreated = false;
 
     /** @var list<string> */
     private array $spanStack = [];
+
+    /** @var list<array<string, mixed>> */
+    private array $spanAttributeStack = [];
+
+    private ?string $lastGenerationId = null;
 
     /**
      * @param array<string, scalar> $resourceAttributes Static request-wide tags
@@ -70,18 +79,20 @@ final class DirectObservabilityService implements ObservabilityServiceInterface
         $spanId = $this->newSpanId();
         $parent = end($this->spanStack);
         $this->spanStack[] = $spanId;
+        $this->spanAttributeStack[] = $attributes;
 
         $startMicro = microtime(true);
 
         try {
             $result = $callback();
-            $this->finalizeSpan($spanId, $parent ?: null, $spanName, $startMicro, $attributes, null);
+            $this->finalizeSpan($spanId, $parent ?: null, $spanName, $startMicro, $this->currentSpanAttributes($attributes), null);
             return $result;
         } catch (\Throwable $exception) {
-            $this->finalizeSpan($spanId, $parent ?: null, $spanName, $startMicro, $attributes, $exception);
+            $this->finalizeSpan($spanId, $parent ?: null, $spanName, $startMicro, $this->currentSpanAttributes($attributes), $exception);
             throw $exception;
         } finally {
             array_pop($this->spanStack);
+            array_pop($this->spanAttributeStack);
         }
     }
 
@@ -114,11 +125,21 @@ final class DirectObservabilityService implements ObservabilityServiceInterface
         }
         // Update the in-flight span's metadata via span-update. Langfuse
         // merges metadata across update events on the same observation id.
-        $this->emitter->enqueue('span-update', [
+        $body = [
             'id'       => $parent,
             'traceId'  => $this->traceId,
-            'metadata' => $this->normalizeAttributes($attributes),
-        ]);
+        ];
+        $metadataAttributes = $this->extractObservationPreviewFields($body, $attributes);
+        if ($metadataAttributes !== []) {
+            $body['metadata'] = $this->normalizeAttributes($metadataAttributes);
+        }
+
+        $this->emitter->enqueue('span-update', $body);
+
+        $idx = count($this->spanAttributeStack) - 1;
+        if ($idx >= 0) {
+            $this->spanAttributeStack[$idx] = array_merge($this->spanAttributeStack[$idx], $attributes);
+        }
     }
 
     #[\Override]
@@ -158,6 +179,17 @@ final class DirectObservabilityService implements ObservabilityServiceInterface
         }
 
         $this->emitter->enqueue('score-create', $payload);
+
+        if ($this->lastGenerationId !== null && $this->lastGenerationId !== '') {
+            $observationPayload = $payload;
+            $observationPayload['id'] = $this->buildScoreId(
+                $resolvedTraceId,
+                $name,
+                ($discriminator ?? '') . '|observation|' . $this->lastGenerationId,
+            );
+            $observationPayload['observationId'] = $this->lastGenerationId;
+            $this->emitter->enqueue('score-create', $observationPayload);
+        }
     }
 
     #[\Override]
@@ -177,6 +209,7 @@ final class DirectObservabilityService implements ObservabilityServiceInterface
         $parent     = end($this->spanStack);
         $genId      = $this->newSpanId();
         $nowIso     = $this->nowIso();
+        $this->lastGenerationId = $genId;
         // Compute a start time from now minus latency so the generation
         // observation's start/end bracket matches the actual LLM call window.
         $startMicro = microtime(true) - ($latencyMs / 1000.0);
@@ -263,8 +296,9 @@ final class DirectObservabilityService implements ObservabilityServiceInterface
         if ($parentObservationId !== null) {
             $body['parentObservationId'] = $parentObservationId;
         }
-        if ($attributes !== []) {
-            $body['metadata'] = $this->normalizeAttributes($attributes);
+        $metadataAttributes = $this->extractObservationPreviewFields($body, $attributes);
+        if ($metadataAttributes !== []) {
+            $body['metadata'] = $this->normalizeAttributes($metadataAttributes);
         }
         if ($exception !== null) {
             $body['level']         = 'ERROR';
@@ -287,6 +321,19 @@ final class DirectObservabilityService implements ObservabilityServiceInterface
     private function buildScoreId(string $traceId, string $name, ?string $discriminator): string
     {
         return substr(sha1($traceId . '|' . $name . '|' . ($discriminator ?? '')), 0, 32);
+    }
+
+    /**
+     * @param array<string, mixed> $fallback
+     * @return array<string, mixed>
+     */
+    private function currentSpanAttributes(array $fallback): array
+    {
+        $idx = count($this->spanAttributeStack) - 1;
+        if ($idx < 0) {
+            return $fallback;
+        }
+        return $this->spanAttributeStack[$idx];
     }
 
     private function normalizeScoreValue(float|int|string $value, string $dataType): float|int|string
@@ -332,6 +379,65 @@ final class DirectObservabilityService implements ObservabilityServiceInterface
             $json = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
             return $json === false ? '[unserializable-array]' : $json;
         }
+        $json = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        return $json === false ? '[unserializable-value]' : $json;
+    }
+
+    /**
+     * Langfuse renders observation `input` and `output` in the Preview pane.
+     * Keep those out of metadata so reviewers do not have to inspect raw JSON.
+     *
+     * @param array<string, mixed> $body
+     * @param array<string, mixed> $attributes
+     * @return array<string, mixed>
+     */
+    private function extractObservationPreviewFields(array &$body, array $attributes): array
+    {
+        if (array_key_exists(self::OBSERVATION_INPUT_ATTRIBUTE, $attributes)) {
+            $body['input'] = $this->normalizeObservationPreviewValue(
+                $attributes[self::OBSERVATION_INPUT_ATTRIBUTE],
+            );
+            unset($attributes[self::OBSERVATION_INPUT_ATTRIBUTE]);
+        }
+
+        if (array_key_exists(self::OBSERVATION_OUTPUT_ATTRIBUTE, $attributes)) {
+            $body['output'] = $this->normalizeObservationPreviewValue(
+                $attributes[self::OBSERVATION_OUTPUT_ATTRIBUTE],
+            );
+            unset($attributes[self::OBSERVATION_OUTPUT_ATTRIBUTE]);
+        }
+
+        return $attributes;
+    }
+
+    /**
+     * Preserve structured arrays for Langfuse's formatted Preview tab while
+     * still collapsing objects/enums into JSON-safe scalar representations.
+     *
+     * @return bool|int|float|string|array<mixed>|null
+     */
+    private function normalizeObservationPreviewValue(mixed $value): bool|int|float|string|array|null
+    {
+        if (is_bool($value) || is_int($value) || is_float($value) || is_string($value) || $value === null) {
+            return $value;
+        }
+        if ($value instanceof \BackedEnum) {
+            return is_scalar($value->value) ? (string) $value->value : $value->name;
+        }
+        if ($value instanceof \UnitEnum) {
+            return $value->name;
+        }
+        if ($value instanceof \Stringable) {
+            return (string) $value;
+        }
+        if (is_array($value)) {
+            $normalized = [];
+            foreach ($value as $key => $item) {
+                $normalized[$key] = $this->normalizeObservationPreviewValue($item);
+            }
+            return $normalized;
+        }
+
         $json = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         return $json === false ? '[unserializable-value]' : $json;
     }

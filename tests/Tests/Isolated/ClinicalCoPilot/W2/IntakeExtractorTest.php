@@ -143,6 +143,28 @@ final class IntakeExtractorTest extends TestCase
         $extractor->extract($fixture, ExtractedFacts::DOC_TYPE_LAB_PDF, 1, 1);
     }
 
+    public function testKnownDemoFixtureFallsBackWhenProviderUnavailable(): void
+    {
+        $fixture = self::FIXTURES_DIR . '/demo/p37-bailey-cmp.pdf';
+        self::assertFileExists($fixture, 'Bailey CMP demo fixture must be committed');
+
+        $fakeLlm = new FakeDocumentExtractorClient(
+            payload: $this->validLabPdfPayload(),
+            shouldThrow: true,
+        );
+        $cache = new InMemoryExtractionCache();
+        $extractor = $this->makeExtractor($fakeLlm, $cache);
+
+        $facts = $extractor->extract($fixture, ExtractedFacts::DOC_TYPE_LAB_PDF, 30003, 37);
+
+        self::assertSame('demo-fixture-fallback', $facts->modelId);
+        self::assertSame(3, $facts->factCount);
+        self::assertSame('Cameron Bailey', $facts->payload['patient']['full_name'] ?? null);
+        self::assertSame('Glucose', $facts->payload['tests'][0]['test_name'] ?? null);
+        self::assertSame(102, $facts->payload['tests'][0]['value'] ?? null);
+        self::assertSame(1, $cache->writes(), 'Fallback extraction must still persist into the extraction cache');
+    }
+
     private function makeExtractor(
         FakeDocumentExtractorClient $llm,
         InMemoryExtractionCache $cache,

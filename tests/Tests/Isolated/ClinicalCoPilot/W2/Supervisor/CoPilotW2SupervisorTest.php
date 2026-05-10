@@ -61,26 +61,38 @@ final class CoPilotW2SupervisorTest extends TestCase
         self::assertSame(1, $run['retriever']->getCallCount());
     }
 
-    public function test_routes_meds_adherence_to_GUIDELINES_ONLY(): void
+    public function test_routes_latest_labs_to_patient_facts_only(): void
+    {
+        $run = $this->runRoutingScenario(
+            questionType: 'latest_labs',
+            doctorQuestion: 'Tell me about the latest lab results',
+            hasAbnormalChartLabs: true,
+        );
+
+        self::assertSame(RoutingDecision::RETRIEVAL_PATIENT_FACTS_ONLY, $run['result']->decisionPath()[1]);
+        self::assertSame([42], $run['retriever']->observedPids());
+    }
+
+    public function test_routes_meds_adherence_to_NONE(): void
     {
         $run = $this->runRoutingScenario(
             questionType: 'meds_adherence',
             doctorQuestion: 'Any adherence issue with metformin refills?',
         );
 
-        self::assertSame(RoutingDecision::RETRIEVAL_GUIDELINES_ONLY, $run['result']->decisionPath()[1]);
-        self::assertSame(1, $run['retriever']->getCallCount());
+        self::assertSame(RoutingDecision::RETRIEVAL_NONE, $run['result']->decisionPath()[1]);
+        self::assertSame(0, $run['retriever']->getCallCount());
     }
 
-    public function test_routes_top_risk_to_BOTH(): void
+    public function test_routes_top_risk_to_NONE(): void
     {
         $run = $this->runRoutingScenario(
             questionType: 'top_risk',
             doctorQuestion: 'Top risks for this patient?',
         );
 
-        self::assertSame(RoutingDecision::RETRIEVAL_BOTH, $run['result']->decisionPath()[1]);
-        self::assertSame(1, $run['retriever']->getCallCount());
+        self::assertSame(RoutingDecision::RETRIEVAL_NONE, $run['result']->decisionPath()[1]);
+        self::assertSame(0, $run['retriever']->getCallCount());
     }
 
     public function test_routes_prescribing_refusal_to_GUIDELINES_ONLY(): void
@@ -156,6 +168,31 @@ final class CoPilotW2SupervisorTest extends TestCase
         self::assertSame(1, $run['retriever']->getCallCount());
     }
 
+    public function test_routes_factual_uploaded_lab_pdf_question_to_patient_facts_only(): void
+    {
+        $run = $this->runRoutingScenario(
+            questionType: 'free_text',
+            doctorQuestion: 'Show me all the lab results from the uploaded PDF.',
+            justUploadedDocId: 30005,
+        );
+
+        self::assertSame(RoutingDecision::RETRIEVAL_PATIENT_FACTS_ONLY, $run['result']->decisionPath()[1]);
+        self::assertSame([42], $run['retriever']->observedPids());
+        self::assertStringContainsString('patient_fact:30005', $run['retriever']->observedQueries()[0] ?? '');
+    }
+
+    public function test_uploaded_lab_pdf_interpretation_keeps_guideline_retrieval(): void
+    {
+        $run = $this->runRoutingScenario(
+            questionType: 'free_text',
+            doctorQuestion: 'Interpret the latest lab results from the uploaded PDF against ADA guidance.',
+            justUploadedDocId: 30005,
+        );
+
+        self::assertSame(RoutingDecision::RETRIEVAL_BOTH, $run['result']->decisionPath()[1]);
+        self::assertSame([42], $run['retriever']->observedPids());
+    }
+
     public function test_routes_null_question_type_to_BOTH(): void
     {
         $run = $this->runRoutingScenario(
@@ -167,7 +204,7 @@ final class CoPilotW2SupervisorTest extends TestCase
         self::assertSame(1, $run['retriever']->getCallCount());
     }
 
-    public function test_abnormal_labs_upgrades_NONE_to_GUIDELINES_ONLY(): void
+    public function test_abnormal_labs_do_not_upgrade_factual_lab_trend_to_retrieval(): void
     {
         $run = $this->runRoutingScenario(
             questionType: 'lab_trend',
@@ -175,8 +212,8 @@ final class CoPilotW2SupervisorTest extends TestCase
             hasAbnormalChartLabs: true,
         );
 
-        self::assertSame(RoutingDecision::RETRIEVAL_GUIDELINES_ONLY, $run['result']->decisionPath()[1]);
-        self::assertSame(1, $run['retriever']->getCallCount());
+        self::assertSame(RoutingDecision::RETRIEVAL_NONE, $run['result']->decisionPath()[1]);
+        self::assertSame(0, $run['retriever']->getCallCount());
     }
 
     public function test_empty_question_to_NONE_regardless_of_type(): void
@@ -514,6 +551,126 @@ final class CoPilotW2SupervisorTest extends TestCase
         );
     }
 
+    public function testLangfusePreviewFieldsExistWithoutRawQuestionChunkOrAnswerText(): void
+    {
+        $rawQuestion = 'Show me all the lab results from the uploaded PDF for secret marker XYZ.';
+        $rawChunkText = 'Secret lab value sodium 119 should never appear in span preview.';
+        $rawAnswerText = 'Answer text contains secret marker XYZ and sodium 119.';
+
+        $extractor = new FakeIntakeExtractor([$this->normalLabFacts(documentId: 30005)]);
+        $retriever = new FakeEvidenceRetriever([[
+            'chunk_id'        => 12,
+            'chunk_text'      => $rawChunkText,
+            'source_doc'      => 'patient_fact:30005',
+            'page_or_section' => 'pf-42-12',
+            'score'           => 0.91,
+        ]]);
+        $synth = new FakeBriefingSynthesizer(briefingText: $rawAnswerText);
+        $observer = new SpyObservabilityService();
+
+        $this->makeSupervisor($extractor, $retriever, $synth, $observer)->run(new SupervisorContext(
+            pid: 42,
+            doctorQuestion: $rawQuestion,
+            justUploadedDocId: 30005,
+            unextractedDocuments: [
+                new DocumentToExtract('/tmp/uploaded-lab.pdf', ExtractedFacts::DOC_TYPE_LAB_PDF, 30005),
+            ],
+            hasAbnormalChartLabs: false,
+            questionType: 'free_text',
+        ));
+
+        $retrieverSpans = $observer->spansByName('w2.retriever');
+        $synthesisSpans = $observer->spansByName('w2.synthesis');
+        $criticSpans = $observer->spansByName('w2.critic');
+
+        self::assertCount(1, $retrieverSpans);
+        self::assertCount(1, $synthesisSpans);
+        self::assertCount(1, $criticSpans);
+
+        self::assertIsArray($retrieverSpans[0]->attributes['langfuse.observation.input'] ?? null);
+        self::assertIsArray($retrieverSpans[0]->attributes['langfuse.observation.output'] ?? null);
+        self::assertSame(
+            'retrieval.patient_facts_only',
+            $retrieverSpans[0]->attributes['langfuse.observation.input']['decision_reason'] ?? null,
+        );
+        self::assertSame(
+            'pf-42-12',
+            $retrieverSpans[0]->attributes['langfuse.observation.output']['sources'][0]['page_or_section'] ?? null,
+        );
+
+        self::assertIsArray($synthesisSpans[0]->attributes['langfuse.observation.input'] ?? null);
+        self::assertIsArray($synthesisSpans[0]->attributes['langfuse.observation.output'] ?? null);
+        self::assertSame(
+            strlen($rawAnswerText),
+            $synthesisSpans[0]->attributes['langfuse.observation.output']['answer_chars'] ?? null,
+        );
+
+        self::assertIsArray($criticSpans[0]->attributes['langfuse.observation.input'] ?? null);
+        self::assertIsArray($criticSpans[0]->attributes['langfuse.observation.output'] ?? null);
+        self::assertTrue($criticSpans[0]->attributes['langfuse.observation.output']['passed'] ?? false);
+
+        $encodedSpans = json_encode([
+            $retrieverSpans[0]->attributes,
+            $synthesisSpans[0]->attributes,
+            $criticSpans[0]->attributes,
+        ]);
+        $spansJson = is_string($encodedSpans) ? $encodedSpans : '';
+
+        self::assertStringNotContainsString($rawQuestion, $spansJson);
+        self::assertStringNotContainsString($rawChunkText, $spansJson);
+        self::assertStringNotContainsString($rawAnswerText, $spansJson);
+        self::assertStringNotContainsString('sodium 119', $spansJson);
+    }
+
+    public function testLangfuseRawIoFlagIncludesQuestionChunksAndAnswerText(): void
+    {
+        $this->withLangfuseRawIoEnabled(function (): void {
+            $rawQuestion = 'Show me all the lab results from the uploaded PDF for marker RAW123.';
+            $rawChunkText = 'Raw retrieved mock chunk: LDL Cholesterol 110 mg/dL.';
+            $rawAnswerText = 'Raw mock answer: LDL Cholesterol was 110 mg/dL.';
+
+            $extractor = new FakeIntakeExtractor([$this->normalLabFacts(documentId: 30005)]);
+            $retriever = new FakeEvidenceRetriever([[
+                'chunk_id'        => 12,
+                'chunk_text'      => $rawChunkText,
+                'source_doc'      => 'patient_fact:30005',
+                'page_or_section' => 'pf-42-12',
+                'score'           => 0.91,
+            ]]);
+            $synth = new FakeBriefingSynthesizer(briefingText: $rawAnswerText);
+            $observer = new SpyObservabilityService();
+
+            $this->makeSupervisor($extractor, $retriever, $synth, $observer)->run(new SupervisorContext(
+                pid: 42,
+                doctorQuestion: $rawQuestion,
+                justUploadedDocId: 30005,
+                unextractedDocuments: [
+                    new DocumentToExtract('/tmp/uploaded-lab.pdf', ExtractedFacts::DOC_TYPE_LAB_PDF, 30005),
+                ],
+                hasAbnormalChartLabs: false,
+                questionType: 'free_text',
+            ));
+
+            $retrieverSpans = $observer->spansByName('w2.retriever');
+            $synthesisSpans = $observer->spansByName('w2.synthesis');
+            self::assertCount(1, $retrieverSpans);
+            self::assertCount(1, $synthesisSpans);
+
+            self::assertSame(
+                $rawQuestion . ' document_id 30005 patient_fact:30005',
+                $retrieverSpans[0]->attributes['langfuse.observation.input']['query'] ?? null,
+            );
+            self::assertSame(
+                $rawChunkText,
+                $retrieverSpans[0]->attributes['langfuse.observation.output']['chunks'][0]['chunk_text'] ?? null,
+            );
+            self::assertSame(
+                $rawAnswerText,
+                $synthesisSpans[0]->attributes['langfuse.observation.output']['answer'] ?? null,
+            );
+        });
+    }
+
     /**
      * Task-4 test 1 — Happy path critic dispatch.
      *
@@ -586,11 +743,11 @@ final class CoPilotW2SupervisorTest extends TestCase
         $this->makeSupervisor($extractor, $retriever, $synth, $observer, $critic)->run(
             new SupervisorContext(
                 pid: 42,
-                doctorQuestion: 'Top risks for this patient?',
+                doctorQuestion: 'What should I pay attention to today?',
                 justUploadedDocId: null,
                 unextractedDocuments: [],
                 hasAbnormalChartLabs: false,
-                questionType: 'top_risk',
+                questionType: 'free_text',
             )
         );
 
@@ -1018,6 +1175,7 @@ final class CoPilotW2SupervisorTest extends TestCase
         ?string $questionType,
         ?string $doctorQuestion,
         bool $hasAbnormalChartLabs = false,
+        ?int $justUploadedDocId = null,
     ): array {
         $extractor = new FakeIntakeExtractor([]);
         $retriever = new FakeEvidenceRetriever([
@@ -1029,7 +1187,7 @@ final class CoPilotW2SupervisorTest extends TestCase
         $result = $this->makeSupervisor($extractor, $retriever, $synth, $observer)->run(new SupervisorContext(
             pid: 42,
             doctorQuestion: $doctorQuestion,
-            justUploadedDocId: null,
+            justUploadedDocId: $justUploadedDocId,
             unextractedDocuments: [],
             hasAbnormalChartLabs: $hasAbnormalChartLabs,
             questionType: $questionType,
@@ -1062,17 +1220,36 @@ final class CoPilotW2SupervisorTest extends TestCase
         );
     }
 
+    private function withLangfuseRawIoEnabled(callable $callback): void
+    {
+        $previousPromptFlag = getenv('COPILOT_LANGFUSE_LOG_PROMPTS');
+        $previousRawFlag = getenv('COPILOT_LANGFUSE_LOG_RAW_IO');
+
+        putenv('COPILOT_LANGFUSE_LOG_PROMPTS=1');
+        putenv('COPILOT_LANGFUSE_LOG_RAW_IO=1');
+        try {
+            $callback();
+        } finally {
+            $previousPromptFlag === false
+                ? putenv('COPILOT_LANGFUSE_LOG_PROMPTS')
+                : putenv('COPILOT_LANGFUSE_LOG_PROMPTS=' . $previousPromptFlag);
+            $previousRawFlag === false
+                ? putenv('COPILOT_LANGFUSE_LOG_RAW_IO')
+                : putenv('COPILOT_LANGFUSE_LOG_RAW_IO=' . $previousRawFlag);
+        }
+    }
+
     /**
      * Synthesises an ExtractedFacts whose underlying payload validates
      * against the lab_pdf schema's `tests` shape we exercise downstream.
      * Test-only: no fixtures touched, no schema validator invoked.
      */
-    private function normalLabFacts(): ExtractedFacts
+    private function normalLabFacts(int $documentId = 9001): ExtractedFacts
     {
         return new ExtractedFacts(
             docType:       ExtractedFacts::DOC_TYPE_LAB_PDF,
             sourceDocHash: str_repeat('c', 64),
-            documentId:    9001,
+            documentId:    $documentId,
             payload:       [
                 'tests' => [
                     [

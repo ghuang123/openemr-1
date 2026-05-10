@@ -20,6 +20,8 @@ declare(strict_types=1);
 namespace OpenEMR\ClinicalCoPilot\Recording;
 
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceBundle;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceInterface;
 
 final class EvidenceToolExecutor
 {
@@ -39,9 +41,12 @@ final class EvidenceToolExecutor
         'get_family_history',
     ];
 
+    private ?EvidenceBundle $bundle = null;
+
     public function __construct(
         private readonly EvidenceAssembler $assembler,
         private readonly int $pid,
+        private readonly ?EvidenceSourceInterface $evidenceSource = null,
     ) {}
 
     /**
@@ -52,6 +57,11 @@ final class EvidenceToolExecutor
      */
     public function execute(string $toolName, array $input): string
     {
+        if ($this->evidenceSource !== null) {
+            $data = $this->executeFromEvidenceBundle($toolName);
+            return json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '[]';
+        }
+
         $data = match ($toolName) {
             'get_medications'  => $this->assembler->fetchMedications($this->pid),
             'get_problems'     => $this->assembler->fetchProblems($this->pid),
@@ -69,5 +79,29 @@ final class EvidenceToolExecutor
         };
 
         return json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '[]';
+    }
+
+    private function executeFromEvidenceBundle(string $toolName): mixed
+    {
+        $bundle = $this->bundle ??= $this->evidenceSource?->assembleForPatient($this->pid);
+        if (!$bundle instanceof EvidenceBundle) {
+            throw new \RuntimeException('Evidence source did not return an EvidenceBundle');
+        }
+
+        return match ($toolName) {
+            'get_medications'    => $bundle->medications,
+            'get_problems'       => $bundle->problems,
+            'get_allergies'      => $bundle->allergies,
+            'get_vitals'         => $bundle->vitals,
+            'get_labs'           => $bundle->labs,
+            'get_notes'          => $bundle->notes,
+            'get_encounters'     => $bundle->encounters,
+            'get_immunizations'  => $bundle->immunizations,
+            'get_reminders'      => $bundle->reminders,
+            'get_procedures'     => $bundle->procedures,
+            'get_social_history' => $bundle->socialHistory,
+            'get_family_history' => $bundle->familyHistory,
+            default              => throw new \InvalidArgumentException("Unknown tool: {$toolName}"),
+        };
     }
 }

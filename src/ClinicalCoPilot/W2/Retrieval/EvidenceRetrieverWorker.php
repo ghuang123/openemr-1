@@ -107,7 +107,18 @@ final class EvidenceRetrieverWorker implements RetrieverInterface
         }
 
         $rerankStarted = microtime(true);
-        $reranked      = $this->reranker->rerank($query, $candidates, $topK);
+        try {
+            $reranked = $this->reranker->rerank($query, $candidates, $topK);
+        } catch (\Throwable $e) {
+            $rerankLatency = (microtime(true) - $rerankStarted) * 1000.0;
+            $this->logger->warning('EvidenceRetrieverWorker: rerank failed; returning fused candidates', [
+                'exception'         => $e::class,
+                'candidate_count'    => count($candidates),
+                'returned_count'     => min($topK, count($candidates)),
+                'rerank_latency_ms'  => round($rerankLatency, 1),
+            ]);
+            return array_slice($candidates, 0, $topK);
+        }
         $rerankLatency = (microtime(true) - $rerankStarted) * 1000.0;
 
         $this->logger->info('EvidenceRetrieverWorker: rerank completed', [

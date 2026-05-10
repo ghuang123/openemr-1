@@ -257,6 +257,25 @@ final class EvidenceRetrieverWorkerTest extends TestCase
         self::assertSame(0, $dense->patientCalls, 'Patient dense query is skipped after guideline dense throws');
     }
 
+    public function test_rerank_failure_returns_bm25_candidates_without_throwing(): void
+    {
+        $fake = new FakeRerankerLlmClient(
+            structuredPayload: ['scores' => []],
+            shouldThrow: true,
+        );
+        $worker = new EvidenceRetrieverWorker(
+            bm25:     new BM25Retriever(self::corpus()),
+            reranker: new HaikuReranker($fake),
+            bm25TopN: 50,
+        );
+
+        $results = $worker->retrieve('diabetes A1c metformin lipid', 3);
+
+        self::assertCount(3, $results);
+        self::assertContains(1, array_map(static fn (RetrievalResult $r): int => $r->chunkId, $results));
+        self::assertContains(2, array_map(static fn (RetrievalResult $r): int => $r->chunkId, $results));
+    }
+
     public function test_skips_patient_facts_query_when_pid_null(): void
     {
         $dense = self::denseSpy(guidelines: [self::denseResult(8, 'dense guideline')]);

@@ -47,6 +47,10 @@ interface BriefingSynthesizerInterface
      *                                              retrieval was skipped.
      * @param ?VerifiedBundle      $verifiedBundle W1 chart evidence bundle used
      *                                             to populate <patient_chart>.
+     * @param ?string              $questionType   UI supplied starter-chip type,
+     *                                             when present.
+     * @param ?int                 $currentDocumentId Source document the user is
+     *                                             asking about, when known.
      */
     public function synthesize(
         int $pid,
@@ -54,5 +58,7 @@ interface BriefingSynthesizerInterface
         array $extractedFacts,
         ?EvidenceRetrievalBatch $retrieval,
         ?VerifiedBundle $verifiedBundle = null,
+        ?string $questionType = null,
+        ?int $currentDocumentId = null,
     ): SynthesisResult;
 }

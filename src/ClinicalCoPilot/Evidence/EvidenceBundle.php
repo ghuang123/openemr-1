@@ -165,7 +165,7 @@ final readonly class EvidenceBundle
      * @param list<ProblemRecord>          $problems        Active medical problem list (diagnoses).
      * @param VitalsRecord|null            $vitals          Most recent vitals record, or null if none recorded.
      * @param list<ReminderRecord>         $reminders       Active/past-due clinical reminders from the rules engine.
-     * @param list<LabRecord>              $labs            Recent lab results (newest first, max 10).
+     * @param list<LabRecord>              $labs            Recent lab results (newest first, max 24).
      * @param \DateTimeImmutable           $assembledAt     UTC timestamp of assembly.
      * @param list<ImmunizationRecord>     $immunizations   Phase 1: most-recent immunization per CVX (older summarized).
      * @param list<FamilyHistoryRecord>    $familyHistory   Phase 1: structured family-history rows (empty when sparse).

@@ -40,7 +40,7 @@ class EvidenceAssembler implements EvidenceSourceInterface
     private const MAX_NOTES = 5;
 
     /** Maximum number of recent lab results to surface in the briefing. */
-    private const MAX_LABS = 10;
+    private const MAX_LABS = 24;
 
     /** Maximum number of recent procedure orders to surface in the briefing. */
     private const MAX_PROCEDURES = 10;

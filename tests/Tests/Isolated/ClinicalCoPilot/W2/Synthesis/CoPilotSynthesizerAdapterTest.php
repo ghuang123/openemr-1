@@ -69,6 +69,28 @@ final class CoPilotSynthesizerAdapterTest extends TestCase
         self::assertStringNotContainsString('<patient_history>', $prompt);
     }
 
+    public function test_factual_uploaded_pdf_question_uses_compact_source_answer_style(): void
+    {
+        $fake = new CapturingSynthesizerLlmClient('Compact PDF answer.');
+        $adapter = new CoPilotSynthesizerAdapter($fake);
+
+        $adapter->synthesize(
+            pid: 42,
+            doctorQuestion: 'Show me all the lab results from the uploaded PDF.',
+            extractedFacts: [],
+            retrieval: self::retrieval(),
+            verifiedBundle: self::verifiedBundle(),
+            questionType: 'free_text',
+            currentDocumentId: 30007,
+        );
+
+        $prompt = self::lastUserPrompt($fake);
+        self::assertStringContainsString('<answer_style>', $prompt);
+        self::assertStringContainsString('Do not dump the full chart', self::lastSystemPrompt($fake));
+        self::assertStringContainsString('Prioritize retrieved patient-history citations from document_id 30007', $prompt);
+        self::assertStringContainsString('If the retrieved source is an immunization record', $prompt);
+    }
+
     public function test_system_instruction_includes_banned_verbs(): void
     {
         $fake = new CapturingSynthesizerLlmClient('Safe response.');
@@ -111,6 +133,257 @@ final class CoPilotSynthesizerAdapterTest extends TestCase
         );
     }
 
+    public function test_lab_trend_starter_chip_builds_structured_artifact(): void
+    {
+        $fake = new CapturingSynthesizerLlmClient('Charted A1c values are shown in the trend card.');
+        $adapter = new CoPilotSynthesizerAdapter($fake);
+
+        $result = $adapter->synthesize(
+            pid: 42,
+            doctorQuestion: 'How have lab values trended?',
+            extractedFacts: [],
+            retrieval: null,
+            verifiedBundle: self::verifiedBundle(),
+            questionType: 'lab_trend',
+        );
+
+        self::assertIsArray($result->artifact);
+        self::assertSame('lab_trend', $result->artifact['type'] ?? null);
+        self::assertNotEmpty($result->artifact['series'] ?? []);
+        self::assertSame('Hemoglobin A1c', $result->artifact['series'][0]['label'] ?? null);
+        self::assertCount(3, $result->artifact['series'][0]['points'] ?? []);
+        self::assertStringContainsString('<starter_chip_artifact>', self::lastUserPrompt($fake));
+    }
+
+    public function test_lab_trend_starter_chip_skips_single_point_vaccine_values(): void
+    {
+        $fake = new CapturingSynthesizerLlmClient('No trend chart is available.');
+        $adapter = new CoPilotSynthesizerAdapter($fake);
+
+        $bundle = new VerifiedBundle(
+            new EvidenceBundle(
+                pid: 42,
+                medications: [],
+                allergies: [],
+                encounters: [],
+                notes: [],
+                problems: [],
+                vitals: null,
+                reminders: [],
+                labs: [[
+                    'name' => 'MMR (Measles, Mumps, Rubella)',
+                    'value' => '1 DOSE',
+                    'units' => 'DOSE',
+                    'range' => null,
+                    'abnormal' => null,
+                    'date' => '2025-04-15',
+                ]],
+                assembledAt: new \DateTimeImmutable('2026-05-07T00:00:00+00:00'),
+                patientAgeYears: 5,
+                patientSex: 'Female',
+            ),
+            VerificationStatus::Supported,
+            [],
+            'test',
+        );
+
+        $result = $adapter->synthesize(
+            pid: 42,
+            doctorQuestion: 'How have lab values trended?',
+            extractedFacts: [],
+            retrieval: null,
+            verifiedBundle: $bundle,
+            questionType: 'lab_trend',
+        );
+
+        self::assertSame('lab_trend', $result->artifact['type'] ?? null);
+        self::assertSame([], $result->artifact['series'] ?? null);
+        self::assertStringContainsString('No longitudinal numeric lab series', (string) ($result->artifact['summary'] ?? ''));
+    }
+
+    public function test_latest_labs_intent_builds_source_backed_latest_result_artifact(): void
+    {
+        $fake = new CapturingSynthesizerLlmClient('Latest lab rows are shown below.');
+        $adapter = new CoPilotSynthesizerAdapter($fake);
+        $bundle = new VerifiedBundle(
+            new EvidenceBundle(
+                pid: 42,
+                medications: [],
+                allergies: [],
+                encounters: [],
+                notes: [],
+                problems: [],
+                vitals: null,
+                reminders: [],
+                labs: [[
+                    'name' => 'LDL Cholesterol',
+                    'value' => '148',
+                    'units' => 'mg/dL',
+                    'range' => '<100',
+                    'abnormal' => 'H',
+                    'date' => '2026-05-09',
+                    '_extracted_meta' => [
+                        'source' => 'extracted_facts',
+                        'doc_type' => ExtractedFacts::DOC_TYPE_LAB_PDF,
+                        'document_id' => 30005,
+                        'pdf_hash' => str_repeat('b', 64),
+                        'citation' => [
+                            'source_type' => 'lab_pdf',
+                            'source_id' => '30005',
+                            'page_or_section' => 'p1',
+                            'field_or_chunk_id' => '/tests/1/value',
+                            'quote_or_value' => '148',
+                        ],
+                    ],
+                ], [
+                    'name' => 'Hemoglobin A1c',
+                    'value' => '5.9',
+                    'units' => '%',
+                    'range' => '<5.7',
+                    'abnormal' => 'H',
+                    'date' => '2026-05-03',
+                ], [
+                    'name' => 'Hypertension',
+                    'value' => 'active',
+                    'units' => '',
+                    'range' => null,
+                    'abnormal' => null,
+                    'date' => '2026-05-09',
+                ]],
+                assembledAt: new \DateTimeImmutable('2026-05-09T00:00:00+00:00'),
+                patientAgeYears: 55,
+                patientSex: 'Female',
+            ),
+            VerificationStatus::Supported,
+            [],
+            'test',
+        );
+
+        $result = $adapter->synthesize(
+            pid: 42,
+            doctorQuestion: 'Tell me about the latest lab results',
+            extractedFacts: [],
+            retrieval: null,
+            verifiedBundle: $bundle,
+            questionType: 'latest_labs',
+        );
+
+        self::assertIsArray($result->artifact);
+        self::assertSame('latest_labs', $result->artifact['type'] ?? null);
+        self::assertSame('2026-05-09', $result->artifact['date'] ?? null);
+        self::assertCount(1, $result->artifact['rows'] ?? []);
+        self::assertSame('LDL cholesterol', $result->artifact['rows'][0]['name'] ?? null);
+        self::assertSame('30005', $result->artifact['rows'][0]['citation']['source_id'] ?? null);
+        self::assertSame('/tests/1/value', $result->artifact['rows'][0]['citation']['field_or_chunk_id'] ?? null);
+        self::assertStringContainsString('<starter_chip_artifact>', self::lastUserPrompt($fake));
+    }
+
+    public function test_latest_labs_intent_explains_non_traditional_lab_section_records(): void
+    {
+        $fake = new CapturingSynthesizerLlmClient('No traditional lab panel rows are present.');
+        $adapter = new CoPilotSynthesizerAdapter($fake);
+        $bundle = new VerifiedBundle(
+            new EvidenceBundle(
+                pid: 42,
+                medications: [],
+                allergies: [],
+                encounters: [],
+                notes: [],
+                problems: [],
+                vitals: null,
+                reminders: [],
+                labs: [[
+                    'name' => 'MMR (Measles, Mumps, Rubella)',
+                    'value' => '1 of 2',
+                    'units' => 'dose',
+                    'range' => 'Per ACIP schedule (12-15 mo)',
+                    'abnormal' => 'N',
+                    'date' => '2025-04-15',
+                    '_extracted_meta' => [
+                        'source' => 'extracted_facts',
+                        'doc_type' => ExtractedFacts::DOC_TYPE_LAB_PDF,
+                        'document_id' => 30005,
+                        'pdf_hash' => str_repeat('c', 64),
+                        'citation' => [
+                            'source_type' => 'lab_pdf',
+                            'source_id' => '30005',
+                            'page_or_section' => 'p1',
+                            'field_or_chunk_id' => '/tests/0/value',
+                            'quote_or_value' => 'MMR dose 1',
+                        ],
+                    ],
+                ]],
+                assembledAt: new \DateTimeImmutable('2026-05-09T00:00:00+00:00'),
+                patientAgeYears: 2,
+                patientSex: 'Male',
+            ),
+            VerificationStatus::Supported,
+            [],
+            'test',
+        );
+
+        $result = $adapter->synthesize(
+            pid: 42,
+            doctorQuestion: 'Tell me about the labs',
+            extractedFacts: [],
+            retrieval: null,
+            verifiedBundle: $bundle,
+            questionType: 'latest_labs',
+        );
+
+        self::assertSame('latest_labs', $result->artifact['type'] ?? null);
+        self::assertSame('No traditional lab results', $result->artifact['title'] ?? null);
+        self::assertTrue($result->artifact['non_traditional'] ?? false);
+        self::assertStringContainsString('No traditional lab panel was found', (string) ($result->artifact['summary'] ?? ''));
+        self::assertSame('30005', $result->artifact['rows'][0]['citation']['source_id'] ?? null);
+        self::assertSame('/tests/0/value', $result->artifact['rows'][0]['citation']['field_or_chunk_id'] ?? null);
+    }
+
+    public function test_meds_adherence_starter_chip_does_not_invent_adherence(): void
+    {
+        $fake = new CapturingSynthesizerLlmClient('Medication list is shown below.');
+        $adapter = new CoPilotSynthesizerAdapter($fake);
+
+        $result = $adapter->synthesize(
+            pid: 42,
+            doctorQuestion: 'What medications is this patient taking?',
+            extractedFacts: [],
+            retrieval: null,
+            verifiedBundle: self::verifiedBundle(),
+            questionType: 'meds_adherence',
+        );
+
+        self::assertIsArray($result->artifact);
+        self::assertSame('meds_adherence', $result->artifact['type'] ?? null);
+        self::assertSame('Lisinopril', $result->artifact['rows'][0]['name'] ?? null);
+        self::assertCount(1, $result->artifact['rows']);
+        self::assertStringContainsString(
+            'No refill or dispense evidence',
+            (string) ($result->artifact['rows'][0]['adherence_signal'] ?? ''),
+        );
+    }
+
+    public function test_top_risk_starter_chip_uses_existing_chart_signals(): void
+    {
+        $fake = new CapturingSynthesizerLlmClient('The top unresolved chart signal is shown below.');
+        $adapter = new CoPilotSynthesizerAdapter($fake);
+
+        $result = $adapter->synthesize(
+            pid: 42,
+            doctorQuestion: 'What is the top unresolved clinical risk?',
+            extractedFacts: [],
+            retrieval: null,
+            verifiedBundle: self::verifiedBundle(),
+            questionType: 'top_risk',
+        );
+
+        self::assertIsArray($result->artifact);
+        self::assertSame('top_risk', $result->artifact['type'] ?? null);
+        self::assertNotEmpty($result->artifact['signals'] ?? []);
+        self::assertSame('Abnormal lab: Hemoglobin A1c', $result->artifact['signals'][0]['title'] ?? null);
+        self::assertCount(1, $result->artifact['signals']);
+    }
+
     private static function lastUserPrompt(CapturingSynthesizerLlmClient $fake): string
     {
         $messages = $fake->lastMessages();
@@ -146,6 +419,17 @@ final class CoPilotSynthesizerAdapterTest extends TestCase
                 'interval' => null,
                 'drug_id' => null,
                 'active' => 1,
+            ], [
+                'id' => 2,
+                'title' => 'Lisinopril',
+                'begdate' => '2025-11-12',
+                'enddate' => null,
+                'dosage' => '10 mg',
+                'route' => 'oral',
+                'size' => null,
+                'interval' => null,
+                'drug_id' => null,
+                'active' => 1,
             ]],
             allergies: [],
             encounters: [],
@@ -167,6 +451,20 @@ final class CoPilotSynthesizerAdapterTest extends TestCase
                 'range' => '<7',
                 'abnormal' => 'H',
                 'date' => '2026-04-30',
+            ], [
+                'name' => 'Hemoglobin A1c',
+                'value' => '7.4',
+                'units' => '%',
+                'range' => '<7',
+                'abnormal' => 'H',
+                'date' => '2026-01-30',
+            ], [
+                'name' => 'Hemoglobin A1c',
+                'value' => '7.7',
+                'units' => '%',
+                'range' => '<7',
+                'abnormal' => 'H',
+                'date' => '2026-03-15',
             ]],
             assembledAt: new \DateTimeImmutable('2026-05-07T00:00:00+00:00'),
             patientAgeYears: 55,

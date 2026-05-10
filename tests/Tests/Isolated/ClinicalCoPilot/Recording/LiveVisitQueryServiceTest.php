@@ -26,6 +26,8 @@ declare(strict_types=1);
 namespace OpenEMR\Tests\Isolated\ClinicalCoPilot\Recording;
 
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceBundle;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceInterface;
 use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Llm\FakeLlmClient;
 use OpenEMR\ClinicalCoPilot\Recording\EvidenceToolExecutor;
@@ -169,5 +171,63 @@ final class LiveVisitQueryServiceTest extends TestCase
 
         self::assertSame('Answered with chart grounding.', $response->answer);
         self::assertContains('get_medications', $response->sourceDomains);
+    }
+
+    public function testLiveQueryUsesEnrichedEvidenceSourceWhenProvided(): void
+    {
+        $assembler = $this->createMock(EvidenceAssembler::class);
+        foreach ([
+            'fetchMedications',
+            'fetchProblems',
+            'fetchAllergies',
+            'fetchRecentVitals',
+            'fetchRecentLabs',
+            'fetchRecentNotes',
+            'fetchRecentEncounters',
+            'fetchImmunizations',
+            'fetchClinicalReminders',
+            'fetchProcedures',
+            'fetchSocialHistory',
+            'fetchFamilyHistory',
+        ] as $method) {
+            $assembler->expects(self::never())->method($method);
+        }
+
+        $source = $this->createMock(EvidenceSourceInterface::class);
+        $source->expects(self::once())
+            ->method('assembleForPatient')
+            ->with(30)
+            ->willReturn(new EvidenceBundle(
+                pid: 30,
+                medications: [],
+                allergies: [],
+                encounters: [],
+                notes: [],
+                problems: [],
+                vitals: null,
+                reminders: [],
+                labs: [[
+                    'name' => 'LDL Cholesterol',
+                    'value' => '142',
+                    'units' => 'mg/dL',
+                    'range' => 'Optimal <100',
+                    'abnormal' => 'H',
+                    'date' => '2026-04-30',
+                    '_extracted_meta' => ['source' => 'extracted_facts', 'doc_type' => 'lab_pdf', 'document_id' => 4242, 'pdf_hash' => str_repeat('a', 64), 'citation' => null],
+                ]],
+                assembledAt: new \DateTimeImmutable('2026-05-04T12:00:00Z'),
+            ));
+
+        $service = new LiveVisitQueryService(
+            new FakeLlmClient('Answered from enriched evidence.'),
+            $assembler,
+            new NullLogger(),
+            evidenceSource: $source,
+        );
+
+        $response = $service->query(30, 'Any PDF labs?');
+
+        self::assertSame('Answered from enriched evidence.', $response->answer);
+        self::assertContains('get_labs', $response->sourceDomains);
     }
 }

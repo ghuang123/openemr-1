@@ -23,30 +23,35 @@ final class W2ClarifyResponseMapper
         float $latencyMs,
     ): array {
         $isScopeRefusal = in_array(RoutingDecision::REFUSE_OUT_OF_SCOPE, $result->decisionPath(), true);
+        $artifact = $isScopeRefusal ? null : $result->synthesis->artifact;
+        $artifactHasSourceChips = self::artifactHasSourceChips($artifact);
+        $usedFallback = $result->synthesis->usedFallback && !$artifactHasSourceChips;
         $trustStatus = $isScopeRefusal
             ? 'Cannot answer'
-            : ($result->synthesis->usedFallback ? 'Limited information' : 'Cited evidence');
+            : ($usedFallback ? 'Limited information' : 'Cited evidence');
         $flags = $isScopeRefusal
             ? ['out_of_scope_refusal']
-            : ($result->synthesis->usedFallback ? ['limited_information'] : []);
+            : ($usedFallback ? ['limited_information'] : []);
 
         return [
             'answer' => $result->synthesis->briefingText,
             'verification_status' => $isScopeRefusal
                 ? 'cannot_answer'
-                : ($result->synthesis->usedFallback ? 'limited_information' : 'supported'),
+                : ($usedFallback ? 'limited_information' : 'supported'),
             'suggested_patient_question' => null,
             'clinician_actions' => [],
             'prompt_version' => 'w2-dense-v1',
-            'used_fallback' => $result->synthesis->usedFallback,
+            'used_fallback' => $usedFallback,
             'confidence_signal' => [
-                'score' => $isScopeRefusal ? 99 : ($result->synthesis->usedFallback ? 40 : 85),
+                'score' => $isScopeRefusal ? 99 : ($usedFallback ? 40 : 85),
                 'label' => $trustStatus,
                 'rationale' => $isScopeRefusal
                     ? 'The question is outside the Clinical Co-Pilot chart-review scope.'
-                    : ($result->synthesis->usedFallback
+                    : ($usedFallback
                         ? 'W2 critic or retrieval guardrail downgraded this answer.'
-                        : 'W2 answer was generated from the supervisor evidence bundle.'),
+                        : ($artifactHasSourceChips
+                            ? 'Structured artifact rows include source-backed citation chips.'
+                            : 'W2 answer was generated from the supervisor evidence bundle.')),
                 'definition_version' => 'w2-dense-v1',
                 'source' => 'w2_supervisor',
             ],
@@ -61,6 +66,7 @@ final class W2ClarifyResponseMapper
                 'request_type' => 'clarify_w2',
             ],
             'citations' => $isScopeRefusal ? [] : self::citations($result->retrieval),
+            'artifact' => $artifact,
             'trust_status' => $trustStatus,
             'flags' => $flags,
             'routing_decisions' => array_map(
@@ -71,6 +77,31 @@ final class W2ClarifyResponseMapper
             'latency_ms' => round($latencyMs, 2),
             'cost_usd' => self::costUsd($result),
         ];
+    }
+
+    /**
+     * @param array<string, mixed>|null $artifact
+     */
+    private static function artifactHasSourceChips(?array $artifact): bool
+    {
+        if (($artifact['type'] ?? null) !== 'latest_labs') {
+            return false;
+        }
+
+        $rows = is_array($artifact['rows'] ?? null) ? $artifact['rows'] : [];
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $citation = is_array($row['citation'] ?? null) ? $row['citation'] : [];
+            $sourceType = is_scalar($citation['source_type'] ?? null) ? (string) $citation['source_type'] : '';
+            $sourceId = is_scalar($citation['source_id'] ?? null) ? (string) $citation['source_id'] : '';
+            if ($sourceType !== '' && $sourceId !== '') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static function costUsd(SupervisorRunResult $result): float
@@ -92,7 +123,7 @@ final class W2ClarifyResponseMapper
         foreach ($retrieval->chunks as $chunk) {
             $sourceDoc = self::chunkString($chunk, 'source_doc');
             $pageOrSection = self::chunkString($chunk, 'page_or_section');
-            $sourceType = str_starts_with($sourceDoc, 'patient_fact') ? 'chart' : 'guideline';
+            $sourceType = str_starts_with($sourceDoc, 'patient_fact') ? 'patient_fact' : 'guideline';
             $sourceId = self::sourceId($sourceDoc);
             $chunkId = $chunk['chunk_id'] ?? $chunk['id'] ?? null;
             $citationId = self::chunkString($chunk, 'page_or_section');
@@ -105,7 +136,7 @@ final class W2ClarifyResponseMapper
                 'source_type' => $sourceType,
                 'source_id' => $sourceId,
                 'page_or_section' => $pageOrSection,
-                'field_or_chunk_id' => self::fieldOrChunkId($chunkId, $citationId, $sourceType),
+                'field_or_chunk_id' => self::fieldOrChunkId($chunk, $chunkId, $citationId, $sourceType),
                 'quote_or_value' => self::chunkString($chunk, 'rationale') !== ''
                     ? self::chunkString($chunk, 'rationale')
                     : self::chunkString($chunk, 'chunk_text'),
@@ -136,9 +167,21 @@ final class W2ClarifyResponseMapper
         return $sourceDoc;
     }
 
-    private static function fieldOrChunkId(mixed $chunkId, string $citationId, string $sourceType): string
+    /**
+     * @param array<string, mixed> $chunk
+     */
+    private static function fieldOrChunkId(array $chunk, mixed $chunkId, string $citationId, string $sourceType): string
     {
-        if ($sourceType === 'chart') {
+        $explicitField = self::chunkString($chunk, 'field_or_chunk_id');
+        if ($explicitField !== '') {
+            return $explicitField;
+        }
+        if (
+            $sourceType === 'chart'
+            || $sourceType === 'patient_fact'
+            || $sourceType === 'lab_pdf'
+            || $sourceType === 'intake_form'
+        ) {
             return $citationId;
         }
         if (is_scalar($chunkId) && (string) $chunkId !== '') {

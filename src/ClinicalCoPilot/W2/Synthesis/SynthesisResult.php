@@ -36,6 +36,8 @@ final readonly class SynthesisResult
      *                                  a degraded response (e.g. evidence-only
      *                                  synth without LLM). Surfaced for
      *                                  span tagging.
+     * @param array<string, mixed>|null $artifact Optional structured UI artifact
+     *                                  for typed clarify starter chips.
      */
     public function __construct(
         public string $briefingText,
@@ -45,6 +47,7 @@ final readonly class SynthesisResult
         public int $outputTokens,
         public float $costUsd,
         public bool $usedFallback,
+        public ?array $artifact = null,
     ) {
         if ($latencyMs < 0.0) {
             throw new \DomainException('SynthesisResult: latencyMs must be non-negative');

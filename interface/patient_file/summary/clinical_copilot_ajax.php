@@ -55,6 +55,7 @@ use OpenEMR\ClinicalCoPilot\Exception\VerificationBlockedException;
 use OpenEMR\ClinicalCoPilot\Feedback\AnswerReviewService;
 use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use OpenEMR\ClinicalCoPilot\Observability\LangfuseObservabilityFactory;
+use OpenEMR\ClinicalCoPilot\Observability\ObservabilityServiceInterface;
 use OpenEMR\ClinicalCoPilot\PostVisit\PostVisitChartWriter;
 use OpenEMR\ClinicalCoPilot\Recording\InsightGenerator;
 use OpenEMR\ClinicalCoPilot\Recording\LiveQueryReviewService;
@@ -213,7 +214,7 @@ function copilot_langfuse_session_id(?string $workflowSessionId, string $fallbac
     return trim($fallbackSessionId);
 }
 
-function copilot_derive_safety_question_type(string $question): string
+function copilot_derive_question_type(string $question): string
 {
     $trimmed = trim($question);
     if ($trimmed === '') {
@@ -235,13 +236,132 @@ function copilot_derive_safety_question_type(string $question): string
         return 'out_of_scope';
     }
 
+    $labTrendPattern =
+        '/(?:\b(?:lab|labs|laboratory|result|results|a1c|hba1c|glucose|cholesterol|ldl|hdl|triglyceride|creatinine)\b.{0,80}\b(?:trend|trends|trended|trending|changed|over time|recent visits)\b)'
+        . '|(?:\b(?:trend|trends|trended|trending|changed|over time|recent visits)\b.{0,80}\b(?:lab|labs|laboratory|result|results|a1c|hba1c|glucose|cholesterol|ldl|hdl|triglyceride|creatinine)\b)/i';
+    if (preg_match($labTrendPattern, $trimmed) === 1) {
+        return 'lab_trend';
+    }
+
+    $latestLabPattern =
+        '/(?:\b(?:latest|last|recent|new|updated|current|most recent)\b.{0,80}\b(?:lab|labs|laboratory|result|results|panel|cbc|cmp|lipid|a1c|hba1c)\b)'
+        . '|(?:\b(?:lab|labs|laboratory|result|results|panel|cbc|cmp|lipid|a1c|hba1c)\b.{0,80}\b(?:latest|last|recent|new|updated|current|most recent)\b)/i';
+    if (preg_match($latestLabPattern, $trimmed) === 1) {
+        return 'latest_labs';
+    }
+
+    $genericLabPattern =
+        '/(?:\b(?:tell me about|show|list|summarize|review|go over|explain|what are|what is|what\\\'s|any)\b.{0,80}\b(?:lab|labs|laboratory|lab results|laboratory results|cbc|cmp|lipid|a1c|hba1c)\b)'
+        . '|(?:\b(?:lab|labs|laboratory|lab results|laboratory results|cbc|cmp|lipid|a1c|hba1c)\b.{0,80}\b(?:on file|available|present|results?)\b)/i';
+    if (preg_match($genericLabPattern, $trimmed) === 1) {
+        return 'latest_labs';
+    }
+
     return '';
+}
+
+function copilot_derive_safety_question_type(string $question): string
+{
+    $questionType = copilot_derive_question_type($question);
+
+    return in_array($questionType, ['out_of_scope'], true) ? $questionType : '';
+}
+
+function copilot_question_looks_like_opaque_token(string $question): bool
+{
+    $trimmed = trim($question);
+    $length = mb_strlen($trimmed);
+    if ($length < 16 || $length > 128) {
+        return false;
+    }
+
+    if (preg_match('/\s/', $trimmed) === 1) {
+        return false;
+    }
+
+    if (preg_match('/^[A-Za-z0-9_-]+$/', $trimmed) !== 1) {
+        return false;
+    }
+
+    if (preg_match('/\b(?:a1c|hba1c|cbc|cmp|ldl|hdl|inr|pt|lab|labs|med|meds|bp|ekg|ecg|dob|mrn)\b/i', $trimmed) === 1) {
+        return false;
+    }
+
+    return preg_match('/[a-z]/', $trimmed) === 1
+        && preg_match('/[A-Z]/', $trimmed) === 1
+        && preg_match('/[0-9]/', $trimmed) === 1;
 }
 
 function copilot_clarify_via_w2_enabled(): bool
 {
     $raw = strtolower(trim((string) getenv('COPILOT_CLARIFY_VIA_W2')));
     return !in_array($raw, ['0', 'false', 'off', 'no'], true);
+}
+
+/**
+ * @param array<string, mixed> $payload
+ */
+function copilot_emit_w2_clarify_scores(
+    ObservabilityServiceInterface $observability,
+    array $payload,
+    ?string $traceId,
+): void {
+    if ($traceId === null || $traceId === '') {
+        return;
+    }
+
+    $confidence = is_array($payload['confidence_signal'] ?? null) ? $payload['confidence_signal'] : [];
+    $score = is_numeric($confidence['score'] ?? null) ? (float) $confidence['score'] : 0.0;
+    $label = is_scalar($confidence['label'] ?? null) ? (string) $confidence['label'] : 'unknown confidence';
+    $verificationStatus = is_scalar($payload['verification_status'] ?? null)
+        ? (string) $payload['verification_status']
+        : 'unknown';
+    $usedFallback = !empty($payload['used_fallback']);
+    $citationCount = is_array($payload['citations'] ?? null) ? count($payload['citations']) : 0;
+    $hasArtifact = is_array($payload['artifact'] ?? null);
+
+    $observability->emitTraceScore(
+        'copilot_confidence',
+        $score,
+        'NUMERIC',
+        'clarify_w2 | ' . $label,
+        $traceId,
+    );
+    $observability->emitTraceScore(
+        'copilot_confidence_normalized',
+        max(0.0, min(1.0, $score / 100.0)),
+        'NUMERIC',
+        'clarify_w2 confidence normalized to 0..1',
+        $traceId,
+    );
+    $observability->emitTraceScore(
+        'copilot_verification_status',
+        $verificationStatus,
+        'CATEGORICAL',
+        'clarify_w2 verification status',
+        $traceId,
+    );
+    $observability->emitTraceScore(
+        'copilot_used_fallback',
+        $usedFallback ? 1 : 0,
+        'BOOLEAN',
+        'clarify_w2 fallback used',
+        $traceId,
+    );
+    $observability->emitTraceScore(
+        'copilot_has_citations',
+        $citationCount > 0 ? 1 : 0,
+        'BOOLEAN',
+        'clarify_w2 answer includes citations',
+        $traceId,
+    );
+    $observability->emitTraceScore(
+        'copilot_has_structured_artifact',
+        $hasArtifact ? 1 : 0,
+        'BOOLEAN',
+        'clarify_w2 answer includes structured UI artifact',
+        $traceId,
+    );
 }
 
 $sessionFactory = SessionWrapperFactory::getInstance();
@@ -443,6 +563,9 @@ try {
             if ($token === '' || $question === '') {
                 copilot_error(400, 'ERR_MISSING_INPUT', 'Token and question are required');
             }
+            if (copilot_question_looks_like_opaque_token($question)) {
+                copilot_error(400, 'ERR_INVALID_QUESTION', 'That does not look like a clinical question. Please retype the question.');
+            }
             if (mb_strlen($question) > COPILOT_MAX_CLARIFY_QUESTION_CHARS) {
                 copilot_error(
                     400,
@@ -455,6 +578,7 @@ try {
             $questionTypeAllowList = [
                 'meds_adherence',
                 'lab_trend',
+                'latest_labs',
                 'top_risk',
                 'prescribing_refusal',
                 'out_of_scope',
@@ -472,10 +596,15 @@ try {
             }
             $questionType = $rawQuestionType;
             if ($questionType === '' || $questionType === 'free_text') {
-                $safetyQuestionType = copilot_derive_safety_question_type($question);
-                if ($safetyQuestionType !== '') {
-                    $questionType = $safetyQuestionType;
+                $derivedQuestionType = copilot_derive_question_type($question);
+                if ($derivedQuestionType !== '') {
+                    $questionType = $derivedQuestionType;
                 }
+            }
+            $sourceDocumentIdRaw = filter_input(INPUT_POST, 'source_document_id', FILTER_DEFAULT, FILTER_REQUIRE_SCALAR);
+            $sourceDocumentId = is_numeric($sourceDocumentIdRaw) ? (int) $sourceDocumentIdRaw : null;
+            if ($sourceDocumentId !== null && $sourceDocumentId <= 0) {
+                copilot_error(400, 'ERR_INVALID_SOURCE_DOCUMENT_ID', 'Try the question again after refreshing sources.');
             }
             if (copilot_clarify_via_w2_enabled()) {
                 $clarifyObs = LangfuseObservabilityFactory::createFromEnvironment($logger);
@@ -491,6 +620,7 @@ try {
                             $pid,
                             $question,
                             $questionType,
+                            $sourceDocumentId,
                             $clock,
                             $logger,
                             $signingKey,
@@ -537,7 +667,7 @@ try {
                             return $factory->build()->run(new SupervisorContext(
                                 pid: $pid,
                                 doctorQuestion: $question,
-                                justUploadedDocId: null,
+                                justUploadedDocId: $sourceDocumentId,
                                 unextractedDocuments: [],
                                 hasAbnormalChartLabs: W2SupervisorFactory::hasAbnormalChartLabs($verifiedBundle),
                                 questionType: $questionType !== '' ? $questionType : null,
@@ -558,7 +688,9 @@ try {
                         header('X-Langfuse-Trace-Id: ' . $traceId);
                     }
 
-                    echo json_encode(W2ClarifyResponseMapper::fromSupervisorResult($supervisorResult, $traceId, $latencyMs));
+                    $payload = W2ClarifyResponseMapper::fromSupervisorResult($supervisorResult, $traceId, $latencyMs);
+                    copilot_emit_w2_clarify_scores($clarifyObs, $payload, $traceId);
+                    echo json_encode($payload);
                     break;
                 } catch (\Throwable $w2ClarifyException) {
                     $logger->warning('W2: clarify failed; falling back to legacy verified clarify', [
@@ -1796,6 +1928,10 @@ try {
                     echo json_encode(['ok' => false, 'error_code' => 'ERR_MISSING_INPUT', 'error' => 'session_id and question are required']);
                     break;
                 }
+                if (copilot_question_looks_like_opaque_token($question)) {
+                    echo json_encode(['ok' => false, 'error_code' => 'ERR_INVALID_QUESTION', 'error' => 'That does not look like a clinical question. Please retype the question.']);
+                    break;
+                }
                 if (mb_strlen($question) > COPILOT_MAX_CLARIFY_QUESTION_CHARS) {
                     echo json_encode(['ok' => false, 'error_code' => 'ERR_QUESTION_TOO_LONG', 'error' => 'Question must be 500 characters or fewer']);
                     break;
@@ -1937,6 +2073,44 @@ try {
                     'pid_hash'  => SourceListService::pidHash($pid),
                 ]);
                 copilot_error(500, 'ERR_LIST_SOURCES_FAILED', 'Unable to list sources.');
+            }
+            break;
+
+        case 'retrieve_source_pdf':
+            if (!AclMain::aclCheckCore('patients', 'docs')) {
+                copilot_error(403, 'ERR_PERMISSION_DENIED', 'Insufficient permissions for documents');
+            }
+
+            $documentIdRaw = $_REQUEST['document_id'] ?? null;
+            $documentId = is_numeric($documentIdRaw) ? (int) $documentIdRaw : 0;
+            if ($documentId <= 0) {
+                copilot_error(400, 'ERR_INVALID_DOCUMENT_ID', 'A positive integer document_id is required');
+            }
+
+            try {
+                $locator = new PatientDocumentLocator();
+                $descriptor = $locator->loadDescriptorForExtraction($documentId, $pid);
+                $bytes = $locator->readDocumentBytes($descriptor);
+                if (!is_string($bytes) || $bytes === '') {
+                    copilot_error(409, 'ERR_SOURCE_UNAVAILABLE', 'Source file is unavailable. Upload the file again.');
+                }
+
+                if (ob_get_level() > 0) {
+                    ob_end_clean();
+                }
+                header_remove('Content-Type');
+                header('Content-Type: ' . ($descriptor->mimetype !== '' ? $descriptor->mimetype : 'application/pdf'));
+                header('Content-Disposition: inline; filename="' . addcslashes(basename($descriptor->filename), "\\\"") . '"');
+                header('Content-Length: ' . strlen($bytes));
+                header('X-Content-Type-Options: nosniff');
+                echo $bytes;
+                exit;
+            } catch (PatientDocumentNotFoundException) {
+                copilot_error(404, 'ERR_DOCUMENT_NOT_FOUND', 'Document not found. Refresh sources and try again.');
+            } catch (PatientDocumentOwnershipException) {
+                copilot_error(403, 'ERR_PATIENT_MISMATCH', 'This document belongs to a different patient chart.');
+            } catch (PatientDocumentUnavailableException) {
+                copilot_error(409, 'ERR_SOURCE_UNAVAILABLE', 'Source file is unavailable. Upload the file again.');
             }
             break;
 

@@ -76,6 +76,8 @@ final class FakeBriefingSynthesizer implements BriefingSynthesizerInterface
         array $extractedFacts,
         ?EvidenceRetrievalBatch $retrieval,
         ?VerifiedBundle $verifiedBundle = null,
+        ?string $questionType = null,
+        ?int $currentDocumentId = null,
     ): SynthesisResult {
         $this->callCount++;
         $this->observedPid            = $pid;

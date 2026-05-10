@@ -12,10 +12,9 @@
  *   2. Lazy-load PDF.js (via CDN if `window.pdfjsLib` is absent) to keep the
  *      cold panel weight ~0 KB. PDF.js bundle is ~1 MB and only loaded on
  *      demand.
- *   3. Fetch the PDF via OpenEMR's existing document-retrieve controller:
- *        /controller.php?document&retrieve&patient_id=<pid>&document_id=<id>&as_file=false
- *      (no new endpoint required; ACL is enforced by the existing
- *      controller).
+     *   3. Fetch the PDF via Co-Pilot's authenticated source endpoint:
+     *        clinical_copilot_ajax.php?site=<site>&action=retrieve_source_pdf&...
+     *      CSRF, document ACL, and patient ownership are enforced server-side.
  *   4. Render the requested page on a <canvas> sized to fit the modal,
  *      append the .textLayer (so the bbox-mapper has text-spans to walk),
  *      then draw the highlight overlay.
@@ -249,17 +248,23 @@
             setStatus(modal, 'Bbox mapper missing; PDF rendered without highlight.');
             return;
         }
+        var hasQuote = !!(region && region.quote && String(region.quote).trim());
+        var hasOffsetRegion = !!(region && region.end > region.start);
+        if (!hasQuote && !hasOffsetRegion) {
+            setStatus(modal, 'PDF loaded. Select a cited fact to highlight the exact value.');
+            return;
+        }
         var result = { rects: [], mode: 'unmatched' };
-        if (region && region.quote && typeof mapper.mapTextContentQuoteToRects === 'function') {
+        if (hasQuote && typeof mapper.mapTextContentQuoteToRects === 'function') {
             result = mapper.mapTextContentQuoteToRects(region, textContent, viewport, pdfjsLib);
         }
-        if ((!result.rects || result.rects.length === 0) && region && region.quote) {
+        if ((!result.rects || result.rects.length === 0) && hasQuote) {
             result = mapper.mapRegionToRects(
                 { start: 0, end: 0, quote: region.quote },
                 textLayer,
                 { preferQuoteFallback: true, allowPageOnly: false }
             );
-        } else if ((!result.rects || result.rects.length === 0) && region && region.end > region.start) {
+        } else if ((!result.rects || result.rects.length === 0) && hasOffsetRegion) {
             result = mapper.mapRegionToRects(region, textLayer, { preferQuoteFallback: false, allowPageOnly: false });
         }
         bboxLayer.innerHTML = '';
@@ -337,21 +342,83 @@
     }
 
     function buildDocumentUrl(patientId, documentId) {
-        var base = (global.top && global.top.webroot_url) || '';
-        if (!base && global.webroot_url) {
-            base = global.webroot_url;
-        }
-        // OpenEMR's existing document-retrieve endpoint enforces ACL +
-        // patient ownership via C_Document::retrieve_action(). No new
-        // endpoint required — and reusing this means this modal works as
-        // soon as a logged-in clinician has chart access.
-        var qs = '?document&retrieve'
-            + '&patient_id=' + encodeURIComponent(String(patientId))
+        var ajaxUrl = readAjaxUrl();
+        var qs = (ajaxUrl.indexOf('?') >= 0 ? '&' : '?')
+            + 'action=retrieve_source_pdf'
+            + '&pid=' + encodeURIComponent(String(patientId))
             + '&document_id=' + encodeURIComponent(String(documentId))
-            + '&as_file=false'
-            + '&original_file=true'
-            + '&disable_exit=false';
-        return (base || '') + '/controller.php' + qs;
+            + '&csrf_token_form=' + encodeURIComponent(readCsrfToken());
+        return ajaxUrl + qs;
+    }
+
+    function readAjaxUrl() {
+        if (global.CP && global.CP.ajaxUrl) {
+            return String(global.CP.ajaxUrl);
+        }
+        var sources = document.getElementById('cp-sources');
+        if (sources && sources.getAttribute('data-ajax-url')) {
+            return String(sources.getAttribute('data-ajax-url'));
+        }
+        return 'clinical_copilot_ajax.php?site=' + encodeURIComponent(readSiteId());
+    }
+
+    function readCsrfToken() {
+        if (global.CP && global.CP.csrf) {
+            return String(global.CP.csrf);
+        }
+        var sources = document.getElementById('cp-sources');
+        if (sources && sources.getAttribute('data-csrf')) {
+            return String(sources.getAttribute('data-csrf'));
+        }
+        return '';
+    }
+
+    function readSiteId() {
+        var ajaxUrl = global.CP && global.CP.ajaxUrl ? String(global.CP.ajaxUrl) : '';
+        var candidates = [
+            ajaxUrl,
+            global.location && global.location.href ? String(global.location.href) : '',
+        ];
+        try {
+            if (global.top && global.top.location && global.top.location.href) {
+                candidates.push(String(global.top.location.href));
+            }
+        } catch (_err) { /* cross-origin frame */ }
+        for (var i = 0; i < candidates.length; i += 1) {
+            var site = siteFromUrl(candidates[i]);
+            if (site) {
+                return site;
+            }
+        }
+        return 'default';
+    }
+
+    function siteFromUrl(rawUrl) {
+        if (!rawUrl) {
+            return '';
+        }
+        var query = '';
+        var qIndex = rawUrl.indexOf('?');
+        if (qIndex >= 0) {
+            query = rawUrl.slice(qIndex + 1);
+        } else if (rawUrl.charAt(0) === '?') {
+            query = rawUrl.slice(1);
+        }
+        if (!query) {
+            return '';
+        }
+        var hashIndex = query.indexOf('#');
+        if (hashIndex >= 0) {
+            query = query.slice(0, hashIndex);
+        }
+        var params = query.split('&');
+        for (var i = 0; i < params.length; i += 1) {
+            var pair = params[i].split('=');
+            if (decodeURIComponent(pair[0] || '') === 'site') {
+                return decodeURIComponent(pair.slice(1).join('=') || '').trim();
+            }
+        }
+        return '';
     }
 
     function readGlobalPid() {

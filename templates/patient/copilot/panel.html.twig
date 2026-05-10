@@ -1492,6 +1492,191 @@
     margin: 6px 0 0;
     font-style: italic;
 }
+.cp-clarify-artifact {
+    margin-top: 12px;
+    border: 1px solid #dde3f2;
+    border-radius: 8px;
+    background: #fbfcff;
+    overflow: hidden;
+}
+.cp-clarify-artifact__head {
+    padding: 10px 12px;
+    border-bottom: 1px solid #e7ebf5;
+    background: #ffffff;
+}
+.cp-clarify-artifact__title {
+    margin: 0;
+    color: var(--cp-text);
+    font-size: 13px;
+    font-weight: 800;
+    line-height: 1.25;
+}
+.cp-clarify-artifact__summary {
+    margin: 3px 0 0;
+    color: var(--cp-muted);
+    font-size: 12px;
+    line-height: 1.35;
+}
+.cp-clarify-artifact__body {
+    padding: 10px 12px 12px;
+}
+.cp-artifact-grid {
+    display: grid;
+    gap: 9px;
+}
+.cp-lab-card,
+.cp-risk-card {
+    border: 1px solid #e4e8f3;
+    border-radius: 7px;
+    background: #ffffff;
+    padding: 9px 10px;
+}
+.cp-lab-card__top,
+.cp-risk-card__top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+.cp-lab-card__label,
+.cp-risk-card__title {
+    color: var(--cp-text);
+    font-size: 12px;
+    font-weight: 800;
+    line-height: 1.25;
+}
+.cp-lab-card__latest,
+.cp-risk-card__tier {
+    flex-shrink: 0;
+    border-radius: 999px;
+    background: #eef2ff;
+    color: #243a72;
+    font-size: 10px;
+    font-weight: 800;
+    line-height: 1;
+    padding: 4px 7px;
+}
+.cp-lab-card__latest {
+    text-transform: none;
+}
+.cp-risk-card__tier {
+    text-transform: uppercase;
+}
+.cp-risk-card__tier--critical {
+    background: #fff1f2;
+    color: #9f1239;
+}
+.cp-risk-card__tier--urgent {
+    background: #fff7df;
+    color: #7c4a03;
+}
+.cp-lab-spark {
+    display: block;
+    width: 100%;
+    height: 92px;
+}
+.cp-lab-spark path,
+.cp-lab-spark polyline {
+    fill: none;
+    stroke: #3252b8;
+    stroke-width: 2.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.cp-lab-spark circle {
+    fill: #ffffff;
+    stroke: #3252b8;
+    stroke-width: 2;
+}
+.cp-lab-spark .cp-lab-axis {
+    stroke: #cbd5e1;
+    stroke-width: 1;
+}
+.cp-lab-spark text {
+    fill: #65748a;
+    font-size: 8px;
+    font-weight: 700;
+}
+.cp-lab-card__meta,
+.cp-risk-card__reason,
+.cp-risk-card__source {
+    margin: 5px 0 0;
+    color: var(--cp-text-secondary);
+    font-size: 11px;
+    line-height: 1.35;
+}
+.cp-meds-table,
+.cp-latest-labs-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+}
+.cp-meds-table th,
+.cp-latest-labs-table th {
+    padding: 6px 6px;
+    border-bottom: 1px solid #dfe5f1;
+    color: var(--cp-muted);
+    font-weight: 800;
+    text-align: left;
+    text-transform: uppercase;
+}
+.cp-meds-table td,
+.cp-latest-labs-table td {
+    vertical-align: top;
+    padding: 7px 6px;
+    border-bottom: 1px solid #edf1f7;
+    color: var(--cp-text-secondary);
+    line-height: 1.35;
+}
+.cp-meds-table tr:last-child td,
+.cp-latest-labs-table tr:last-child td {
+    border-bottom: 0;
+}
+.cp-meds-table strong,
+.cp-latest-labs-table strong {
+    color: var(--cp-text);
+}
+.cp-latest-labs-table .cp-source-pill {
+    margin-top: 0;
+    white-space: nowrap;
+}
+.cp-lab-flag {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 999px;
+    background: #fff7df;
+    color: #7c4a03;
+    font-size: 9px;
+    font-weight: 800;
+    line-height: 1;
+    padding: 3px 5px;
+    text-transform: uppercase;
+}
+@media (max-width: 640px) {
+    .cp-meds-table,
+    .cp-latest-labs-table,
+    .cp-meds-table tbody,
+    .cp-latest-labs-table tbody,
+    .cp-meds-table tr,
+    .cp-latest-labs-table tr,
+    .cp-meds-table td {
+        display: block;
+        width: 100%;
+    }
+    .cp-latest-labs-table td {
+        display: block;
+        width: 100%;
+    }
+    .cp-meds-table thead,
+    .cp-latest-labs-table thead {
+        display: none;
+    }
+    .cp-meds-table td,
+    .cp-latest-labs-table td {
+        padding: 6px 0;
+    }
+}
 .cp-clarify-loading {
     display: flex;
     align-items: center;
@@ -2139,8 +2324,8 @@
                   class="cp-drawer-header__synced-pill mono"
                   aria-live="polite"
                   aria-atomic="true"
-                  aria-label="Chart loading">
-                ● Chart loading
+                  aria-label="Chart loaded">
+                ● Chart loaded
             </span>
         </div>
     </header>
@@ -2485,9 +2670,9 @@
                             <div class="cp-spinner" role="status" aria-label="Loading"></div>
                             Looking up chart&#8230;
                         </div>
-                        <form id="cp-clarify-form" class="cp-clarify-form cp-composer-form" novalidate>
+                        <form id="cp-clarify-form" class="cp-clarify-form cp-composer-form" novalidate autocomplete="off">
                             <div class="cp-input-wrap cp-composer-input-wrap">
-                                <textarea id="cp-clarify-input" class="cp-textarea cp-composer-textarea" placeholder="Ask a follow-up question&#8230;" rows="3" maxlength="500" aria-label="Clinical follow-up question"></textarea>
+                                <textarea id="cp-clarify-input" class="cp-textarea cp-composer-textarea" placeholder="Ask a follow-up question&#8230;" rows="3" maxlength="500" aria-label="Clinical follow-up question" autocomplete="off" autocapitalize="sentences" autocorrect="on" spellcheck="true"></textarea>
                                 <button type="submit" id="cp-clarify-submit" class="cp-btn-submit cp-composer-submit">Send</button>
                             </div>
                             <div class="cp-char-hint" id="cp-char-hint" aria-live="polite" aria-atomic="true"></div>
@@ -2605,6 +2790,7 @@
         _clarifyInFlight: false,
         _lastClarifyDispatchAt: 0,
         _clarifyDebounceMs: 300,
+        _currentSourceDocumentId: '',
         _briefingSkipCache: false,
         _chartSyncState: 'syncing',
         _loadingStepIndex: 0,
@@ -2612,8 +2798,8 @@
         _receivedBackendProgress: false,
         _loadingSteps: [
             {
-                label: 'Opening Co-Pilot session',
-                subtext: 'Confirming access for this patient chart.'
+                label: 'Validating chart access',
+                subtext: 'Confirming the active Co-Pilot token and patient-chart access.'
             },
             {
                 label: 'Reading chart evidence',
@@ -2988,19 +3174,29 @@
         $(document)
             .off('copilot:sources-loading.copilotChartSync')
             .on('copilot:sources-loading.copilotChartSync', function () {
-                CP._setChartSyncPill('syncing', '● Chart loading');
+                if (CP.phase === 'briefing-loading') {
+                    CP._setChartSyncPill('syncing', '● Chart loading');
+                } else {
+                    CP._setChartSyncPill('ready', '● Chart loaded');
+                }
             });
 
         $(document)
             .off('copilot:sources-synced.copilotChartSync')
             .on('copilot:sources-synced.copilotChartSync', function () {
-                CP._setChartSyncPill('ready', '● Chart synced');
+                CP._setChartSyncPill('ready', CP.phase === 'briefed' ? '● Chart synced' : '● Chart loaded');
             });
 
         $(document)
             .off('copilot:sources-error.copilotChartSync')
             .on('copilot:sources-error.copilotChartSync', function () {
                 CP._setChartSyncPill('error', '● Sync issue');
+            });
+
+        $(document)
+            .off('copilot:source-document-selected.copilotClarify')
+            .on('copilot:source-document-selected.copilotClarify', function (_event, detail) {
+                CP._currentSourceDocumentId = detail && detail.document_id ? String(detail.document_id) : '';
             });
     };
 
@@ -3020,6 +3216,12 @@
         CP.$clarifyForm.on('submit', function (e) {
             e.preventDefault();
             var q = $.trim(CP.$clarifyInput.val());
+            var validationError = CP._clarifyQuestionValidationError(q);
+            if (validationError) {
+                CP.$charHint.text(validationError);
+                CP.$clarifyInput.focus();
+                return;
+            }
             if (q.length > 0) {
                 CP._sendClarify(q, CP.$clarifyQtype ? CP.$clarifyQtype.val() || 'free_text' : 'free_text');
             }
@@ -4542,23 +4744,21 @@
     /* ── State Machine ──────────────────────────────────────────────────── */
     CP._transitionTo = function (phase) {
         CP.phase = phase;
-        if (phase !== 'session-loading' && phase !== 'briefing-loading') {
+        if (phase !== 'briefing-loading') {
             CP._stopLoadingDeluxe();
         }
 
         /* Show/hide states */
-        CP.$statePregen.prop('hidden', !(phase === 'ready' || phase === 'briefed-pregen'));
-        CP.$stateLoading.prop('hidden', !(phase === 'session-loading' || phase === 'briefing-loading'));
+        CP.$statePregen.prop('hidden', !(phase === 'session-loading' || phase === 'ready' || phase === 'briefed-pregen'));
+        CP.$stateLoading.prop('hidden', phase !== 'briefing-loading');
         CP.$stateError.prop('hidden', phase !== 'error');
         CP.$stateExpired.prop('hidden', phase !== 'expired');
         CP.$stateBriefed.prop('hidden', !(phase === 'briefed' || phase === 'clarifying'));
 
         switch (phase) {
             case 'session-loading':
-                CP._setChartSyncPill('syncing', '● Chart loading');
-                CP._startLoadingDeluxe(0);
-                CP._updateSessionBadge('loading', 'Initializing');
-                CP.$loadingMsg.text('Initializing session…');
+                CP._setChartSyncPill('ready', '● Chart loaded');
+                CP._updateSessionBadge('active', '');
                 CP.$generateBtn.prop('disabled', true);
                 if (CP.$starterChips) { CP.$starterChips.prop('disabled', true); }
                 CP._createSession();
@@ -4569,7 +4769,7 @@
                 // pill was visual noise; the panel being open is itself the affordance
                 // that a session exists.
                 if (!CP._isChartSyncReady()) {
-                    CP._setChartSyncPill('syncing', '● Chart loading');
+                    CP._setChartSyncPill('ready', '● Chart loaded');
                 }
                 CP._updateSessionBadge('active', '');
                 CP.$generateBtn.prop('disabled', false);
@@ -4709,8 +4909,8 @@
         if (CP.$qaSessionFeedbackNote) { CP.$qaSessionFeedbackNote.val(''); }
         if (CP.$qaSessionFeedbackStatus) { CP.$qaSessionFeedbackStatus.text(''); }
         CP._voiceRenderedInsightIds = {};
-        CP._setChartSyncPill('syncing', '● Chart loading');
-        CP._updateSessionBadge('loading', 'Initializing');
+        CP._setChartSyncPill('ready', '● Chart loaded');
+        CP._updateSessionBadge('active', '');
     };
 
     /* ── Session ────────────────────────────────────────────────────────── */
@@ -4721,6 +4921,7 @@
             pid:    CP.pid
         })
         .done(function (data) {
+            data = CP._normalizeAjaxPayload(data);
             if (data && data.token) {
                 CP.token     = data.token;
                 CP.expiresAt = data.expires_at ? new Date(data.expires_at) : null;
@@ -4729,7 +4930,7 @@
                 CP.autoGeneratePending = false;
                 CP._transitionTo('ready');
             } else {
-                CP.errorMsg      = 'Failed to create a co-pilot session.';
+                CP.errorMsg      = CP._payloadError(data, 'Failed to create a co-pilot session.');
                 CP.retryPhase    = 'session-loading';
                 CP._transitionTo('error');
             }
@@ -4768,6 +4969,7 @@
             pid:    CP.pid
         })
         .done(function (data) {
+            data = CP._normalizeAjaxPayload(data);
             if (data && data.token) {
                 CP.token     = data.token;
                 CP.expiresAt = data.expires_at ? new Date(data.expires_at) : null;
@@ -4940,7 +5142,14 @@
 
     CP._sendClarify = function (question, questionType) {
         var qtype = questionType || 'free_text';
+        var payload;
         var $entry;
+        var validationError = CP._clarifyQuestionValidationError(question);
+        if (validationError) {
+            CP.$charHint.text(validationError);
+            CP.$clarifyInput.focus();
+            return false;
+        }
         if (!CP._ensureClarifySurface()) { return false; }
         if (!CP._canDispatchClarify()) { return false; }
 
@@ -4948,14 +5157,22 @@
         CP._transitionTo('clarifying');
         CP._setClarifyControlsEnabled(false);
 
-        $.post(CP.ajaxUrl, {
+        payload = {
             csrf_token_form: CP.csrf,
             action:        'clarify',
             pid:           CP.pid,
             token:         CP.token,
             question:      question,
             question_type: qtype
-        })
+        };
+        if (CP._questionReferencesCurrentUpload(question)) {
+            var sourceDocumentId = CP._currentSourceDocumentId || window.__CopilotLastUploadedDocumentId || '';
+            if (sourceDocumentId) {
+                payload.source_document_id = sourceDocumentId;
+            }
+        }
+
+        $.post(CP.ajaxUrl, payload)
         .done(function (data) {
             CP._completeClarification($entry, question, data);
         })
@@ -4984,6 +5201,45 @@
             }
         });
         return true;
+    };
+
+    CP._clarifyQuestionValidationError = function (question) {
+        var text = $.trim(String(question || ''));
+        if (!text) {
+            return '';
+        }
+        if (CP._looksLikeOpaqueQuestionToken(text)) {
+            return 'That does not look like a clinical question. Please retype the question.';
+        }
+        return '';
+    };
+
+    CP._looksLikeOpaqueQuestionToken = function (text) {
+        var compact = String(text || '').trim();
+        var hasClinicalKeyword;
+        if (compact.length < 16 || compact.length > 128) {
+            return false;
+        }
+        if (/\s/.test(compact)) {
+            return false;
+        }
+        if (!/^[A-Za-z0-9_-]+$/.test(compact)) {
+            return false;
+        }
+        hasClinicalKeyword = /\b(?:a1c|hba1c|cbc|cmp|ldl|hdl|inr|pt|lab|labs|med|meds|bp|ekg|ecg|dob|mrn)\b/i.test(compact);
+        if (hasClinicalKeyword) {
+            return false;
+        }
+        return /[a-z]/.test(compact) && /[A-Z]/.test(compact) && /[0-9]/.test(compact);
+    };
+
+    CP._questionReferencesCurrentUpload = function (question) {
+        var text = String(question || '').toLowerCase();
+        if (!text) { return false; }
+        var mentionsSource = /\b(uploaded|upload|attached|source|document|pdf|file)\b/.test(text)
+            || /\b(new|latest|last|recent)\b.*\b(lab|labs|result|results|panel|pdf|document|file)\b/.test(text);
+        return mentionsSource
+            && /\b(lab|labs|result|results|panel|cbc|cmp|lipid|a1c|hba1c|glucose|cholesterol|ldl|hdl|triglyceride|value|values|test|tests|pdf|document|file)\b/.test(text);
     };
 
     /* ── Rendering ──────────────────────────────────────────────────────── */
@@ -5415,6 +5671,7 @@
         var clinicianActions = CP._normalizeClarifyActions(data.clinician_actions || data.clinicianActions || []);
         var sourceNames = CP._extractClarifySourceNames(data);
         var traceId = CP._traceIdFromMetadata(data.trace_metadata || null);
+        var artifactOwnsSourceChips = CP._artifactOwnsSourceChips(data.artifact || null);
         var $bubble = $('<div class="cp-chat-bubble cp-chat-bubble--assistant">').appendTo($entry);
         var $answer;
         var $trust;
@@ -5424,8 +5681,12 @@
         }
 
         $('<p class="cp-chat-label">').text('✦ Co-Pilot').appendTo($bubble);
-        $answer = $('<div class="cp-chat-text cp-clarify-answer">').appendTo($bubble);
-        CP._renderMarkdownInto($answer, data.answer || '');
+        if (data.artifact) {
+            CP._renderClarifyArtifact($bubble, data.artifact);
+        } else {
+            $answer = $('<div class="cp-chat-text cp-clarify-answer">').appendTo($bubble);
+            CP._renderMarkdownInto($answer, data.answer || '');
+        }
 
         $trust = $('<div class="cp-clarify-trust cp-chat-flags">').appendTo($bubble);
         $('<span class="cp-status-badge cp-status-badge--' + status + '">')
@@ -5442,7 +5703,8 @@
             CP._renderClarifyIncompleteNotice($bubble, clinicianActions, !!data.used_fallback);
         }
 
-        if (!isScopeRefusal) {
+        if (!isScopeRefusal && !artifactOwnsSourceChips) {
+            CP._renderClarifyCitationChips($bubble, CP._normalizeClarifyCitations(data.citations || []));
             CP._renderClarifySourcePills($bubble, sourceNames);
         }
 
@@ -5452,6 +5714,289 @@
                 .appendTo($bubble);
         }
 
+    };
+
+    CP._artifactOwnsSourceChips = function (artifact) {
+        return !!(artifact && String(artifact.type || '') === 'latest_labs');
+    };
+
+    CP._renderClarifyArtifact = function ($bubble, artifact) {
+        var type = artifact && String(artifact.type || '');
+        if (!$bubble || !$bubble.length || !artifact || !type) { return; }
+
+        if (type === 'lab_trend') {
+            CP._renderLabTrendArtifact($bubble, artifact);
+        } else if (type === 'latest_labs') {
+            CP._renderLatestLabsArtifact($bubble, artifact);
+        } else if (type === 'meds_adherence') {
+            CP._renderMedsArtifact($bubble, artifact);
+        } else if (type === 'top_risk') {
+            CP._renderTopRiskArtifact($bubble, artifact);
+        }
+    };
+
+    CP._artifactShell = function ($host, artifact) {
+        var $shell = $('<section class="cp-clarify-artifact" role="group">').appendTo($host);
+        var $head = $('<div class="cp-clarify-artifact__head">').appendTo($shell);
+        $('<h4 class="cp-clarify-artifact__title">')
+            .text(String(artifact.title || 'Chart detail'))
+            .appendTo($head);
+        if (artifact.summary) {
+            $('<p class="cp-clarify-artifact__summary">')
+                .text(String(artifact.summary))
+                .appendTo($head);
+        }
+        return $('<div class="cp-clarify-artifact__body">').appendTo($shell);
+    };
+
+    CP._renderLabTrendArtifact = function ($host, artifact) {
+        var series = Array.isArray(artifact.series) ? artifact.series : [];
+        var $body = CP._artifactShell($host, artifact);
+        var $grid = $('<div class="cp-artifact-grid">').appendTo($body);
+        if (series.length === 0) {
+            $('<p class="cp-clarify-artifact__summary">')
+                .text('Not enough longitudinal numeric lab data to draw a chart.')
+                .appendTo($grid);
+            return;
+        }
+        series.forEach(function (item) {
+            var points = Array.isArray(item.points) ? item.points : [];
+            var latest = item.latest || points[points.length - 1] || null;
+            var latestText = latest
+                ? CP._formatArtifactValue(latest.value, item.unit) + (latest.date ? ' ' + latest.date : '')
+                : 'No value';
+            var $card = $('<article class="cp-lab-card">').appendTo($grid);
+            var $top = $('<div class="cp-lab-card__top">').appendTo($card);
+            $('<div class="cp-lab-card__label">').text(String(item.label || 'Lab')).appendTo($top);
+            $('<div class="cp-lab-card__latest">').text(latestText).appendTo($top);
+            CP._appendLabSpark($card, points);
+            $('<p class="cp-lab-card__meta">')
+                .text(CP._artifactTrendLabel(item.trend, points.length))
+                .appendTo($card);
+        });
+    };
+
+    CP._appendLabSpark = function ($card, points) {
+        var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        var width = 260;
+        var height = 92;
+        var leftPad = 34;
+        var rightPad = 10;
+        var topPad = 10;
+        var bottomPad = 22;
+        var numeric = (Array.isArray(points) ? points : [])
+            .map(function (point) {
+                return {
+                    date: point && point.date ? String(point.date) : '',
+                    value: Number(point && point.value)
+                };
+            })
+            .filter(function (point) { return isFinite(point.value) && point.date; });
+        if (numeric.length < 3) {
+            $('<p class="cp-lab-card__meta">').text('Not enough longitudinal values to chart.').appendTo($card);
+            return;
+        }
+        var values = numeric.map(function (point) { return point.value; });
+        var min = values.length ? Math.min.apply(Math, values) : 0;
+        var max = values.length ? Math.max.apply(Math, values) : 0;
+        var range = max - min;
+        if (range === 0) {
+            min = min - 1;
+            max = max + 1;
+            range = max - min;
+        }
+        var coords = [];
+        svg.setAttribute('class', 'cp-lab-spark');
+        svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+        svg.setAttribute('aria-hidden', 'true');
+
+        function axisLine(x1, y1, x2, y2) {
+            var line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+            line.setAttribute('class', 'cp-lab-axis');
+            line.setAttribute('x1', String(x1));
+            line.setAttribute('y1', String(y1));
+            line.setAttribute('x2', String(x2));
+            line.setAttribute('y2', String(y2));
+            svg.appendChild(line);
+        }
+        function axisText(x, y, text, anchor) {
+            var label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+            label.setAttribute('x', String(x));
+            label.setAttribute('y', String(y));
+            label.setAttribute('text-anchor', anchor || 'start');
+            label.textContent = text;
+            svg.appendChild(label);
+        }
+        function compactNumber(value) {
+            var rounded = Math.round(value * 100) / 100;
+            return String(rounded);
+        }
+
+        axisLine(leftPad, topPad, leftPad, height - bottomPad);
+        axisLine(leftPad, height - bottomPad, width - rightPad, height - bottomPad);
+        axisText(leftPad - 5, topPad + 3, compactNumber(max), 'end');
+        axisText(leftPad - 5, height - bottomPad + 3, compactNumber(min), 'end');
+        axisText(leftPad, height - 5, numeric[0].date.substring(5) || numeric[0].date, 'start');
+        axisText(width - rightPad, height - 5, numeric[numeric.length - 1].date.substring(5) || numeric[numeric.length - 1].date, 'end');
+
+        numeric.forEach(function (point, index) {
+            var x = leftPad + index * ((width - leftPad - rightPad) / Math.max(1, numeric.length - 1));
+            var y = (height - bottomPad) - ((point.value - min) / range) * (height - topPad - bottomPad);
+            coords.push({ x: x, y: y });
+        });
+        if (coords.length > 1) {
+            var line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+            line.setAttribute('points', coords.map(function (p) { return p.x.toFixed(1) + ',' + p.y.toFixed(1); }).join(' '));
+            svg.appendChild(line);
+        }
+        coords.forEach(function (point) {
+            var dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+            dot.setAttribute('cx', point.x.toFixed(1));
+            dot.setAttribute('cy', point.y.toFixed(1));
+            dot.setAttribute('r', '3.2');
+            svg.appendChild(dot);
+        });
+        $card.append(svg);
+    };
+
+    CP._renderLatestLabsArtifact = function ($host, artifact) {
+        var rows = Array.isArray(artifact.rows) ? artifact.rows : [];
+        var $body = CP._artifactShell($host, artifact);
+        var $table;
+        if (rows.length === 0) {
+            $('<p class="cp-clarify-artifact__summary">').text('No lab result rows found.').appendTo($body);
+            return;
+        }
+        $table = $('<table class="cp-latest-labs-table"><thead><tr><th>Test</th><th>Result</th><th>Range</th><th>Date</th><th>Source</th></tr></thead><tbody></tbody></table>')
+            .appendTo($body);
+        rows.forEach(function (row) {
+            var $tr = $('<tr>').appendTo($table.find('tbody'));
+            var resultText = CP._formatLabResult(row.value, row.units);
+            var $result = $('<td>').text(resultText || 'No value');
+            $('<td>').append($('<strong>').text(String(row.name || row.raw_name || 'Lab'))).appendTo($tr);
+            if (row.abnormal) {
+                $result.append(' ').append($('<span class="cp-lab-flag">').text(String(row.abnormal)));
+            }
+            $result.appendTo($tr);
+            $('<td>').text(String(row.range || 'Not listed')).appendTo($tr);
+            $('<td>').text(String(row.date || artifact.date || 'Not dated')).appendTo($tr);
+            CP._appendLatestLabSourceCell($tr, row.citation || null);
+        });
+    };
+
+    CP._formatLabResult = function (value, unit) {
+        var text = String(value == null ? '' : value).trim();
+        var suffix = String(unit || '').trim();
+        return text + (suffix ? ' ' + suffix : '');
+    };
+
+    CP._appendLatestLabSourceCell = function ($tr, citation) {
+        var $td = $('<td>').appendTo($tr);
+        var kind;
+        var label;
+        var $pill;
+        if (!citation || typeof citation !== 'object') {
+            $td.text('Chart');
+            return;
+        }
+        citation = {
+            source_type: String(citation.source_type || '').trim(),
+            source_id: String(citation.source_id || '').trim(),
+            source_doc: String(citation.source_doc || '').trim(),
+            page_or_section: String(citation.page_or_section || '').trim(),
+            field_or_chunk_id: String(citation.field_or_chunk_id || '').trim(),
+            quote_or_value: String(citation.quote_or_value || '').trim()
+        };
+        kind = CP._sourceKindFromCitation(citation);
+        label = CP._citationLabel(citation, kind);
+        if (!label) {
+            $td.text('Chart');
+            return;
+        }
+        $pill = $('<button type="button" class="cp-source-pill cp-fact-chip mono">')
+            .addClass('cp-source-pill--' + kind)
+            .text(label)
+            .attr('data-source-kind', kind)
+            .attr('data-source-type', citation.source_type)
+            .attr('data-source-id', citation.source_id || citation.source_doc)
+            .attr('data-document-id', citation.source_id)
+            .attr('data-patient-id', String(CP.pid || ''))
+            .attr('data-page', CP._citationPage(citation.page_or_section))
+            .attr('data-region', citation.field_or_chunk_id)
+            .attr('data-quote', citation.quote_or_value)
+            .attr('title', citation.quote_or_value || label)
+            .attr('aria-label', 'Open citation ' + label);
+        if (kind !== 'pdf') {
+            $pill.on('click', function () { CP._focusSourcePanelPill(citation.source_doc || citation.source_id || label); });
+        }
+        $td.append($pill);
+    };
+
+    CP._renderMedsArtifact = function ($host, artifact) {
+        var rows = Array.isArray(artifact.rows) ? artifact.rows : [];
+        var $body = CP._artifactShell($host, artifact);
+        var $table;
+        if (rows.length === 0) {
+            $('<p class="cp-clarify-artifact__summary">').text('No medication rows found.').appendTo($body);
+            return;
+        }
+        $table = $('<table class="cp-meds-table"><thead><tr><th>Medication</th><th>Status</th><th>Adherence evidence</th></tr></thead><tbody></tbody></table>')
+            .appendTo($body);
+        rows.forEach(function (row) {
+            var $tr = $('<tr>').appendTo($table.find('tbody'));
+            $('<td>').append($('<strong>').text(String(row.name || 'Medication')))
+                .append(row.dose ? $('<div>').text(String(row.dose)) : $())
+                .appendTo($tr);
+            $('<td>').text(String(row.status || 'Status unknown')).appendTo($tr);
+            $('<td>').text(String(row.adherence_signal || 'No adherence evidence in chart context')).appendTo($tr);
+        });
+    };
+
+    CP._renderTopRiskArtifact = function ($host, artifact) {
+        var signals = Array.isArray(artifact.signals) ? artifact.signals : [];
+        var $body = CP._artifactShell($host, artifact);
+        var $grid = $('<div class="cp-artifact-grid">').appendTo($body);
+        if (signals.length === 0) {
+            $('<p class="cp-clarify-artifact__summary">').text('No ranked unresolved signal found.').appendTo($grid);
+            return;
+        }
+        signals.forEach(function (signal, index) {
+            var tier = String(signal.tier || 'standard');
+            var $card = $('<article class="cp-risk-card">').appendTo($grid);
+            var $top = $('<div class="cp-risk-card__top">').appendTo($card);
+            $('<div class="cp-risk-card__title">')
+                .text(String(index + 1) + '. ' + String(signal.title || 'Chart signal'))
+                .appendTo($top);
+            $('<div class="cp-risk-card__tier cp-risk-card__tier--' + tier + '">')
+                .text(tier)
+                .appendTo($top);
+            $('<p class="cp-risk-card__reason">').text(String(signal.reason || '')).appendTo($card);
+            if (signal.source) {
+                $('<p class="cp-risk-card__source">').text(String(signal.source)).appendTo($card);
+            }
+        });
+    };
+
+    CP._formatArtifactValue = function (value, unit) {
+        var number = Number(value);
+        var text = isFinite(number)
+            ? (Math.round(number * 100) / 100).toString()
+            : String(value || '');
+        var suffix = unit ? ' ' + String(unit) : '';
+        return text + suffix;
+    };
+
+    CP._artifactTrendLabel = function (trend, count) {
+        if (!count || count < 3 || trend === 'one_value') {
+            return 'Not enough longitudinal values to chart.';
+        }
+        if (trend === 'up') {
+            return 'Trend direction: increasing across charted values.';
+        }
+        if (trend === 'down') {
+            return 'Trend direction: decreasing across charted values.';
+        }
+        return 'Trend direction: stable across charted values.';
     };
 
     CP._normalizeClarifyActions = function (items) {
@@ -5502,8 +6047,7 @@
             data && data.sources,
             data && data.source_names,
             data && data.sourceDomains,
-            data && data.source_domains,
-            data && data.citations
+            data && data.source_domains
         ].forEach(function (sourceList) {
             if (Array.isArray(sourceList)) {
                 sourceList.forEach(add);
@@ -5525,6 +6069,124 @@
         }
 
         return names.slice(0, 4);
+    };
+
+    CP._normalizeClarifyCitations = function (citations) {
+        if (!Array.isArray(citations)) { return []; }
+        return citations
+            .filter(function (citation) { return citation && typeof citation === 'object'; })
+            .map(function (citation) {
+                var sourceDoc = String(citation.source_doc || '').trim();
+                var sourceId = String(citation.source_id || '').trim();
+                if (!sourceId && sourceDoc.indexOf('patient_fact:') === 0) {
+                    sourceId = sourceDoc.substring('patient_fact:'.length);
+                }
+                return {
+                    source_type: CP._citationSourceType(citation, sourceDoc),
+                    source_id: sourceId,
+                    source_doc: sourceDoc,
+                    page_or_section: String(citation.page_or_section || '').trim(),
+                    field_or_chunk_id: String(citation.field_or_chunk_id || '').trim(),
+                    quote_or_value: String(citation.quote_or_value || '').trim(),
+                };
+            })
+            .filter(function (citation) {
+                return citation.source_id || citation.source_doc || citation.quote_or_value;
+            })
+            .slice(0, 6);
+    };
+
+    CP._citationSourceType = function (citation, sourceDoc) {
+        var sourceType = String(citation && citation.source_type || '').trim();
+        if (sourceDoc && sourceDoc.indexOf('patient_fact:') === 0) {
+            return 'patient_fact';
+        }
+        if (
+            sourceType === 'lab_pdf'
+            || sourceType === 'intake_form'
+            || sourceType === 'guideline'
+            || sourceType === 'chart'
+            || sourceType === 'patient_fact'
+        ) {
+            return sourceType;
+        }
+        return 'chart';
+    };
+
+    CP._renderClarifyCitationChips = function ($host, citations) {
+        if (!$host || !$host.length || !Array.isArray(citations) || citations.length === 0) {
+            return;
+        }
+        var $row = $('<div class="cp-source-pills cp-clarify-citations" aria-label="Answer citations">');
+        var seen = {};
+        citations.forEach(function (citation) {
+            var key = [
+                citation.source_type,
+                citation.source_id || citation.source_doc,
+                citation.page_or_section,
+                citation.field_or_chunk_id,
+                citation.quote_or_value
+            ].join('|');
+            var kind = CP._sourceKindFromCitation(citation);
+            var label = CP._citationLabel(citation, kind);
+            var $pill;
+            if (seen[key] || !label) { return; }
+            seen[key] = true;
+            $pill = $('<button type="button" class="cp-source-pill cp-fact-chip mono">')
+                .addClass('cp-source-pill--' + kind)
+                .text(label)
+                .attr('data-source-kind', kind)
+                .attr('data-source-type', citation.source_type)
+                .attr('data-source-id', citation.source_id || citation.source_doc)
+                .attr('data-document-id', citation.source_id)
+                .attr('data-patient-id', String(CP.pid || ''))
+                .attr('data-page', CP._citationPage(citation.page_or_section))
+                .attr('data-region', citation.field_or_chunk_id)
+                .attr('data-quote', citation.quote_or_value)
+                .attr('title', citation.quote_or_value || label)
+                .attr('aria-label', 'Open citation ' + label);
+            if (kind !== 'pdf') {
+                $pill.on('click', function () { CP._focusSourcePanelPill(citation.source_doc || citation.source_id || label); });
+            }
+            $row.append($pill);
+        });
+        if ($row.children().length > 0) {
+            $host.append($row);
+        }
+    };
+
+    CP._sourceKindFromCitation = function (citation) {
+        var sourceType = String(citation && citation.source_type || '').toLowerCase();
+        if (sourceType === 'lab_pdf' || sourceType === 'intake_form') {
+            return 'pdf';
+        }
+        if (sourceType === 'guideline') {
+            return 'guideline';
+        }
+        if (sourceType === 'patient_fact') {
+            return 'chart';
+        }
+        return 'chart';
+    };
+
+    CP._citationLabel = function (citation, kind) {
+        var kindLabel = CP._SOURCE_KIND_LABELS[kind] || CP._SOURCE_KIND_LABELS.unknown;
+        var sourceId = String(citation.source_id || '').trim();
+        var sourceDoc = String(citation.source_doc || '').trim();
+        var field = String(citation.field_or_chunk_id || citation.page_or_section || '').trim();
+        var source = sourceId || sourceDoc || 'source';
+        if (kind === 'pdf') {
+            return kindLabel + ': document ' + source + (field ? ' · ' + field : '');
+        }
+        if (kind === 'guideline') {
+            return kindLabel + ': ' + source + (field ? ' · ' + field : '');
+        }
+        return kindLabel + ': ' + source + (field ? ' · ' + field : '');
+    };
+
+    CP._citationPage = function (pageOrSection) {
+        var match = String(pageOrSection || '').match(/\d+/);
+        return match ? match[0] : '1';
     };
 
     CP._isClarifyScopeRefusal = function (data) {
@@ -5614,6 +6276,23 @@
 
         if ($match.length) {
             $match[0].scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            if ($match.is('.cp-source-link, .cp-sources-filename')) {
+                var $factChip = CP._factChipForSourceLink($match[0]);
+                if ($factChip.length) {
+                    $factChip[0].scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    if (typeof $factChip[0].click === 'function') {
+                        $factChip[0].click();
+                    }
+                    if (typeof $factChip[0].focus === 'function') {
+                        $factChip[0].focus({ preventScroll: true });
+                    }
+                    return;
+                }
+                if (window.OpenEMRCopilotCitationModal && typeof window.OpenEMRCopilotCitationModal.open === 'function') {
+                    window.OpenEMRCopilotCitationModal.open($match[0]);
+                    return;
+                }
+            }
             if (typeof $match[0].click === 'function') {
                 $match[0].click();
             }
@@ -5626,6 +6305,26 @@
                 sources.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             }
         }
+    };
+
+    CP._factChipForSourceLink = function (sourceLink) {
+        var $candidate = $();
+        var docId = sourceLink ? String($(sourceLink).attr('data-document-id') || '') : '';
+        if (!CP.$panel || !CP.$panel.length || !docId) {
+            return $candidate;
+        }
+        CP.$panel.find('.cp-fact-chip').each(function () {
+            var $chip = $(this);
+            if ($candidate.length || String($chip.attr('data-document-id') || '') !== docId) {
+                return;
+            }
+            var quote = String($chip.attr('data-quote') || '').trim();
+            var region = String($chip.attr('data-region') || '').trim();
+            if (quote || region) {
+                $candidate = $chip;
+            }
+        });
+        return $candidate;
     };
 
     CP._traceIdFromMetadata = function (traceMetadata) {
@@ -6027,6 +6726,7 @@
         if (CP._chartSyncState === 'ready') { return true; }
         if (!CP.$chartSyncPill || !CP.$chartSyncPill.length) { return false; }
         return CP.$chartSyncPill.hasClass('cp-drawer-header__synced-pill--ready')
+            || CP.$chartSyncPill.text().indexOf('Chart loaded') !== -1
             || CP.$chartSyncPill.text().indexOf('Chart synced') !== -1;
     };
 
@@ -6973,10 +7673,43 @@
         }];
     };
 
+    CP._normalizeAjaxPayload = function (payload) {
+        var parsed;
+        if (typeof payload === 'string') {
+            try {
+                parsed = JSON.parse(payload);
+            } catch (e) {
+                return payload;
+            }
+            payload = parsed;
+        }
+
+        if (payload && typeof payload === 'object') {
+            if (payload.token) {
+                return payload;
+            }
+            if (payload.data && typeof payload.data === 'object') {
+                return payload.data;
+            }
+            if (payload.session && typeof payload.session === 'object') {
+                return payload.session;
+            }
+        }
+
+        return payload;
+    };
+
+    CP._payloadError = function (payload, fallback) {
+        if (payload && typeof payload === 'object') {
+            return payload.error || payload.message || fallback;
+        }
+        return fallback;
+    };
+
     CP._extractError = function (xhr, fallback) {
         try {
             var json = typeof xhr.responseJSON === 'object' ? xhr.responseJSON : JSON.parse(xhr.responseText);
-            return json && json.error ? json.error : fallback;
+            return CP._payloadError(json, fallback);
         } catch (e) {
             return fallback;
         }
@@ -6986,8 +7719,22 @@
         CP._transitionTo(CP.retryPhase || 'session-loading');
     };
 
+    CP._shouldAutoOpen = function () {
+        try {
+            var params = new URLSearchParams(window.location.search || '');
+            return params.get('open_copilot') === '1' || window.location.hash === '#clinical-copilot';
+        } catch (e) {
+            return window.location.hash === '#clinical-copilot';
+        }
+    };
+
     /* ── Boot ───────────────────────────────────────────────────────────── */
-    $(function () { CP.init(); });
+    $(function () {
+        CP.init();
+        if (CP._shouldAutoOpen()) {
+            setTimeout(function () { CP.open(); }, 50);
+        }
+    });
 
 }(jQuery));
 </script>

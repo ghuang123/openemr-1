@@ -955,53 +955,85 @@ final class CoPilotService
                     ['role' => 'user', 'content' => $chartBlock . "\n\nPHYSICIAN QUESTION: " . $question],
                 ];
 
-                $llmResponse = $this->observability->trace(
-                    'clinical_copilot.llm.complete',
-                    function () use ($messages): LlmResponse {
-                        $resp = $this->llmClient->complete($messages);
-                        // Strip date suffix (e.g. "-20250514") — same normalization
-                        // as the briefing path so model matches Langfuse model config.
-                        $langfuseModel = preg_replace('/-\d{8}$/', '', str_replace('.', '-', $resp->modelId))
-                            ?? str_replace('.', '-', $resp->modelId);
-                        $clarifyAttrs = [
-                            self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $langfuseModel,
-                            self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $langfuseModel,
-                            self::semConvAttr('GEN_AI_USAGE_INPUT_TOKENS', 'gen_ai.usage.input_tokens') => $resp->inputTokens,
-                            self::semConvAttr('GEN_AI_USAGE_OUTPUT_TOKENS', 'gen_ai.usage.output_tokens') => $resp->outputTokens,
-                            self::semConvAttr('GEN_AI_USAGE_PROMPT_TOKENS', 'gen_ai.usage.prompt_tokens') => $resp->inputTokens,
-                            self::semConvAttr('GEN_AI_USAGE_COMPLETION_TOKENS', 'gen_ai.usage.completion_tokens') => $resp->outputTokens,
-                            self::semConvAttr('GEN_AI_USAGE_TOTAL_TOKENS', 'gen_ai.usage.total_tokens') => $resp->inputTokens + $resp->outputTokens,
-                        ];
-                        if ($resp->costUsd !== null) {
-                            $clarifyAttrs['openemr.copilot.estimated_cost_usd'] = $resp->costUsd;
-                            $clarifyAttrs['gen_ai.usage.cost'] = $resp->costUsd;
-                        }
-                        $this->observability->setCurrentSpanAttributes($clarifyAttrs);
-                        return $resp;
-                    },
-                    [
+                $providerFallback = false;
+                try {
+                    $llmResponse = $this->observability->trace(
+                        'clinical_copilot.llm.complete',
+                        function () use ($messages): LlmResponse {
+                            $resp = $this->llmClient->complete($messages);
+                            // Strip date suffix (e.g. "-20250514") — same normalization
+                            // as the briefing path so model matches Langfuse model config.
+                            $langfuseModel = preg_replace('/-\d{8}$/', '', str_replace('.', '-', $resp->modelId))
+                                ?? str_replace('.', '-', $resp->modelId);
+                            $clarifyAttrs = [
+                                self::semConvAttr('GEN_AI_REQUEST_MODEL', 'gen_ai.request.model') => $langfuseModel,
+                                self::semConvAttr('GEN_AI_RESPONSE_MODEL', 'gen_ai.response.model') => $langfuseModel,
+                                self::semConvAttr('GEN_AI_USAGE_INPUT_TOKENS', 'gen_ai.usage.input_tokens') => $resp->inputTokens,
+                                self::semConvAttr('GEN_AI_USAGE_OUTPUT_TOKENS', 'gen_ai.usage.output_tokens') => $resp->outputTokens,
+                                self::semConvAttr('GEN_AI_USAGE_PROMPT_TOKENS', 'gen_ai.usage.prompt_tokens') => $resp->inputTokens,
+                                self::semConvAttr('GEN_AI_USAGE_COMPLETION_TOKENS', 'gen_ai.usage.completion_tokens') => $resp->outputTokens,
+                                self::semConvAttr('GEN_AI_USAGE_TOTAL_TOKENS', 'gen_ai.usage.total_tokens') => $resp->inputTokens + $resp->outputTokens,
+                            ];
+                            if ($resp->costUsd !== null) {
+                                $clarifyAttrs['openemr.copilot.estimated_cost_usd'] = $resp->costUsd;
+                                $clarifyAttrs['gen_ai.usage.cost'] = $resp->costUsd;
+                            }
+                            $this->observability->setCurrentSpanAttributes($clarifyAttrs);
+                            return $resp;
+                        },
+                        [
+                            'openemr.copilot.request_type' => 'clarify',
+                            'gen_ai.system' => self::LLM_PROVIDER_NAME,
+                            self::semConvAttr('GEN_AI_OPERATION_NAME', 'gen_ai.operation.name') => self::semConvValue('GEN_AI_OPERATION_NAME_CHAT', 'chat'),
+                        ],
+                        self::spanKind('KIND_CLIENT'),
+                    );
+                } catch (CoPilotException $e) {
+                    $providerFallback = true;
+                    $this->logger->warning('ClinicalCoPilot: LLM unavailable; using deterministic clarify fallback', [
+                        'pid' => $pid,
+                        'error' => $e->getMessage(),
+                    ]);
+                    $this->addSafeEvent('clinical_copilot.provider_fallback_used', [
                         'openemr.copilot.request_type' => 'clarify',
-                        'gen_ai.system' => self::LLM_PROVIDER_NAME,
-                        self::semConvAttr('GEN_AI_OPERATION_NAME', 'gen_ai.operation.name') => self::semConvValue('GEN_AI_OPERATION_NAME_CHAT', 'chat'),
-                    ],
-                    self::spanKind('KIND_CLIENT'),
-                );
+                        'openemr.copilot.llm_called' => true,
+                    ]);
+                    $llmResponse = new LlmResponse(
+                        text: '',
+                        inputTokens: 0,
+                        outputTokens: 0,
+                        modelId: 'provider-unavailable',
+                        latencyMs: 0.0,
+                        costUsd: 0.0,
+                    );
+                }
 
-                $violations = $this->observability->trace(
-                    'clinical_copilot.validation.post_generation',
-                    fn() => $this->validator->validate($llmResponse->text, $bundle),
-                    ['openemr.copilot.request_type' => 'clarify'],
-                    self::spanKind('KIND_INTERNAL'),
-                );
-                $usedFallback = count($violations) > 0;
-                $answerText   = $usedFallback
-                    ? $this->observability->trace(
+                if ($providerFallback) {
+                    $violations = [];
+                    $usedFallback = true;
+                    $answerText = $this->observability->trace(
                         'clinical_copilot.fallback.build',
                         fn() => $this->validator->buildSafeFallback($bundle),
                         ['openemr.copilot.request_type' => 'clarify'],
                         self::spanKind('KIND_INTERNAL'),
-                    )
-                    : $llmResponse->text;
+                    );
+                } else {
+                    $violations = $this->observability->trace(
+                        'clinical_copilot.validation.post_generation',
+                        fn() => $this->validator->validate($llmResponse->text, $bundle),
+                        ['openemr.copilot.request_type' => 'clarify'],
+                        self::spanKind('KIND_INTERNAL'),
+                    );
+                    $usedFallback = count($violations) > 0;
+                    $answerText   = $usedFallback
+                        ? $this->observability->trace(
+                            'clinical_copilot.fallback.build',
+                            fn() => $this->validator->buildSafeFallback($bundle),
+                            ['openemr.copilot.request_type' => 'clarify'],
+                            self::spanKind('KIND_INTERNAL'),
+                        )
+                        : $llmResponse->text;
+                }
                 $traceId          = $this->observability->currentTraceId();
                 $this->logObservabilityDiagnostics('clarify', $traceId);
                 $clinicianActions = $this->extractClinicianActions($violations);

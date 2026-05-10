@@ -67,6 +67,7 @@
         _pendingToast:    '',
         _pendingToastKind: 'success',
         _opened:         false,
+        _lastDocumentId: '',
 
         init: function () {
             var rootEl = document.getElementById('cp-sources');
@@ -593,6 +594,7 @@
         /* ── Extract flow ────────────────────────────────────────────────── */
         _performExtract: function (source) {
             SourcesController._extractInFlight = true;
+            SourcesController._rememberSourceDocument(source);
             if (SourcesController.$extractBtn) {
                 SourcesController._startExtractProgress(SourcesController.$extractBtn);
             }
@@ -782,6 +784,7 @@
             if (SourcesController.$uploadBtn) {
                 SourcesController._startExtractProgress(SourcesController.$uploadBtn);
             }
+            SourcesController._rememberSourceDocument(source);
 
             var op = SourcesController.useStub
                 ? SourcesController._extractViaStub(source)
@@ -1126,6 +1129,23 @@
             };
         },
 
+        _rememberSourceDocument: function (source) {
+            if (!source || !source.document_id) {
+                return;
+            }
+            SourcesController._lastDocumentId = String(source.document_id);
+            window.__CopilotLastUploadedDocumentId = SourcesController._lastDocumentId;
+            if (typeof document !== 'undefined' && typeof CustomEvent === 'function') {
+                document.dispatchEvent(new CustomEvent('copilot:source-document-selected', {
+                    detail: {
+                        pid: SourcesController.pid || '',
+                        document_id: SourcesController._lastDocumentId,
+                        doc_type: source.doc_type_guess || '',
+                    },
+                }));
+            }
+        },
+
         _isCompactRail: function () {
             return !!(SourcesController.$root
                 && SourcesController.$root.classList
@@ -1256,26 +1276,74 @@
                 .replace(/'/g, '&#39;');
         },
 
-        /* Render a source filename as a clickable link that opens the PDF in a
-         * new tab via OpenEMR's existing document controller. ACL is enforced
-         * server-side; we just build the URL.  Includes V8i data-* attributes
-         * so pdf-citation-modal.js can intercept and open the in-page modal
-         * instead of the new-tab fallback when wired. */
+        /* Render a source filename as a clickable link. The href remains a
+         * fallback, but PDF/intake sources carry the citation-chip contract so
+         * pdf-citation-modal.js opens the in-page preview instead of a new tab. */
         _buildSourceLink: function (source, pid) {
             var label = SourcesController._escapeHtml(source.filename || ('document #' + source.document_id));
             var docId = SourcesController._escapeHtml(String(source.document_id || ''));
             var safePid = SourcesController._escapeHtml(String(pid || ''));
             var docType = SourcesController._escapeHtml(String(source.doc_type_guess || 'lab_pdf'));
-            var href = '../../../controller.php?document&retrieve'
-                + '&patient_id=' + encodeURIComponent(pid || '')
-                + '&document_id=' + encodeURIComponent(source.document_id || '')
-                + '&as_file=false';
-            return '<a class="cp-sources-filename cp-source-link" href="' + href + '" target="_blank" rel="noopener"'
+            var href = SourcesController._sourcePdfUrl(source.document_id || '', pid || '');
+            return '<a class="cp-sources-filename cp-source-link cp-fact-chip" href="' + href + '" target="_blank" rel="noopener"'
                 + ' data-document-id="' + docId + '"'
                 + ' data-patient-id="' + safePid + '"'
                 + ' data-source-type="' + docType + '"'
                 + ' data-source-id="' + docId + '"'
+                + ' data-page="1"'
+                + ' data-region=""'
+                + ' data-quote=""'
                 + '>' + label + '</a>';
+        },
+
+        _sourcePdfUrl: function (documentId, pid) {
+            var ajaxUrl = SourcesController.ajaxUrl
+                || ('clinical_copilot_ajax.php?site=' + encodeURIComponent(SourcesController._siteId()));
+            return ajaxUrl
+                + (ajaxUrl.indexOf('?') >= 0 ? '&' : '?')
+                + 'action=retrieve_source_pdf'
+                + '&pid=' + encodeURIComponent(pid || '')
+                + '&document_id=' + encodeURIComponent(documentId || '')
+                + '&csrf_token_form=' + encodeURIComponent(SourcesController.csrf || '');
+        },
+
+        _siteId: function () {
+            var site = SourcesController._siteFromUrl(SourcesController.ajaxUrl || '')
+                || SourcesController._siteFromUrl(window.location && window.location.href ? window.location.href : '');
+            try {
+                site = site || SourcesController._siteFromUrl(window.top && window.top.location ? window.top.location.href : '');
+            } catch (e) {
+                // Ignore cross-frame access restrictions; default site is safe for this deployment.
+            }
+            return site || 'default';
+        },
+
+        _siteFromUrl: function (rawUrl) {
+            if (!rawUrl) {
+                return '';
+            }
+            var query = '';
+            var qIndex = rawUrl.indexOf('?');
+            if (qIndex >= 0) {
+                query = rawUrl.slice(qIndex + 1);
+            } else if (rawUrl.charAt(0) === '?') {
+                query = rawUrl.slice(1);
+            }
+            if (!query) {
+                return '';
+            }
+            var hashIndex = query.indexOf('#');
+            if (hashIndex >= 0) {
+                query = query.slice(0, hashIndex);
+            }
+            var params = query.split('&');
+            for (var i = 0; i < params.length; i += 1) {
+                var pair = params[i].split('=');
+                if (decodeURIComponent(pair[0] || '') === 'site') {
+                    return decodeURIComponent(pair.slice(1).join('=') || '').trim();
+                }
+            }
+            return '';
         }
     };
 

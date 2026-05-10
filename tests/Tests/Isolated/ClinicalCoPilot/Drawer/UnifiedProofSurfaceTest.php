@@ -58,6 +58,71 @@ final class UnifiedProofSurfaceTest extends TestCase
         self::assertStringContainsString("data-source-kind', kind", $panel);
     }
 
+    public function testClarifyAnswersRenderStructuredCitationChips(): void
+    {
+        $panel = $this->read('templates/patient/copilot/panel.html.twig');
+
+        self::assertStringContainsString('CP._renderClarifyCitationChips', $panel);
+        self::assertStringContainsString('CP._normalizeClarifyCitations(data.citations || [])', $panel);
+        self::assertStringContainsString('class="cp-source-pill cp-fact-chip mono"', $panel);
+        self::assertStringContainsString(".attr('data-source-type', citation.source_type)", $panel);
+        self::assertStringContainsString(".attr('data-document-id', citation.source_id)", $panel);
+        self::assertStringContainsString(".attr('data-quote', citation.quote_or_value)", $panel);
+        self::assertStringNotContainsString('data && data.citations' . "\n        ].forEach", $panel);
+    }
+
+    public function testStructuredArtifactsRenderBeforeAssistantProse(): void
+    {
+        $panel = $this->read('templates/patient/copilot/panel.html.twig');
+
+        self::assertStringContainsString('if (data.artifact) {', $panel);
+        self::assertStringContainsString('CP._renderClarifyArtifact($bubble, data.artifact);', $panel);
+        self::assertStringContainsString('} else {' . "\n            \$answer =", $panel);
+    }
+
+    public function testLatestLabsArtifactRendersCitationChipsForPdfRows(): void
+    {
+        $panel = $this->read('templates/patient/copilot/panel.html.twig');
+
+        self::assertStringContainsString("type === 'latest_labs'", $panel);
+        self::assertStringContainsString('CP._renderLatestLabsArtifact($bubble, artifact);', $panel);
+        self::assertStringContainsString('cp-latest-labs-table', $panel);
+        self::assertStringContainsString('CP._appendLatestLabSourceCell($tr, row.citation || null);', $panel);
+        self::assertStringContainsString('CP._artifactOwnsSourceChips(data.artifact || null)', $panel);
+        self::assertStringContainsString('!artifactOwnsSourceChips', $panel);
+        self::assertStringContainsString('class="cp-source-pill cp-fact-chip mono"', $panel);
+        self::assertStringContainsString(".attr('data-region', citation.field_or_chunk_id)", $panel);
+        self::assertStringContainsString(".attr('data-quote', citation.quote_or_value)", $panel);
+    }
+
+    public function testClarifyCarriesCurrentUploadDocumentIdWhenQuestionReferencesUpload(): void
+    {
+        $panel = $this->read('templates/patient/copilot/panel.html.twig');
+        $sources = $this->read('public/copilot/js/copilot-sources.js');
+        $ajax = $this->read('interface/patient_file/summary/clinical_copilot_ajax.php');
+
+        self::assertStringContainsString('copilot:source-document-selected', $sources);
+        self::assertStringContainsString('window.__CopilotLastUploadedDocumentId', $sources);
+        self::assertStringContainsString('CP._questionReferencesCurrentUpload(question)', $panel);
+        self::assertStringContainsString('payload.source_document_id = sourceDocumentId;', $panel);
+        self::assertStringContainsString("filter_input(INPUT_POST, 'source_document_id'", $ajax);
+        self::assertStringContainsString('justUploadedDocId: $sourceDocumentId', $ajax);
+    }
+
+    public function testClarifyRejectsOpaqueTokenLikeQuestionsBeforeAnswering(): void
+    {
+        $panel = $this->read('templates/patient/copilot/panel.html.twig');
+        $ajax = $this->read('interface/patient_file/summary/clinical_copilot_ajax.php');
+
+        self::assertStringContainsString('autocomplete="off"', $panel);
+        self::assertStringContainsString('CP._clarifyQuestionValidationError(q)', $panel);
+        self::assertStringContainsString('CP._looksLikeOpaqueQuestionToken', $panel);
+        self::assertStringContainsString('That does not look like a clinical question. Please retype the question.', $panel);
+        self::assertStringContainsString('copilot_question_looks_like_opaque_token', $ajax);
+        self::assertStringContainsString("copilot_error(400, 'ERR_INVALID_QUESTION'", $ajax);
+        self::assertStringContainsString("'error_code' => 'ERR_INVALID_QUESTION'", $ajax);
+    }
+
     public function testChartWriteResponseIncludesSectionAnchorMetadata(): void
     {
         $ajax = $this->read('interface/patient_file/summary/clinical_copilot_ajax.php');
@@ -76,10 +141,10 @@ final class UnifiedProofSurfaceTest extends TestCase
         $panel = $this->read('templates/patient/copilot/panel.html.twig');
         $sources = $this->read('public/copilot/js/copilot-sources.js');
 
-        self::assertStringContainsString('aria-label="Chart loading"', $panel);
+        self::assertStringContainsString('aria-label="Chart loaded"', $panel);
         self::assertStringContainsString('● Chart loading', $panel);
+        self::assertStringContainsString('● Chart loaded', $panel);
         self::assertStringContainsString('● Chart synced', $panel);
-        self::assertStringNotContainsString('● Chart loaded', $panel);
         self::assertStringNotContainsString('● Syncing chart', $panel);
         self::assertStringContainsString("CP._setChartSyncPill('syncing', '● Chart loading')", $panel);
         self::assertStringContainsString("CP._setChartSyncPill('ready', '● Chart synced')", $panel);
@@ -120,5 +185,16 @@ final class UnifiedProofSurfaceTest extends TestCase
         self::assertStringContainsString('clinical_copilot.provider_fallback_used', $service);
         self::assertStringContainsString("modelId: 'provider-unavailable'", $service);
         self::assertStringContainsString('$this->validator->buildSafeFallbackStructured($bundle)', $service);
+    }
+
+    public function testSessionCreationNormalizesAjaxPayloadBeforeTokenCheck(): void
+    {
+        $panel = $this->read('templates/patient/copilot/panel.html.twig');
+
+        self::assertStringContainsString('CP._normalizeAjaxPayload', $panel);
+        self::assertStringContainsString("if (payload.data && typeof payload.data === 'object')", $panel);
+        self::assertStringContainsString("if (payload.session && typeof payload.session === 'object')", $panel);
+        self::assertStringContainsString("data = CP._normalizeAjaxPayload(data);\n            if (data && data.token)", $panel);
+        self::assertStringContainsString("CP.errorMsg      = CP._payloadError(data, 'Failed to create a co-pilot session.');", $panel);
     }
 }

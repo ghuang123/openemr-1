@@ -37,6 +37,9 @@ final class ClinicalCopilotAjaxClarifyW2WiringTest extends TestCase
         self::assertStringContainsString('W2SupervisorFactory', $source);
         self::assertStringContainsString('new SupervisorContext(', $source);
         self::assertStringContainsString('W2ClarifyResponseMapper::fromSupervisorResult', $source);
+        self::assertStringContainsString('copilot_emit_w2_clarify_scores($clarifyObs, $payload, $traceId)', $source);
+        self::assertStringContainsString("'copilot_confidence'", $source);
+        self::assertStringContainsString("'copilot_has_structured_artifact'", $source);
     }
 
     public function test_W2_clarify_failure_falls_back_to_legacy_without_service_unavailable(): void
@@ -56,8 +59,21 @@ final class ClinicalCopilotAjaxClarifyW2WiringTest extends TestCase
         $source = self::ajaxSource();
 
         self::assertStringContainsString('function copilot_derive_safety_question_type(string $question): string', $source);
+        self::assertStringContainsString('function copilot_derive_question_type(string $question): string', $source);
         self::assertStringContainsString('weather|forecast|temperature|rain', $source);
         self::assertStringContainsString("return 'out_of_scope';", $source);
+    }
+
+    public function test_free_text_latest_lab_questions_route_to_latest_labs_before_W2(): void
+    {
+        $source = self::ajaxSource();
+
+        self::assertStringContainsString("'latest_labs'", $source);
+        self::assertStringContainsString('latest|last|recent|new|updated|current|most recent', $source);
+        self::assertStringContainsString('tell me about|show|list|summarize|review|go over|explain', $source);
+        self::assertStringContainsString("return 'lab_trend';", $source);
+        self::assertStringContainsString('$derivedQuestionType = copilot_derive_question_type($question);', $source);
+        self::assertStringContainsString('$questionType = $derivedQuestionType;', $source);
     }
 
     private static function ajaxSource(): string

@@ -19,6 +19,7 @@ declare(strict_types=1);
 namespace OpenEMR\ClinicalCoPilot\Recording;
 
 use OpenEMR\ClinicalCoPilot\Evidence\EvidenceAssembler;
+use OpenEMR\ClinicalCoPilot\Evidence\EvidenceSourceInterface;
 use OpenEMR\ClinicalCoPilot\Llm\AnthropicClient;
 use OpenEMR\ClinicalCoPilot\Llm\FakeLlmClient;
 use OpenEMR\ClinicalCoPilot\Llm\LiveQueryResponse;
@@ -34,6 +35,7 @@ final class LiveVisitQueryService
         private readonly EvidenceAssembler $evidenceAssembler,
         private readonly LoggerInterface $logger,
         private readonly ObservabilityServiceInterface $observability = new NullObservabilityService(),
+        private readonly ?EvidenceSourceInterface $evidenceSource = null,
     ) {}
 
     /**
@@ -62,7 +64,7 @@ final class LiveVisitQueryService
             ['role' => 'user',   'content' => $userMessage],
         ];
         $tools    = PromptRegistry::getRetrievalToolDefinitions();
-        $executor = new EvidenceToolExecutor($this->evidenceAssembler, $pid);
+        $executor = new EvidenceToolExecutor($this->evidenceAssembler, $pid, $this->evidenceSource);
 
         $spanInit = [
             'openemr.copilot.request_type' => 'live_query',
