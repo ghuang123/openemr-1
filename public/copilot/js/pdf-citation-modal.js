@@ -43,6 +43,7 @@
 
     var pdfjsPromise = null;
     var initialized = false;
+    var currentObjectUrl = null;
 
     function init() {
         if (initialized) {
@@ -104,6 +105,10 @@
         var pageNo = Math.max(1, parseInt(pageRaw, 10) || 1);
         var regionRaw = chip.getAttribute('data-region') || '';
         var quote = chip.getAttribute('data-quote') || '';
+        var mimeType = normalizeMimeType(chip.getAttribute('data-mime-type') || '');
+        var previewType = chip.getAttribute('data-preview-type')
+            || previewTypeForMimeType(mimeType)
+            || 'pdf';
         var region = (global.OpenEMRCopilotPdfBboxMapper
             && global.OpenEMRCopilotPdfBboxMapper.parseRegionAttr(regionRaw))
             || { start: 0, end: 0, quote: quote };
@@ -113,13 +118,30 @@
 
         showModal(modal);
         setField(modal, 'document-id', documentId || '—');
-        setField(modal, 'page-no', String(pageNo));
+        setField(modal, 'page-no', previewType === 'image' ? 'Image' : String(pageNo));
         setField(modal, 'quote', quote || (region && region.quote) || '—');
-        setStatus(modal, 'Loading PDF…');
+        setStatus(modal, 'Loading source…');
         clearPdfHost(modal);
 
         if (!documentId || !patientId) {
             setStatus(modal, 'Citation missing document_id / patient_id.');
+            return;
+        }
+
+        if (previewType === 'image') {
+            fetchAndRenderImage(modal, {
+                patientId: patientId,
+                documentId: documentId,
+                mimeType: mimeType
+            }).catch(function (err) {
+                renderUnsupportedSource(modal, patientId, documentId, mimeType || 'image/*');
+                setStatus(modal, 'Image preview unavailable. ' + sanitizeError(err));
+            });
+            return;
+        }
+
+        if (previewType !== 'pdf') {
+            renderUnsupportedSource(modal, patientId, documentId, mimeType);
             return;
         }
 
@@ -151,6 +173,75 @@
                 return renderPage(page, modal, opts.region);
             });
         });
+    }
+
+    function fetchAndRenderImage(modal, opts) {
+        var url = buildDocumentUrl(opts.patientId, opts.documentId);
+        return fetch(url, {
+            credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'XMLHttpRequest' }
+        }).then(function (response) {
+            if (!response.ok) {
+                throw new Error('source fetch failed');
+            }
+            var contentType = normalizeMimeType(response.headers && response.headers.get
+                ? response.headers.get('Content-Type') || opts.mimeType
+                : opts.mimeType);
+            if (contentType && previewTypeForMimeType(contentType) !== 'image') {
+                throw new Error('source is not an image');
+            }
+            return response.blob();
+        }).then(function (blob) {
+            renderImageBlob(modal, blob, opts.mimeType);
+        });
+    }
+
+    function renderImageBlob(modal, blob, mimeType) {
+        var host = modal.querySelector('[data-cp-field="pdf-host"]');
+        if (!host) {
+            return;
+        }
+        clearPdfHost(modal);
+        var image = document.createElement('img');
+        image.className = 'cp-citation-modal__image';
+        image.alt = 'Citation source image';
+        image.onload = function () {
+            setStatus(modal, 'Image loaded. Exact text highlighting is not available for image sources.');
+        };
+        image.onerror = function () {
+            setStatus(modal, 'Image preview unavailable. Open the source in a new tab.');
+        };
+        currentObjectUrl = global.URL && typeof global.URL.createObjectURL === 'function'
+            ? global.URL.createObjectURL(blob)
+            : '';
+        image.src = currentObjectUrl;
+        host.appendChild(image);
+        if (mimeType) {
+            host.setAttribute('data-cp-preview-mime-type', mimeType);
+        }
+    }
+
+    function renderUnsupportedSource(modal, patientId, documentId, mimeType) {
+        var host = modal.querySelector('[data-cp-field="pdf-host"]');
+        if (!host) {
+            return;
+        }
+        clearPdfHost(modal);
+        var box = document.createElement('div');
+        box.className = 'cp-citation-modal__unsupported';
+        var message = document.createElement('p');
+        message.textContent = 'Preview is unavailable for this source type'
+            + (mimeType ? ' (' + mimeType + ')' : '')
+            + '.';
+        var link = document.createElement('a');
+        link.href = buildDocumentUrl(patientId, documentId);
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.textContent = 'Open source in a new tab';
+        box.appendChild(message);
+        box.appendChild(link);
+        host.appendChild(box);
+        setStatus(modal, 'Preview unavailable for this source type.');
     }
 
     function renderPage(page, modal, region) {
@@ -351,6 +442,21 @@
         return ajaxUrl + qs;
     }
 
+    function normalizeMimeType(value) {
+        return String(value || '').split(';')[0].trim().toLowerCase();
+    }
+
+    function previewTypeForMimeType(mimeType) {
+        var normalized = normalizeMimeType(mimeType);
+        if (normalized === 'application/pdf') {
+            return 'pdf';
+        }
+        if (normalized === 'image/jpeg' || normalized === 'image/png') {
+            return 'image';
+        }
+        return '';
+    }
+
     function readAjaxUrl() {
         if (global.CP && global.CP.ajaxUrl) {
             return String(global.CP.ajaxUrl);
@@ -455,9 +561,14 @@
     }
 
     function clearPdfHost(modal) {
+        if (currentObjectUrl && global.URL && typeof global.URL.revokeObjectURL === 'function') {
+            global.URL.revokeObjectURL(currentObjectUrl);
+            currentObjectUrl = null;
+        }
         var host = modal.querySelector('[data-cp-field="pdf-host"]');
         if (host) {
             host.innerHTML = '';
+            host.removeAttribute('data-cp-preview-mime-type');
         }
     }
 

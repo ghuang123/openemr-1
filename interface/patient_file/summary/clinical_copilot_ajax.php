@@ -2206,6 +2206,8 @@ try {
                     'ok'          => true,
                     'document_id' => $documentId,
                     'filename'    => (string) ($result['name'] ?? $validated['name']),
+                    'mimetype'    => (string) $validated['type'],
+                    'preview_type' => SourceListService::previewTypeForMimeType((string) $validated['type']),
                     'status'      => 'new',
                     'available'   => true,
                 ];

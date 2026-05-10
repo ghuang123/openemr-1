@@ -64,20 +64,20 @@
                  data-cp-field="status"
                  role="status"
                  aria-live="polite">
-                Loading PDF…
+                Loading source…
             </div>
 
             <div class="cp-citation-modal__pdf-host"
                  data-cp-field="pdf-host">
-                {# PDF.js renders a <canvas> + .textLayer + .cp-bbox-layer here at runtime #}
+                {# PDF.js renders a canvas/text layer for PDFs; image sources render an <img>. #}
             </div>
         </div>
 
         <footer class="cp-citation-modal__footer">
             <small class="cp-citation-modal__notice">
-                Bbox geometry is approximate — the highlighted region is mapped
-                from character offsets returned by the extractor. Exact pixel
-                accuracy depends on PDF rendering scale.
+                PDF highlight geometry is approximate and mapped from extractor
+                citation metadata. Image sources show the original uploaded image
+                without exact text highlighting.
             </small>
         </footer>
     </div>

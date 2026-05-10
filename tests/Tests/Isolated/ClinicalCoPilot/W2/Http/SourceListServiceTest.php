@@ -97,6 +97,8 @@ final class SourceListServiceTest extends TestCase
         self::assertSame('retrieved', $row['status']);
         self::assertSame(7, $row['fact_count']);
         self::assertSame('lab_pdf', $row['doc_type_guess']);
+        self::assertSame('application/pdf', $row['mimetype']);
+        self::assertSame('pdf', $row['preview_type']);
         self::assertArrayHasKey('extracted_at', $row);
         self::assertTrue($row['available']);
     }
@@ -198,7 +200,34 @@ final class SourceListServiceTest extends TestCase
         $row = $result['sources'][0];
         self::assertSame('new', $row['status']);
         self::assertSame('intake_form', $row['doc_type_guess']);
+        self::assertSame('application/pdf', $row['mimetype']);
+        self::assertSame('pdf', $row['preview_type']);
         self::assertTrue($row['available']);
+    }
+
+    public function testImageDocumentSurfacesImagePreviewType(): void
+    {
+        $filename = 'bailey-cmp-smoke.jpg';
+        $abs = $this->writeFixture($filename, 'fake-image-bytes');
+
+        $locator = new FakePatientDocumentLocator();
+        $locator->register(new PatientDocumentDescriptor(
+            documentId: 2468,
+            foreignId: self::PID,
+            filename: $filename,
+            absolutePath: $abs,
+            uploadedAt: '2026-05-10 08:00:00',
+            mimetype: 'image/jpeg',
+        ));
+
+        $service = new SourceListService($locator, new InMemoryExtractionCache(), new NullLogger());
+        $result = $service->build(self::PID);
+
+        self::assertCount(1, $result['sources']);
+        $row = $result['sources'][0];
+        self::assertSame('image/jpeg', $row['mimetype']);
+        self::assertSame('image', $row['preview_type']);
+        self::assertSame('new', $row['status']);
     }
 
     public function testMixedNewAndRetrievedTotals(): void
@@ -211,11 +240,16 @@ final class SourceListServiceTest extends TestCase
 
         $locator = new FakePatientDocumentLocator();
         $locator->register(new PatientDocumentDescriptor(1, self::PID, $labFilename, $labAbs, '2026-05-04 10:00:00'));
-        $locator->register(new PatientDocumentDescriptor(2, self::PID, $intakeFilename, $intakeAbs, '2026-05-04 10:30:00'));
+        $locator->register(
+            new PatientDocumentDescriptor(2, self::PID, $intakeFilename, $intakeAbs, '2026-05-04 10:30:00')
+        );
 
         $cache = new InMemoryExtractionCache();
         // Only the lab is cached.
-        $cache->put($this->fakeFacts(hash('sha256', $labBytes), ExtractedFacts::DOC_TYPE_LAB_PDF, factCount: 3), pid: self::PID);
+        $cache->put(
+            $this->fakeFacts(hash('sha256', $labBytes), ExtractedFacts::DOC_TYPE_LAB_PDF, factCount: 3),
+            pid: self::PID,
+        );
 
         $service = new SourceListService($locator, $cache, new NullLogger());
         $result  = $service->build(self::PID);
@@ -347,8 +381,7 @@ final class SourceListServiceTest extends TestCase
         int $factCount,
         string $patientName = 'Demo Patient',
         string $patientDob = '1990-01-01',
-    ): ExtractedFacts
-    {
+    ): ExtractedFacts {
         return new ExtractedFacts(
             docType:       $docType,
             sourceDocHash: $hash,

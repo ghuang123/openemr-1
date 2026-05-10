@@ -243,6 +243,57 @@ class CitationBboxOverlayTest extends PantherTestCase
         fwrite(STDERR, '[METRIC] v8i_bbox_page_only=' . ($bboxPageOnly ? 'true' : 'false') . "\n");
     }
 
+    #[Depends('testLoginAuthorized')]
+    #[Test]
+    public function testImageCitationModalRendersImagePreview(): void
+    {
+        $this->navigateToBoscoPatient();
+        $this->switchToCurrentPatientIFrame();
+
+        $this->client->waitFor('#cp-launch-btn', 30);
+        $this->execScriptVoid(
+            'var b=document.getElementById("cp-launch-btn"); if(b) b.click();'
+        );
+        $this->client->wait(10)->until(
+            fn($d) => $this->boolFromScript(
+                $d,
+                'return document.getElementById("cp-panel") '
+                . '&& document.getElementById("cp-panel").classList.contains("cp-open");'
+            )
+        );
+
+        $this->injectModalAssetsIfMissing();
+        $this->execScriptVoid($this->stubImageFetchScript());
+        $this->execScriptVoid($this->injectImageChipScript());
+        $this->client->waitFor('#cp-image-chip-test', 5);
+        $this->execScriptVoid('document.getElementById("cp-image-chip-test").click();');
+
+        try {
+            $this->client->wait(8)->until(
+                fn($d) => $this->boolFromScript(
+                    $d,
+                    'var m=document.getElementById("cp-citation-modal");'
+                    . ' if(!m || m.getAttribute("aria-hidden") !== "false") return false;'
+                    . ' var img=m.querySelector(".cp-citation-modal__image");'
+                    . ' var status=m.querySelector("[data-cp-field=status]");'
+                    . ' return !!(img && img.getAttribute("src").indexOf("blob:") === 0'
+                    . ' && status && /Image loaded/.test(status.textContent));'
+                )
+            );
+        } catch (TimeoutException) {
+            $this->fail('Image citation source did not render as an in-modal image preview.');
+        }
+
+        $hasPdfStage = $this->boolFromScript(
+            $this->client,
+            'var m=document.getElementById("cp-citation-modal");'
+            . ' return !!(m && m.querySelector(".cp-citation-modal__stage"));'
+        );
+        $this->assertFalse($hasPdfStage, 'Image preview must not try to render through PDF.js.');
+
+        fwrite(STDERR, "[METRIC] citation_image_preview_rendered=true\n");
+    }
+
     private function injectModalAssetsIfMissing(): void
     {
         $modalHtml = $this->readSibling('templates/patient/copilot/citation-modal.html.twig');
@@ -320,7 +371,11 @@ class CitationBboxOverlayTest extends PantherTestCase
     chip.setAttribute('data-region', JSON.stringify({start: 100, end: 130, quote: 'LDL 142 mg/dL'}));
     chip.setAttribute('data-quote', 'LDL 142 mg/dL');
     chip.textContent = 'LDL 142';
-    chip.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:9999;padding:6px 10px;border:1px solid #1a6b5c;background:#fff;border-radius:6px;cursor:pointer;';
+    chip.style.cssText = [
+        'position:fixed;left:8px;bottom:8px;z-index:9999;',
+        'padding:6px 10px;border:1px solid #1a6b5c;background:#fff;',
+        'border-radius:6px;cursor:pointer;'
+    ].join('');
     document.body.appendChild(chip);
 })();
 JS;
@@ -336,7 +391,12 @@ JS;
     var fakePage = {
         getViewport: function (opts) {
             var scale = (opts && opts.scale) ? opts.scale : 1;
-            return { width: 600 * scale, height: 800 * scale, scale: scale };
+            return {
+                width: 600 * scale,
+                height: 800 * scale,
+                scale: scale,
+                transform: [scale, 0, 0, scale, 0, 0]
+            };
         },
         render: function (opts) {
             var ctx = opts.canvasContext;
@@ -352,8 +412,18 @@ JS;
         getTextContent: function () {
             return Promise.resolve({
                 items: [
-                    { str: 'Synthetic PDF page (stub)' },
-                    { str: 'LDL 142 mg/dL HDL 48 mg/dL Triglycerides 180' }
+                    {
+                        str: 'Synthetic PDF page (stub)',
+                        transform: [1, 0, 0, 1, 30, 60],
+                        width: 260,
+                        height: 20
+                    },
+                    {
+                        str: 'LDL 142 mg/dL HDL 48 mg/dL Triglycerides 180',
+                        transform: [1, 0, 0, 1, 30, 120],
+                        width: 420,
+                        height: 20
+                    }
                 ]
             });
         }
@@ -362,7 +432,14 @@ JS;
         __cpStub: true,
         GlobalWorkerOptions: { workerSrc: '' },
         getDocument: function () {
-            return { promise: Promise.resolve({ numPages: 1, getPage: function () { return Promise.resolve(fakePage); } }) };
+            return {
+                promise: Promise.resolve({
+                    numPages: 1,
+                    getPage: function () {
+                        return Promise.resolve(fakePage);
+                    }
+                })
+            };
         },
         TextLayer: function (opts) {
             this._opts = opts;
@@ -379,6 +456,75 @@ JS;
                 return Promise.resolve();
             };
         }
+    };
+})();
+JS;
+    }
+
+    private function injectImageChipScript(): string
+    {
+        return <<<'JS'
+(function () {
+    if (document.getElementById('cp-image-chip-test')) {
+        return;
+    }
+    var chip = document.createElement('button');
+    chip.type = 'button';
+    chip.id = 'cp-image-chip-test';
+    chip.className = 'cp-fact-chip';
+    chip.setAttribute('data-source-type', 'lab_pdf');
+    chip.setAttribute('data-document-id', '998');
+    chip.setAttribute('data-patient-id', '30');
+    chip.setAttribute('data-mime-type', 'image/png');
+    chip.setAttribute('data-preview-type', 'image');
+    chip.setAttribute('data-page', '1');
+    chip.setAttribute('data-region', '');
+    chip.setAttribute('data-quote', '');
+    chip.textContent = 'Open source image';
+    chip.style.cssText = [
+        'position:fixed;left:8px;bottom:46px;z-index:9999;',
+        'padding:6px 10px;border:1px solid #1a6b5c;background:#fff;',
+        'border-radius:6px;cursor:pointer;'
+    ].join('');
+    document.body.appendChild(chip);
+})();
+JS;
+    }
+
+    private function stubImageFetchScript(): string
+    {
+        return <<<'JS'
+(function () {
+    if (window.__cpImageFetchStubbed) {
+        return;
+    }
+    window.__cpImageFetchStubbed = true;
+    window.__cpOriginalFetch = window.fetch ? window.fetch.bind(window) : null;
+    window.fetch = function (url, options) {
+        var rawUrl = String(url || '');
+        if (rawUrl.indexOf('retrieve_source_pdf') !== -1 && rawUrl.indexOf('document_id=998') !== -1) {
+            var b64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/'
+                + 'x8AAwMCAO+/p9sAAAAASUVORK5CYII=';
+            var binary = atob(b64);
+            var bytes = new Uint8Array(binary.length);
+            for (var i = 0; i < binary.length; i++) {
+                bytes[i] = binary.charCodeAt(i);
+            }
+            var blob = new Blob([bytes], { type: 'image/png' });
+            return Promise.resolve({
+                ok: true,
+                headers: {
+                    get: function (name) {
+                        return String(name || '').toLowerCase() === 'content-type' ? 'image/png' : '';
+                    }
+                },
+                blob: function () { return Promise.resolve(blob); }
+            });
+        }
+        if (window.__cpOriginalFetch) {
+            return window.__cpOriginalFetch(url, options);
+        }
+        return Promise.reject(new Error('fetch unavailable'));
     };
 })();
 JS;
@@ -588,5 +734,4 @@ JS;
         $raw = $driver->executeScript($js);
         return $raw === true;
     }
-
 }

@@ -140,6 +140,35 @@
   justify-content: center;
 }
 
+.cp-citation-modal__image {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  height: auto;
+  border: 1px solid #d8dee6;
+  background: #fff;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 6%);
+}
+
+.cp-citation-modal__unsupported {
+  width: min(520px, 100%);
+  border: 1px solid #d8dee6;
+  border-radius: 6px;
+  background: #fff;
+  padding: 16px;
+  color: #354152;
+  text-align: center;
+}
+
+.cp-citation-modal__unsupported p {
+  margin: 0 0 10px;
+}
+
+.cp-citation-modal__unsupported a {
+  color: var(--cp-teal, #1a6b5c);
+  font-weight: 600;
+}
+
 .cp-citation-modal__stage {
   position: relative;
   border: 1px solid #d8dee6;

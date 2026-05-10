@@ -127,6 +127,38 @@ final class SourceListService
         return ExtractedFacts::DOC_TYPE_INTAKE_FORM;
     }
 
+    public static function displayMimeType(PatientDocumentDescriptor $descriptor): string
+    {
+        $mimeType = strtolower(trim($descriptor->mimetype));
+        if ($mimeType !== '') {
+            return $mimeType;
+        }
+
+        return match (strtolower(pathinfo($descriptor->filename, PATHINFO_EXTENSION))) {
+            'pdf' => 'application/pdf',
+            'png' => 'image/png',
+            'jpg', 'jpeg' => 'image/jpeg',
+            default => 'application/octet-stream',
+        };
+    }
+
+    public static function previewTypeForDescriptor(PatientDocumentDescriptor $descriptor): string
+    {
+        return self::previewTypeForMimeType(self::displayMimeType($descriptor));
+    }
+
+    public static function previewTypeForMimeType(string $mimeType): string
+    {
+        $normalized = strtolower(trim($mimeType));
+        if ($normalized === 'application/pdf') {
+            return 'pdf';
+        }
+        if ($normalized === 'image/png' || $normalized === 'image/jpeg') {
+            return 'image';
+        }
+        return 'unsupported';
+    }
+
     /**
      * @return array<string, mixed>
      * @param array{fname?: string, lname?: string, DOB?: string}|null $expectedPatient
@@ -139,6 +171,8 @@ final class SourceListService
             'document_id'    => $descriptor->documentId,
             'filename'       => $descriptor->filename,
             'doc_type_guess' => $docTypeGuess,
+            'mimetype'       => self::displayMimeType($descriptor),
+            'preview_type'   => self::previewTypeForDescriptor($descriptor),
             'uploaded_at'    => $descriptor->uploadedAt,
         ];
 
@@ -177,7 +211,11 @@ final class SourceListService
             return $base + [
                 'status'       => 'retrieved',
                 'fact_count'   => $cached->factCount,
-                'facts'        => self::flattenPayloadToFacts($cached->payload, $docTypeGuess, (string) $descriptor->documentId),
+                'facts'        => self::flattenPayloadToFacts(
+                    $cached->payload,
+                    $docTypeGuess,
+                    (string) $descriptor->documentId,
+                ),
                 'extracted_at' => $cached->extractedAt->format(\DateTimeInterface::ATOM),
                 'available'    => true,
             ];
@@ -210,7 +248,11 @@ final class SourceListService
                 'doc_type_guess' => $alternate,
                 'status'         => 'retrieved',
                 'fact_count'     => $cachedAlternate->factCount,
-                'facts'          => self::flattenPayloadToFacts($cachedAlternate->payload, $alternate, (string) $descriptor->documentId),
+                'facts'          => self::flattenPayloadToFacts(
+                    $cachedAlternate->payload,
+                    $alternate,
+                    (string) $descriptor->documentId,
+                ),
                 'extracted_at'   => $cachedAlternate->extractedAt->format(\DateTimeInterface::ATOM),
                 'available'      => true,
             ]);

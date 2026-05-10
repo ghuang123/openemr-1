@@ -565,11 +565,13 @@
                 chip.classList.add('cp-sources-chip--critical');
             }
 
-            /* Data attributes — V8i's pdf-citation-modal.js reads these. */
+            /* Data attributes — V8i's citation modal reads these. */
             chip.setAttribute('data-source-type', String(citation.source_type || source.doc_type_guess || ''));
             chip.setAttribute('data-source-id', String(citation.source_id || source.document_id || ''));
             chip.setAttribute('data-document-id', String(source.document_id || citation.source_id || ''));
             chip.setAttribute('data-patient-id', String(SourcesController.pid || ''));
+            chip.setAttribute('data-mime-type', String(source.mimetype || 'application/pdf'));
+            chip.setAttribute('data-preview-type', String(source.preview_type || 'pdf'));
             chip.setAttribute('data-page', String(citation.page_or_section || ''));
             chip.setAttribute('data-region', String(citation.field_or_chunk_id || ''));
             chip.setAttribute('data-quote', String(citation.quote_or_value || ''));
@@ -991,7 +993,7 @@
 
             SourcesController.$detailList.innerHTML = parts.join(' ');
             if (SourcesController.$detailMeta) {
-                SourcesController.$detailMeta.textContent = visibleSources.length + ' PDF'
+                SourcesController.$detailMeta.textContent = visibleSources.length + ' source'
                     + (visibleSources.length === 1 ? '' : 's');
             }
             SourcesController.$detail.hidden = false;
@@ -1138,7 +1140,9 @@
             return {
                 document_id: resp.document_id,
                 filename: resp.filename || '',
-                doc_type_guess: resp.doc_type_guess || 'lab_pdf'
+                doc_type_guess: resp.doc_type_guess || 'lab_pdf',
+                mimetype: resp.mimetype || 'application/pdf',
+                preview_type: resp.preview_type || 'pdf'
             };
         },
 
@@ -1290,19 +1294,23 @@
         },
 
         /* Render a source filename as a clickable link. The href remains a
-         * fallback, but PDF/intake sources carry the citation-chip contract so
-         * pdf-citation-modal.js opens the in-page preview instead of a new tab. */
+         * fallback, but source links carry the citation-chip contract so
+         * the citation modal opens an in-page preview instead of a new tab. */
         _buildSourceLink: function (source, pid) {
             var label = SourcesController._escapeHtml(source.filename || ('document #' + source.document_id));
             var docId = SourcesController._escapeHtml(String(source.document_id || ''));
             var safePid = SourcesController._escapeHtml(String(pid || ''));
             var docType = SourcesController._escapeHtml(String(source.doc_type_guess || 'lab_pdf'));
+            var mimeType = SourcesController._escapeHtml(String(source.mimetype || 'application/pdf'));
+            var previewType = SourcesController._escapeHtml(String(source.preview_type || 'pdf'));
             var href = SourcesController._sourcePdfUrl(source.document_id || '', pid || '');
             return '<a class="cp-sources-filename cp-source-link cp-fact-chip" href="' + href + '" target="_blank" rel="noopener"'
                 + ' data-document-id="' + docId + '"'
                 + ' data-patient-id="' + safePid + '"'
                 + ' data-source-type="' + docType + '"'
                 + ' data-source-id="' + docId + '"'
+                + ' data-mime-type="' + mimeType + '"'
+                + ' data-preview-type="' + previewType + '"'
                 + ' data-page="1"'
                 + ' data-region=""'
                 + ' data-quote=""'
