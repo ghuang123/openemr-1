@@ -81,7 +81,10 @@ final class SourceListServiceTest extends TestCase
         $cache->put($this->fakeFacts($hash, ExtractedFacts::DOC_TYPE_LAB_PDF, factCount: 7), pid: self::PID);
 
         $service = new SourceListService($locator, $cache, new NullLogger());
-        $result  = $service->build(self::PID);
+        $result  = $service->build(
+            self::PID,
+            ['fname' => 'Demo', 'lname' => 'Patient', 'DOB' => '1990-01-01'],
+        );
 
         // `ok` is statically typed as `true` on the return shape, so PHPStan
         // refuses an assertion here; we instead verify the rest of the shape.
@@ -96,6 +99,50 @@ final class SourceListServiceTest extends TestCase
         self::assertSame('lab_pdf', $row['doc_type_guess']);
         self::assertArrayHasKey('extracted_at', $row);
         self::assertTrue($row['available']);
+    }
+
+    public function testPatientMismatchedCachedFactsDoNotSurfaceAsRetrieved(): void
+    {
+        $filename = 'p37-bailey-lipid-panel.pdf';
+        $bytes = "%PDF-1.4 chen lipid bytes attached to bailey";
+        $abs = $this->writeFixture($filename, $bytes);
+        $hash = hash('sha256', $bytes);
+
+        $locator = new FakePatientDocumentLocator();
+        $locator->register(new PatientDocumentDescriptor(
+            documentId: 98,
+            foreignId: self::PID,
+            filename: $filename,
+            absolutePath: $abs,
+            uploadedAt: '2026-05-08 11:43:05',
+        ));
+
+        $cache = new InMemoryExtractionCache();
+        $cache->put(
+            $this->fakeFacts(
+                $hash,
+                ExtractedFacts::DOC_TYPE_LAB_PDF,
+                factCount: 5,
+                patientName: 'Chen Margaret',
+                patientDob: '1967-08-14',
+            ),
+            pid: self::PID,
+        );
+
+        $service = new SourceListService($locator, $cache, new NullLogger());
+        $result = $service->build(
+            self::PID,
+            ['fname' => 'Cameron', 'lname' => 'Bailey', 'DOB' => '1973-06-25'],
+        );
+
+        self::assertSame(0, $result['retrieved_count']);
+        self::assertSame(0, $result['new_count']);
+        self::assertSame(1, $result['mismatch_count']);
+        $row = $result['sources'][0];
+        self::assertSame('patient_mismatch', $row['status']);
+        self::assertFalse($row['available']);
+        self::assertSame('ERR_DOCUMENT_PATIENT_MISMATCH', $row['error_code']);
+        self::assertArrayNotHasKey('facts', $row, 'Wrong-patient facts must not render citation chips.');
     }
 
     public function testRetrievedEncryptedDocumentUsesDecryptedBytesForCacheLookup(): void
@@ -294,13 +341,21 @@ final class SourceListServiceTest extends TestCase
      * persists. We don't validate the JSON Schema here — the test cache is a
      * simple keyed map and only the metadata fields matter for list_sources.
      */
-    private function fakeFacts(string $hash, string $docType, int $factCount): ExtractedFacts
+    private function fakeFacts(
+        string $hash,
+        string $docType,
+        int $factCount,
+        string $patientName = 'Demo Patient',
+        string $patientDob = '1990-01-01',
+    ): ExtractedFacts
     {
         return new ExtractedFacts(
             docType:       $docType,
             sourceDocHash: $hash,
             documentId:    1,
-            payload:       [],
+            payload:       $docType === ExtractedFacts::DOC_TYPE_LAB_PDF
+                ? ['patient' => ['full_name' => $patientName, 'dob' => $patientDob], 'tests' => []]
+                : ['demographics' => ['full_name' => $patientName, 'dob' => $patientDob]],
             promptVersion: IntakeExtractor::PROMPT_VERSION,
             modelId:       'fake-sonnet-4-6',
             extractedAt:   new \DateTimeImmutable('2026-05-04T12:00:00+00:00'),

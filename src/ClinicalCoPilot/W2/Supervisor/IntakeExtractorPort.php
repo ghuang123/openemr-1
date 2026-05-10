@@ -36,6 +36,8 @@ interface IntakeExtractorPort
     /**
      * Extracts structured facts from one document.
      *
+     * @param array{fname?: string, lname?: string, DOB?: string}|null $expectedPatient
+     *
      * @throws CoPilotException on schema validation failure, file IO failure,
      *                          or upstream model failure.
      */
@@ -44,5 +46,6 @@ interface IntakeExtractorPort
         string $docType,
         int $documentId,
         int $pid,
+        ?array $expectedPatient = null,
     ): ExtractedFacts;
 }

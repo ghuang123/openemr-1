@@ -495,6 +495,13 @@ class CoPilotSourcesPanelTest extends PantherTestCase
 
     private function navigateToPatientByName(string $lastName, string $firstName): void
     {
+        foreach (self::DEMO_PATIENTS as $patient) {
+            if ($patient['fname'] === $firstName && $patient['lname'] === $lastName) {
+                $this->navigateToPatientByKnownPid((string) $patient['pid']);
+                return;
+            }
+        }
+
         $this->client->switchTo()->defaultContent();
         $this->client->wait(15)->until(
             static fn(RemoteWebDriver $d): bool => $d->executeScript(
@@ -542,15 +549,52 @@ class CoPilotSourcesPanelTest extends PantherTestCase
             ? substr($trId, 4)
             : null;
 
-        $this->crawler = $this->client->refreshCrawler();
-        $patientLink = $this->crawler->filterXPath($patientXpath)->first();
-        $patientLink->click();
+        $clicked = $this->execBoolScript(
+            'var el = document.evaluate(' . json_encode($patientXpath) . ', document, null,'
+            . ' XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;'
+            . 'if (!el) return false;'
+            . 'el.scrollIntoView({block: "center", inline: "nearest"});'
+            . 'el.click();'
+            . 'return true;'
+        );
+        if (!$clicked) {
+            $this->crawler = $this->client->refreshCrawler();
+            $patientLink = $this->crawler->filterXPath($patientXpath)->first();
+            $patientLink->click();
+        }
 
         $this->client->switchTo()->defaultContent();
         $iframeXpath = $this->currentPatientPid !== null
             ? sprintf('//iframe[@name="pat_%s"]', $this->currentPatientPid)
             : XpathsConstants::PATIENT_IFRAME;
         $this->client->waitFor($iframeXpath);
+        sleep(2);
+        try {
+            $this->client->getWebDriver()->switchTo()->alert()->dismiss();
+        } catch (WebDriverException) {
+            // No alert active — proceed.
+        }
+    }
+
+    private function navigateToPatientByKnownPid(string $pid): void
+    {
+        $this->client->switchTo()->defaultContent();
+        $this->client->wait(15)->until(
+            static fn(RemoteWebDriver $d): bool => $d->executeScript(
+                'return typeof top.navigateTab === "function"'
+            ) === true
+        );
+
+        $tabName = 'pat_' . $pid;
+        $this->client->executeScript(
+            'var url = top.webroot_url + "/interface/patient_file/summary/demographics.php?set_pid="'
+            . ' + ' . json_encode($pid, JSON_THROW_ON_ERROR) . ';'
+            . 'top.navigateTab(url, ' . json_encode($tabName, JSON_THROW_ON_ERROR) . ','
+            . 'function() { top.activateTabByName(' . json_encode($tabName, JSON_THROW_ON_ERROR) . ', true); });'
+        );
+
+        $this->currentPatientPid = $pid;
+        $this->client->waitFor(sprintf('//iframe[@name="pat_%s"]', $pid));
         sleep(2);
         try {
             $this->client->getWebDriver()->switchTo()->alert()->dismiss();

@@ -43,7 +43,8 @@ final class IntakeExtractorAdapter implements IntakeExtractorPort
         string $docType,
         int $documentId,
         int $pid,
+        ?array $expectedPatient = null,
     ): ExtractedFacts {
-        return $this->extractor->extract($filePath, $docType, $documentId, $pid);
+        return $this->extractor->extract($filePath, $docType, $documentId, $pid, $expectedPatient);
     }
 }

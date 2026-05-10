@@ -9,9 +9,10 @@
  * Holding them in a readonly DTO keeps the run() signature stable as new
  * fields are added (e.g. eval-harness flags, persona ids, demo seeds).
  *
- * **No PHI in this DTO** beyond the patient ID itself. The doctor's question
- * is allowed to traverse: it is the doctor's own input, not patient-visit
- * content; it is hashed (not raw-text) before any span attribute mention.
+ * **PHI discipline.** The doctor question and optional patient identity are
+ * allowed to traverse this in-process DTO, but neither raw value is copied into
+ * span attributes. The question is hashed before trace correlation; identity is
+ * used only for the local source-vs-chart guard.
  *
  * @package   OpenEMR
  * @link      https://www.open-emr.org
@@ -51,13 +52,17 @@ final readonly class SupervisorContext
      *                                                      non-null `abnormal` flag (H/L/HH/LL etc.)
      *                                                      OR the freshly extracted lab PDF contains
      *                                                      an `abnormal_flag` per the lab_pdf schema.
-     * @param ?VerifiedBundle          $verifiedBundle       W1 verified evidence bundle for this
+     * @param ?VerifiedBundle         $verifiedBundle       W1 verified evidence bundle for this
      *                                                      patient, when available. Supplied by the
      *                                                      AJAX layer when the W1 briefing context
      *                                                      is present. Null means the critic will
      *                                                      skip validation and return a pass-through
      *                                                      verdict (logging a WARNING). Default null
      *                                                      keeps all existing callers compatible.
+     * @param array{fname?: string, lname?: string, DOB?: string}|null $expectedPatient
+     *                                                      Minimal chart identity for validating newly
+     *                                                      extracted document demographics before
+     *                                                      cached facts become patient evidence.
      */
     public function __construct(
         public int $pid,
@@ -67,6 +72,7 @@ final readonly class SupervisorContext
         public bool $hasAbnormalChartLabs,
         public ?string $questionType = null,
         public ?VerifiedBundle $verifiedBundle = null,
+        public ?array $expectedPatient = null,
     ) {
         if ($pid <= 0) {
             throw new \DomainException('SupervisorContext: pid must be positive');

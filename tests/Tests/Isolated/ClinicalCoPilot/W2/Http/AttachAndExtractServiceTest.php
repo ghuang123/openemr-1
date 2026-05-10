@@ -132,23 +132,76 @@ final class AttachAndExtractServiceTest extends TestCase
             uploadedAt: '2026-05-04 12:00:00',
         ));
 
+        $fakeLlm = new FakeDocumentExtractorClient(payload: $this->validLabPdfPayload());
+        $cache = new InMemoryExtractionCache();
         $service = new AttachAndExtractService(
             $locator,
-            $this->makeExtractor(
-                new FakeDocumentExtractorClient(payload: $this->validLabPdfPayload()),
-                new InMemoryExtractionCache(),
-            ),
+            $this->makeExtractor($fakeLlm, $cache),
             new NullLogger(),
         );
 
-        $this->expectException(PatientDocumentIdentityMismatchException::class);
-        $service->run(
-            self::DOC_ID,
-            self::PID,
-            ExtractedFacts::DOC_TYPE_LAB_PDF,
-            null,
-            ['fname' => 'Maria', 'lname' => 'Bosco', 'DOB' => '1970-02-10'],
+        try {
+            $service->run(
+                self::DOC_ID,
+                self::PID,
+                ExtractedFacts::DOC_TYPE_LAB_PDF,
+                null,
+                ['fname' => 'Maria', 'lname' => 'Bosco', 'DOB' => '1970-02-10'],
+            );
+            self::fail('Expected a patient identity mismatch.');
+        } catch (PatientDocumentIdentityMismatchException) {
+            self::assertSame(1, $fakeLlm->getCallCount(), 'The source is read once before identity validation.');
+            self::assertSame(0, $cache->writes(), 'Wrong-patient facts must not be persisted to the extraction cache.');
+        }
+    }
+
+    public function testCachedPatientIdentityMismatchFailsWithoutCallingExtractor(): void
+    {
+        $bytes = "%PDF-1.4 cached wrong patient bytes";
+        $abs = $this->writeFixture('cached-wrong-patient-labs.pdf', $bytes);
+        $hash = hash('sha256', $bytes);
+
+        $locator = new FakePatientDocumentLocator();
+        $locator->register(new PatientDocumentDescriptor(
+            documentId: self::DOC_ID,
+            foreignId:  self::PID,
+            filename:   'cached-wrong-patient-labs.pdf',
+            absolutePath: $abs,
+            uploadedAt: '2026-05-04 12:00:00',
+        ));
+
+        $cache = new InMemoryExtractionCache();
+        $cache->put(
+            $this->makeFakeExtractedFacts(
+                self::DOC_ID,
+                factCount: 2,
+                cacheHit: true,
+                sourceDocHash: $hash,
+                patientName: 'Chen Margaret',
+                patientDob: '1967-08-14',
+            ),
+            pid: self::PID,
         );
+        $fakeLlm = new FakeDocumentExtractorClient(payload: $this->validLabPdfPayload('Cameron Bailey', '1973-06-25'));
+        $service = new AttachAndExtractService(
+            $locator,
+            $this->makeExtractor($fakeLlm, $cache),
+            new NullLogger(),
+        );
+
+        try {
+            $service->run(
+                self::DOC_ID,
+                self::PID,
+                ExtractedFacts::DOC_TYPE_LAB_PDF,
+                null,
+                ['fname' => 'Cameron', 'lname' => 'Bailey', 'DOB' => '1973-06-25'],
+            );
+            self::fail('Expected a cached patient identity mismatch.');
+        } catch (PatientDocumentIdentityMismatchException) {
+            self::assertSame(0, $fakeLlm->getCallCount(), 'Bad cached facts must not trigger a second LLM extraction.');
+            self::assertSame(1, $cache->hits(), 'The wrong-patient cached row should be detected on read.');
+        }
     }
 
     public function testEncryptedOpenEmrDocumentUsesDecryptedBytesForExtraction(): void
@@ -536,13 +589,22 @@ final class AttachAndExtractServiceTest extends TestCase
         int $factCount = 1,
         bool $cacheHit = false,
         bool $hasAmbiguity = false,
+        ?string $sourceDocHash = null,
+        string $patientName = 'Demo Patient',
+        string $patientDob = '1990-01-01',
     ): ExtractedFacts {
         return new ExtractedFacts(
             docType:       ExtractedFacts::DOC_TYPE_LAB_PDF,
-            sourceDocHash: str_repeat('a', 64),
+            sourceDocHash: $sourceDocHash ?? str_repeat('a', 64),
             documentId:    $documentId,
-            payload:       ['tests' => []],
-            promptVersion: 'v1',
+            payload:       [
+                'patient' => [
+                    'full_name' => $patientName,
+                    'dob'       => $patientDob,
+                ],
+                'tests' => [],
+            ],
+            promptVersion: IntakeExtractor::PROMPT_VERSION,
             modelId:       'fake-sonnet-4-6',
             extractedAt:   new \DateTimeImmutable('2026-05-04T12:00:00Z'),
             cacheHit:      $cacheHit,
@@ -584,14 +646,14 @@ final class AttachAndExtractServiceTest extends TestCase
     /**
      * @return array<string, mixed>
      */
-    private function validLabPdfPayload(): array
+    private function validLabPdfPayload(string $patientName = 'Demo Patient', string $patientDob = '1990-01-01'): array
     {
         // Lifted from IntakeExtractorTest::validLabPdfPayload(); kept inline so
         // this test does not depend on that test class.
         return [
             'patient' => [
-                'full_name' => 'Demo Patient',
-                'dob'       => '1990-01-01',
+                'full_name' => $patientName,
+                'dob'       => $patientDob,
                 'sex'       => 'F',
                 'mrn'       => 'MRN-DEMO',
                 'phone'     => null,

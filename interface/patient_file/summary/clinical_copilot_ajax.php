@@ -86,6 +86,7 @@ use OpenEMR\ClinicalCoPilot\W2\Retrieval\BM25Retriever;
 use OpenEMR\ClinicalCoPilot\W2\Retrieval\EvidenceRetrieverWorker;
 use OpenEMR\ClinicalCoPilot\W2\Retrieval\HaikuReranker;
 use OpenEMR\ClinicalCoPilot\W2\Retrieval\PatientFactVectorIndexer;
+use OpenEMR\ClinicalCoPilot\W2\Safety\PatientIdentityGuard;
 use OpenEMR\ClinicalCoPilot\W2\Schema\JsonSchemaValidator;
 use OpenEMR\ClinicalCoPilot\W2\Schema\SchemaLoader;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\CoPilotW2Supervisor;
@@ -2027,16 +2028,17 @@ try {
             try {
                 $listObs   = LangfuseObservabilityFactory::createFromEnvironment($logger);
                 $startedAt = microtime(true);
+                $expectedPatient = copilot_patient_identity($pid);
                 /** @var array<string, mixed> $payload */
                 $payload = $listObs->trace(
                     'w2.ajax.list_sources',
-                    static function () use ($pid, $logger): array {
+                    static function () use ($pid, $logger, $expectedPatient): array {
                         $sourceListService = new SourceListService(
                             new PatientDocumentLocator(),
                             new ExtractionCache($logger),
                             $logger,
                         );
-                        return $sourceListService->build($pid);
+                        return $sourceListService->build($pid, $expectedPatient);
                     },
                     [
                         'openemr.copilot.request_type' => 'w2_list_sources',
@@ -2049,6 +2051,7 @@ try {
 
                 $newCount       = is_numeric($payload['new_count'] ?? null) ? (int) $payload['new_count'] : 0;
                 $retrievedCount = is_numeric($payload['retrieved_count'] ?? null) ? (int) $payload['retrieved_count'] : 0;
+                $mismatchCount  = is_numeric($payload['mismatch_count'] ?? null) ? (int) $payload['mismatch_count'] : 0;
 
                 // Set after the trace returns so attributes survive on the
                 // closed span. setCurrentSpanAttributes is a no-op outside
@@ -2057,6 +2060,7 @@ try {
                 $listObs->setCurrentSpanAttributes([
                     'openemr.copilot.list_sources.new_count'       => $newCount,
                     'openemr.copilot.list_sources.retrieved_count' => $retrievedCount,
+                    'openemr.copilot.list_sources.mismatch_count'  => $mismatchCount,
                     'openemr.copilot.list_sources.latency_ms'      => round($latencyMs, 2),
                 ]);
 
@@ -2094,6 +2098,24 @@ try {
                 if (!is_string($bytes) || $bytes === '') {
                     copilot_error(409, 'ERR_SOURCE_UNAVAILABLE', 'Source file is unavailable. Upload the file again.');
                 }
+                $expectedPatient = copilot_patient_identity($pid);
+                $hash = hash('sha256', $bytes);
+                $docTypeGuess = SourceListService::guessDocType($descriptor->filename);
+                $alternateDocType = $docTypeGuess === 'lab_pdf' ? 'intake_form' : 'lab_pdf';
+                $cache = new ExtractionCache($logger);
+                foreach ([$docTypeGuess, $alternateDocType] as $docTypeForCache) {
+                    $cached = $cache->get($hash, IntakeExtractor::PROMPT_VERSION, $docTypeForCache);
+                    if ($cached === null) {
+                        continue;
+                    }
+                    PatientIdentityGuard::assertExtractedFactsMatch(
+                        $cached,
+                        $expectedPatient,
+                        $logger,
+                        'retrieve_source_pdf',
+                    );
+                    break;
+                }
 
                 if (ob_get_level() > 0) {
                     ob_end_clean();
@@ -2111,6 +2133,12 @@ try {
                 copilot_error(403, 'ERR_PATIENT_MISMATCH', 'This document belongs to a different patient chart.');
             } catch (PatientDocumentUnavailableException) {
                 copilot_error(409, 'ERR_SOURCE_UNAVAILABLE', 'Source file is unavailable. Upload the file again.');
+            } catch (PatientDocumentIdentityMismatchException $e) {
+                copilot_error(
+                    409,
+                    'ERR_DOCUMENT_PATIENT_MISMATCH',
+                    $e->getMessage() ?: 'This source appears to belong to a different patient.'
+                );
             }
             break;
 

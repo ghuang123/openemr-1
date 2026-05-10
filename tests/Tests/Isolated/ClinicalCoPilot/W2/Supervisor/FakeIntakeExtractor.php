@@ -48,6 +48,7 @@ final class FakeIntakeExtractor implements IntakeExtractorPort
         string $docType,
         int $documentId,
         int $pid,
+        ?array $expectedPatient = null,
     ): ExtractedFacts {
         $this->callCount++;
 

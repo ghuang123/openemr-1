@@ -175,6 +175,7 @@ final class CoPilotW2Supervisor
                             docType: $doc->docType,
                             documentId: $doc->documentId,
                             pid: $context->pid,
+                            expectedPatient: $context->expectedPatient,
                         );
                     }
                     // Emit one aggregated GENERATION observation per extraction

@@ -250,7 +250,8 @@
                 pid: SourcesController.pid || '',
                 source_count: sources.length,
                 new_count: parseInt(data.new_count, 10) || 0,
-                retrieved_count: parseInt(data.retrieved_count, 10) || 0
+                retrieved_count: parseInt(data.retrieved_count, 10) || 0,
+                mismatch_count: parseInt(data.mismatch_count, 10) || 0
             };
         },
 
@@ -357,6 +358,7 @@
             var availableNewSources = newSources.filter(function (s) { return s && s.available !== false; });
             var unavailableNewSources = newSources.filter(function (s) { return s && s.available === false; });
             var retrievedSources = sources.filter(function (s) { return s && s.status === 'retrieved'; });
+            var mismatchSources = sources.filter(function (s) { return s && s.status === 'patient_mismatch'; });
 
             var badges = [];
             if (newCount > 0) {
@@ -369,6 +371,12 @@
             }
             if (retrievedCount > 0) {
                 badges.push({ kind: 'retrieved', text: '✅ ' + retrievedCount + ' source' + (retrievedCount === 1 ? '' : 's') + ' retrieved' });
+            }
+            if (mismatchSources.length > 0) {
+                badges.push({
+                    kind: 'error',
+                    text: mismatchSources.length + ' source' + (mismatchSources.length === 1 ? '' : 's') + ' blocked'
+                });
             }
             SourcesController._setBadge(badges);
 
@@ -393,6 +401,11 @@
                     return SourcesController._buildSourceLink(s, pid);
                 });
                 msgParts.push('Retrieved: ' + retrievedLinks.join(', '));
+            }
+            if (mismatchSources.length > 0) {
+                msgParts.push(mismatchSources.length === 1
+                    ? 'Blocked: source appears to belong to a different patient.'
+                    : 'Blocked: sources appear to belong to a different patient.');
             }
             SourcesController._setMsg(msgParts.join(' &middot; '), false);
 

@@ -11,8 +11,9 @@
  *   4. JsonSchemaValidator validates the model output. Invalid → throw.
  *   5. Stamp metadata (model_id, prompt_version, extracted_at, hash).
  *   6. Detect ambiguity (any allergy/finding with `ambiguity_flag: true`).
- *   7. ExtractionCache store.
- *   8. Return ExtractedFacts.
+ *   7. If caller supplied chart identity, verify extracted demographics match.
+ *   8. ExtractionCache store.
+ *   9. Return ExtractedFacts.
  *
  * The projection to FHIR Observations happens in {@see FhirObservationProjector}
  * — a pure transformation invoked by callers that need the FHIR shape.
@@ -32,6 +33,7 @@ use OpenEMR\ClinicalCoPilot\Exception\CoPilotException;
 use OpenEMR\ClinicalCoPilot\Llm\DocumentExtractorClient;
 use OpenEMR\ClinicalCoPilot\W2\Cache\ExtractionCacheInterface;
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
+use OpenEMR\ClinicalCoPilot\W2\Safety\PatientIdentityGuard;
 use OpenEMR\ClinicalCoPilot\W2\Schema\JsonSchemaValidator;
 use OpenEMR\ClinicalCoPilot\W2\Schema\SchemaLoader;
 use Psr\Log\LoggerInterface;
@@ -93,9 +95,17 @@ final class IntakeExtractor
      * Detects the document type from the file extension and contents (heuristic
      * MVP: caller passes docType explicitly to remove ambiguity).
      *
+     * @param array{fname?: string, lname?: string, DOB?: string}|null $expectedPatient
+     *
      * @throws CoPilotException
      */
-    public function extract(string $filePath, string $docType, int $documentId, int $pid): ExtractedFacts
+    public function extract(
+        string $filePath,
+        string $docType,
+        int $documentId,
+        int $pid,
+        ?array $expectedPatient = null,
+    ): ExtractedFacts
     {
         if (!is_file($filePath) || !is_readable($filePath)) {
             throw new CoPilotException('IntakeExtractor: file not readable: ' . $filePath);
@@ -111,6 +121,12 @@ final class IntakeExtractor
                 'document_id'     => $documentId,
                 'fact_count'      => $cached->factCount,
             ]);
+            PatientIdentityGuard::assertExtractedFactsMatch(
+                $cached,
+                $expectedPatient,
+                $this->logger,
+                'intake_extractor.cache_hit',
+            );
             // Refresh document_id in case the cached row was written for a
             // different DocumentReference (same bytes, re-uploaded).
             return $this->withDocumentId($cached, $documentId);
@@ -194,6 +210,13 @@ final class IntakeExtractor
             costUsd:       $costUsd,
             factCount:     $this->countFacts($payload, $docType),
             hasAmbiguity:  $this->detectAmbiguity($payload),
+        );
+
+        PatientIdentityGuard::assertExtractedFactsMatch(
+            $facts,
+            $expectedPatient,
+            $this->logger,
+            'intake_extractor.pre_persist',
         );
 
         $this->cache->put($facts, $pid);

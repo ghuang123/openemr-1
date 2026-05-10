@@ -39,6 +39,7 @@ namespace OpenEMR\ClinicalCoPilot\W2\Http;
 
 use OpenEMR\ClinicalCoPilot\Verification\VerifiedBundle;
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
+use OpenEMR\ClinicalCoPilot\W2\Safety\PatientIdentityGuard;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\CoPilotW2Supervisor;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\DocumentToExtract;
 use OpenEMR\ClinicalCoPilot\W2\Supervisor\SupervisorContext;
@@ -147,6 +148,7 @@ final class AttachAndExtractService
                         // here so the critic can run real validation.
                         // Null means the critic will log a WARNING and passes through.
                         verifiedBundle: $verifiedBundle,
+                        expectedPatient: $expectedPatient,
                     );
 
                     $supervisorResult = $this->supervisor->run($context);
@@ -212,6 +214,7 @@ final class AttachAndExtractService
                 docType:    $docType,
                 documentId: $descriptor->documentId,
                 pid:        $pid,
+                expectedPatient: $expectedPatient,
             );
             $this->assertPatientIdentityMatch($facts, $expectedPatient);
             $indexedCount = $this->indexApprovedFacts($facts, $pid);
@@ -267,51 +270,11 @@ final class AttachAndExtractService
      */
     private function assertPatientIdentityMatch(ExtractedFacts $facts, ?array $expectedPatient): void
     {
-        if ($expectedPatient === null) {
-            return;
-        }
-
-        $patient = $facts->patient();
-        $docName = self::normalizedName(self::scalarString($patient['full_name'] ?? null));
-        $docDob = substr(self::scalarString($patient['dob'] ?? null), 0, 10);
-        $expectedFirst = self::normalizedName(self::scalarString($expectedPatient['fname'] ?? null));
-        $expectedLast = self::normalizedName(self::scalarString($expectedPatient['lname'] ?? null));
-        $expectedDob = substr(self::scalarString($expectedPatient['DOB'] ?? null), 0, 10);
-        if ($expectedFirst === '' || $expectedLast === '' || $expectedDob === '') {
-            return;
-        }
-
-        $nameMatches = $docName !== ''
-            && str_contains(' ' . $docName . ' ', ' ' . $expectedFirst . ' ')
-            && str_contains(' ' . $docName . ' ', ' ' . $expectedLast . ' ');
-        $dobMatches = $expectedDob !== '' && $docDob !== '' && $docDob === $expectedDob;
-
-        if ($nameMatches && $dobMatches) {
-            return;
-        }
-
-        $this->logger->warning('W2: document identity mismatch', [
-            'expected_name_hash' => SourceListService::filenameHash(trim($expectedFirst . ' ' . $expectedLast)),
-            'document_name_hash' => SourceListService::filenameHash($docName),
-            'dob_match'          => $dobMatches,
-            'doc_type'           => $facts->docType,
-            'document_id'        => $facts->documentId,
-        ]);
-
-        throw new PatientDocumentIdentityMismatchException(
-            'This PDF appears to belong to a different patient. Upload stopped before using it as evidence.'
+        PatientIdentityGuard::assertExtractedFactsMatch(
+            $facts,
+            $expectedPatient,
+            $this->logger,
+            'attach_and_extract.pre_index',
         );
-    }
-
-    private static function scalarString(mixed $value): string
-    {
-        return is_scalar($value) ? trim((string) $value) : '';
-    }
-
-    private static function normalizedName(string $value): string
-    {
-        $value = strtolower($value);
-        $value = preg_replace('/[^a-z0-9]+/', ' ', $value) ?? $value;
-        return trim(preg_replace('/\s+/', ' ', $value) ?? $value);
     }
 }

@@ -27,6 +27,7 @@ namespace OpenEMR\ClinicalCoPilot\W2\Http;
 
 use OpenEMR\ClinicalCoPilot\W2\Cache\ExtractionCacheInterface;
 use OpenEMR\ClinicalCoPilot\W2\Dto\ExtractedFacts;
+use OpenEMR\ClinicalCoPilot\W2\Safety\PatientIdentityGuard;
 use OpenEMR\ClinicalCoPilot\W2\Worker\IntakeExtractor;
 use Psr\Log\LoggerInterface;
 
@@ -54,21 +55,26 @@ final class SourceListService
      *     sources: list<array<string, mixed>>,
      *     new_count: int,
      *     retrieved_count: int,
+     *     mismatch_count: int,
      * }
+     * @param array{fname?: string, lname?: string, DOB?: string}|null $expectedPatient
      */
-    public function build(int $pid): array
+    public function build(int $pid, ?array $expectedPatient = null): array
     {
         $descriptors = $this->locator->listDescriptorsForPatient($pid);
 
         $sources       = [];
         $newCount       = 0;
         $retrievedCount = 0;
+        $mismatchCount  = 0;
 
         foreach ($descriptors as $descriptor) {
-            $row = $this->describe($descriptor);
+            $row = $this->describe($descriptor, $expectedPatient);
             $sources[] = $row;
             if ($row['status'] === 'retrieved') {
                 $retrievedCount++;
+            } elseif ($row['status'] === 'patient_mismatch') {
+                $mismatchCount++;
             } else {
                 $newCount++;
             }
@@ -78,6 +84,7 @@ final class SourceListService
             'pid_hash'        => self::pidHash($pid),
             'new_count'       => $newCount,
             'retrieved_count' => $retrievedCount,
+            'mismatch_count'  => $mismatchCount,
         ]);
 
         return [
@@ -85,6 +92,7 @@ final class SourceListService
             'sources'         => $sources,
             'new_count'       => $newCount,
             'retrieved_count' => $retrievedCount,
+            'mismatch_count'  => $mismatchCount,
         ];
     }
 
@@ -121,8 +129,9 @@ final class SourceListService
 
     /**
      * @return array<string, mixed>
+     * @param array{fname?: string, lname?: string, DOB?: string}|null $expectedPatient
      */
-    private function describe(PatientDocumentDescriptor $descriptor): array
+    private function describe(PatientDocumentDescriptor $descriptor, ?array $expectedPatient): array
     {
         $docTypeGuess = self::guessDocType($descriptor->filename);
 
@@ -153,6 +162,18 @@ final class SourceListService
 
         $cached = $this->cacheLookup($hash, $docTypeGuess);
         if ($cached !== null) {
+            if (!PatientIdentityGuard::extractedFactsMatch($cached, $expectedPatient)) {
+                $this->logger->warning('W2: list_sources hid patient-mismatched cached source', [
+                    'doc_id'        => $descriptor->documentId,
+                    'doc_type'      => $docTypeGuess,
+                    'filename_hash' => self::filenameHash($descriptor->filename),
+                ]);
+                return $base + [
+                    'status'     => 'patient_mismatch',
+                    'available'  => false,
+                    'error_code' => 'ERR_DOCUMENT_PATIENT_MISMATCH',
+                ];
+            }
             return $base + [
                 'status'       => 'retrieved',
                 'fact_count'   => $cached->factCount,
@@ -170,6 +191,19 @@ final class SourceListService
             : ExtractedFacts::DOC_TYPE_LAB_PDF;
         $cachedAlternate = $this->cacheLookup($hash, $alternate);
         if ($cachedAlternate !== null) {
+            if (!PatientIdentityGuard::extractedFactsMatch($cachedAlternate, $expectedPatient)) {
+                $this->logger->warning('W2: list_sources hid patient-mismatched cached source', [
+                    'doc_id'        => $descriptor->documentId,
+                    'doc_type'      => $alternate,
+                    'filename_hash' => self::filenameHash($descriptor->filename),
+                ]);
+                return $base + [
+                    'doc_type_guess' => $alternate,
+                    'status'         => 'patient_mismatch',
+                    'available'      => false,
+                    'error_code'     => 'ERR_DOCUMENT_PATIENT_MISMATCH',
+                ];
+            }
             // Right-side wins on key conflict via array_merge, so the
             // alternate doc_type_guess overrides $base's original guess.
             return array_merge($base, [
