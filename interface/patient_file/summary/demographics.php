@@ -1142,6 +1142,40 @@ $oemr_ui = new OemrUI($arrOeUiSettings);
         if ($thisauth) :
             $getKernel()->getEventDispatcher()->dispatch(new RenderEvent($pid), RenderEvent::EVENT_SECTION_LIST_RENDER_TOP);
             require_once("$include_root/patient_file/summary/dashboard_header.php");
+            $modernDashboardBaseUrl = getenv('MODERN_PATIENT_DASHBOARD_URL')
+                ?: getenv('RAILWAY_SERVICE_OPENEMR_DASHBOARD_URL')
+                ?: 'https://openemr-dashboard-production-7b71.up.railway.app';
+            if (!preg_match('/^https?:\/\//i', $modernDashboardBaseUrl)) {
+                $modernDashboardBaseUrl = 'https://' . $modernDashboardBaseUrl;
+            }
+            $modernDashboardBaseUrl = rtrim($modernDashboardBaseUrl, '/');
+            $modernDashboardUrl = $modernDashboardBaseUrl
+                . '/api/auth/login?return_to='
+                . rawurlencode('/patient/' . (string) $pid)
+                . '&source=openemr';
+            ?>
+            <div class="d-flex justify-content-end mb-2" data-testid="classic-modern-dashboard-switch">
+                <div class="btn-group btn-group-sm" role="group" aria-label="<?php echo attr(xl("Dashboard view")); ?>">
+                    <span
+                        class="btn btn-primary disabled"
+                        aria-current="page"
+                        data-testid="classic-dashboard-active"
+                    >
+                        <?php echo xlt("Classic"); ?>
+                    </span>
+                    <a
+                        class="btn btn-outline-primary"
+                        href="<?php echo attr($modernDashboardUrl); ?>"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="modern-patient-dashboard-link"
+                        title="<?php echo attr(xl("Open this patient in the modern dashboard")); ?>"
+                    >
+                        <?php echo xlt("Modern"); ?>
+                    </a>
+                </div>
+            </div>
+            <?php
         endif;
 
         $list_id = "dashboard"; // to indicate nav item is active, count and give correct id
