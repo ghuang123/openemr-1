@@ -1,216 +1,185 @@
-# Patient Dashboard + Co-Pilot Migration Gap Analysis
+# Patient Dashboard Migration Gap Analysis Plan
 
 Date: 2026-05-08
 
-## Context
+## Goals and Success Criteria
 
-This is the follow-on workstream after the cohesive Co-Pilot proof/writeback UI pass.
-The current Co-Pilot drawer changes keep the existing OpenEMR/Twig surface and make
-the agent feel more unified across pre-visit briefing, live Q&A, PDF evidence,
-transcript evidence, and chart writeback. This document tracks the next larger
-question: how to merge that Co-Pilot into the separate modern patient dashboard
-required by the AgentForge dashboard-port challenge.
+Plan and execute a gap analysis for migrating the OpenEMR Patient Dashboard presentation layer to a modern framework while preserving feature parity, live REST/FHIR data access, and privacy controls.
 
-## Challenge Requirements From PDF
+- Required dashboard areas are mapped to live API/FHIR sources: patient header, allergies, problem list, medications, prescriptions, care team, and one additional section.
+- Data integrity gaps are documented with owner, severity, evidence, and remediation sequence.
+- Authentication, token handling, logging, hosting, and PHI risks are assessed before migration.
+- `PATIENT_DASHBOARD_MIGRATION.md` is produced with framework rationale, gains, tradeoffs, and deployment posture.
+- A go/no-go recommendation covers demo and production hosting.
 
-The PDF asks for a reimplementation, not a redesign:
+## Scope
 
-- Authentication: login via OAuth2/OpenID Connect.
-- Patient header: persistent identity bar with name, DOB, sex, MRN, and active status.
-- Clinical cards: Allergies, Problem List, Medications, Prescriptions, and Care Team.
-- Data layer: cards pull live data from OpenEMR's existing REST/FHIR API.
-- One additional section: encounter history, labs, vitals, immunizations, appointments,
-  or patient notes, also backed by the existing API.
-- Deliverable: a working modern-framework patient dashboard with feature parity.
-- Documentation: add `PATIENT_DASHBOARD_MIGRATION.md` explaining framework choice,
-  gains from moving away from PHP, and tradeoffs.
+Inclusions:
 
-## Current State
+- Current dashboard behavior inventory from the existing OpenEMR app and the existing modern dashboard.
+- Data mapping from UI fields to REST/FHIR resources and identifiers.
+- Schema alignment, nullable fields, code systems, status filters, and empty-state rules.
+- UI/UX parity review for required dashboard cards and patient identity bar.
+- OAuth2/OpenID Connect session and token lifecycle review.
+- Privacy, compliance, observability, deployment, and rollback readiness.
 
-- The OpenEMR PHP patient dashboard still exists and is the served chart surface.
-- The Co-Pilot drawer is implemented in `templates/patient/copilot/panel.html.twig`
-  plus Co-Pilot CSS/JS and AJAX endpoints.
-- The separate dashboard URL is live at
-  `https://openemr-dashboard-production-7b71.up.railway.app/login`; its public login
-  page says OAuth2/OpenID Connect and build `a4f29e1`.
-- I do not see that separate dashboard source in this repo. `rg` only found docs,
-  scripts, and extracted temp files, not a modern dashboard app directory.
-- OpenEMR's FHIR route map exposes read endpoints for the required resources:
-  `Patient`, `AllergyIntolerance`, `Condition`, `MedicationRequest`,
-  `MedicationDispense`, `CareTeam`, plus likely additional-section candidates such
-  as `Encounter`, `Observation`, `Immunization`, and `Appointment`.
-- The current local database is too small for a top-ten cohort: it has 3 patients,
-  8 documents, and no rows in `lists`, `prescriptions`, `pnotes`, `form_vitals`, or
-  `form_encounter`.
+Exclusions:
 
-## Recommendation
+- Backend rewrite or replacement.
+- Redesign beyond parity and consistency fixes.
+- Production data migration before source systems, schemas, and PHI controls are approved.
 
-Use the existing modern dashboard as the patient-dashboard shell if we can get its
-source. Do not rebuild the dashboard inside this OpenEMR repo unless that source is
-lost. The Co-Pilot should be integrated as a reusable, evidence-aware assistant
-surface mounted inside the modern dashboard, backed by OpenEMR session/OAuth/FHIR
-and the existing Co-Pilot AJAX/service layer.
+## Deliverables
 
-Framework recommendation: keep or standardize on Next.js App Router if that is what
-the dashboard URL already uses. It fits the challenge defense well: server-side
-token handling, route handlers as a backend-for-frontend, streaming/loading states,
-and good component/test tooling. If the existing app is not Next.js, preserve its
-framework unless it blocks OAuth token isolation or FHIR data fetching.
+- Gap analysis matrix with impact, severity, owner, remediation, and validation evidence.
+- Data dictionary and source-to-target mapping.
+- API/FHIR contract checklist for each card.
+- UI/UX parity checklist with desktop and mobile screenshots.
+- Privacy and compliance checklist.
+- Migration sequencing plan and cutover runbook.
+- Full-sweep patient dashboard test plan.
+- Platform decision note: Railway, Vercel, or Google Cloud.
+- Required `PATIENT_DASHBOARD_MIGRATION.md`.
 
-## Gap Analysis
+## Execution Phases and To-Do List
 
-| Area | Current | Needed | Gap |
-|---|---|---|---|
-| Source ownership | Separate Railway dashboard exists, source not found here | Locate dashboard repo/source, branch, deploy pipeline | Blocked until source is identified |
-| Auth | OpenEMR supports OAuth/OIDC; dashboard login advertises it | Confirm authorization-code + PKCE or confidential server-side flow | Need token lifecycle audit |
-| Token safety | Co-Pilot currently runs inside OpenEMR trust boundary | Modern dashboard must keep access/refresh tokens server-side | Need BFF/session design |
-| Patient header | PHP dashboard has patient context | Modern header must read live FHIR `Patient` | Need mapping and empty-state handling |
-| Allergies | FHIR read endpoint exists | Card reads `AllergyIntolerance` | Need UI mapper and error state |
-| Problems | FHIR `Condition` read exists | Card reads active conditions/problem list | Need filtering rules |
-| Medications | FHIR `MedicationRequest`/`MedicationDispense` reads exist | Card reconciles current meds/prescriptions | Need careful resource split |
-| Prescriptions | PHP/OpenEMR prescriptions exist | Modern card via FHIR or REST equivalent | Need exact endpoint validation |
-| Care Team | FHIR `CareTeam` read exists | Card with participants/roles | Need mapper and no-care-team empty state |
-| Additional section | Multiple FHIR options exist | Pick labs first (`Observation`) because Co-Pilot already cares about labs | Need lab trend card |
-| Co-Pilot integration | Drawer works in PHP/Twig | Mount as modern component without losing features | Need API adapter and state contract |
-| PDF evidence | Existing source panel/citation modal works in OpenEMR | Same proof model in modern dashboard | Need source/citation API surface |
-| Chart writeback | Existing AJAX writes via SQL and returns section anchors | Modern dashboard should show "Written to X" and link to card/row | Need row ids or stable FHIR/OpenEMR ids |
-| Caching/cost | Existing briefing cache and extracted-facts cache exist | Unified evidence cache reused by briefing, Q&A, PDF, scribe | Need cache-key contract |
-| Docs | Many Co-Pilot docs exist | Required `PATIENT_DASHBOARD_MIGRATION.md` missing in repo | Must add |
+Environment being edited: local repository at `/Users/gracehuang/Dev/Gauntlet/openemr`. This is the safest place to plan and document the migration because it does not change the live Railway dashboard or the existing OpenEMR app at `https://openemr-app-production.up.railway.app/interface/login/login.php?site=default`. Live environments are used only for read-only validation until a deployment plan is approved.
 
-## Functionality To Preserve
+Phase 1: Access and baseline
 
-This should be a cohesive UI change, not a feature cut:
+- Confirm the source repository for the existing modern dashboard that will be extended.
+- Confirm which branch deploys to `openemr-dashboard-production-7b71.up.railway.app`.
+- Confirm OpenEMR API/FHIR base URL, OAuth/OIDC settings, and test credentials.
+- Record whether demo data contains PHI or synthetic data only.
+- Capture baseline screenshots of the current PHP dashboard and modern login/dashboard.
 
-- Pre-visit briefing with trust rail, source pills, verifier/validator fallbacks.
-- Live chart Q&A when typed or detected from visit transcript.
-- Ambient scribe start/stop, transcript generation after stop, and transcript drawer.
-- Post-stop insights with transcript proof.
-- PDF sources, extracted facts, and citation modal.
-- Chart writeback proposals/review, including destination-specific status.
-- Cache behavior for briefing and extracted facts.
-- Co-Pilot service health/error states.
+Phase 2: Data and schema mapping
 
-The only removed controls should remain the intentionally retired answer-level
-feedback controls (`Helpful`, `Needs work`, `Regenerate`, answer-copy) unless Grace
-decides to turn feedback collection back on with a clearer training-data path.
+- Map patient header fields to API/FHIR source fields.
+- Map Allergies, Problem List, Medications, Prescriptions, and Care Team.
+- Choose and map one additional section.
+- Document required fields, optional fields, identifiers, status filters, and empty states.
+- Create the first version of the data dictionary and API/FHIR contract checklist.
 
-## Top-Patient Test Cohort
+Phase 3: Auth, privacy, and hosting review
 
-Current local dev cannot produce a top-ten data cohort. Before running the requested
-top-ten pass, load richer seed data or run this query against the target Railway
-database:
+- Verify OAuth/OIDC flow and token lifecycle.
+- Confirm tokens remain server-side.
+- Review logs, traces, analytics, cache behavior, screenshots, and build artifacts for PHI risk.
+- Compare Railway, Vercel, and Google Cloud against demo and production needs.
+- Produce a platform recommendation with BAA and operational tradeoffs.
 
-```sql
-SELECT
-  p.pid,
-  p.fname,
-  p.lname,
-  p.pubpid,
-  (SELECT COUNT(*) FROM lists l WHERE l.pid = p.pid AND l.activity = 1) AS list_items,
-  (SELECT COUNT(*) FROM prescriptions rx WHERE rx.patient_id = p.pid AND rx.active = 1) AS prescriptions,
-  (SELECT COUNT(*) FROM pnotes pn WHERE pn.pid = p.pid) AS notes,
-  (SELECT COUNT(*) FROM form_vitals fv WHERE fv.pid = p.pid) AS vitals,
-  (SELECT COUNT(*) FROM documents d WHERE d.foreign_id = p.pid AND d.deleted = 0) AS documents,
-  (SELECT COUNT(*) FROM form_encounter fe WHERE fe.pid = p.pid) AS encounters,
-  (
-    (SELECT COUNT(*) FROM lists l WHERE l.pid = p.pid AND l.activity = 1) +
-    (SELECT COUNT(*) FROM prescriptions rx WHERE rx.patient_id = p.pid AND rx.active = 1) +
-    (SELECT COUNT(*) FROM pnotes pn WHERE pn.pid = p.pid) +
-    (SELECT COUNT(*) FROM form_vitals fv WHERE fv.pid = p.pid) +
-    (SELECT COUNT(*) FROM documents d WHERE d.foreign_id = p.pid AND d.deleted = 0) +
-    (SELECT COUNT(*) FROM form_encounter fe WHERE fe.pid = p.pid)
-  ) AS total_data_points
-FROM patient_data p
-ORDER BY total_data_points DESC
-LIMIT 10;
-```
+Phase 4: UI/UX parity review
 
-## Happy Paths For Each Top Patient
+- Compare dashboard sections card by card against the current OpenEMR dashboard.
+- Check desktop, tablet, and mobile layouts.
+- Verify loading, empty, partial failure, and permission-denied states.
+- Record gaps with severity, owner, and validation method.
+- Identify any parity issues that block demo acceptance.
 
-For each of the top ten patients:
+Phase 5: Migration sequencing and runbook
 
-- Login through OAuth/OIDC and land on the dashboard without exposing tokens to the
-  browser.
-- Patient header renders name, DOB, sex, MRN/pubpid, and active status.
-- Required cards render live FHIR data: Allergies, Problems, Medications,
-  Prescriptions, Care Team.
-- Lab trend card renders as the chosen additional section.
-- Co-Pilot opens as one cohesive proof surface, not separate briefing/Q&A/PDF/scribe
-  islands.
-- Briefing returns with source chips and no hallucinated chart facts.
-- Live Q&A answer cites checked chart domains and falls back safely when evidence is
-  insufficient.
-- Uploaded/retrieved PDF evidence appears in the same proof model as chart evidence.
-- Scribe stop produces transcript, then insights.
-- Accepting a chart update shows exactly where it was written and links to the
-  destination card/row.
+- Sequence read-only dashboard migration before any write path.
+- Define smoke tests, rollback steps, and post-deploy verification.
+- Create the migration runbook and go/no-go checklist.
+- Produce `PATIENT_DASHBOARD_MIGRATION.md`.
+- Hold final review and decide whether to stay on Railway for demo and move toward Google Cloud for production.
 
-## Sad Paths
+## Milestones and Timeline
 
-Run these at least once across the cohort, and repeat resource-specific failures
-where the patient data shape makes sense:
+- Day 1: Confirm objectives, stakeholders, source repositories, environments, credentials, and PHI boundaries.
+- Day 2: Inventory current dashboard behavior, required cards, API/FHIR endpoints, auth flow, and deployment pipeline.
+- Day 3: Complete data mapping, schema alignment, error/empty-state rules, and UI parity checks.
+- Day 4: Assess compliance, logging, secrets, hosting options, risks, and migration sequencing.
+- Day 5: Finalize gap matrix, runbook, platform recommendation, and migration defense document.
 
-- OAuth token expired or invalid: redirect/re-auth without losing local UI state.
-- FHIR 401/403/404/500 for one card: card-level error, rest of dashboard remains usable.
-- Empty patient: header renders, cards show empty states, Co-Pilot says no chart data.
-- Missing Care Team or prescriptions: no blank card body or broken layout.
-- PDF exists in OpenEMR but extracted facts cache misses: show source as new and offer
-  extraction without breaking briefing.
-- PDF extraction fails: surfaced retry state, no fake facts.
-- Co-Pilot service unavailable: Q&A card shows recoverable error and does not spin forever.
-- LLM/rate-limit error: deterministic fallback, trace records failure.
-- No-audio scribe stop: transcript area reports no usable transcript, no fake insight.
-- Chart write duplicate: visible "Already in X" state, not an error.
-- Chart write failure: visible failed writeback state; original insight remains editable.
+## Dependencies and Blockers
 
-## Success Criteria
+- Modern dashboard source, deployment config, OpenEMR environment, and API/FHIR credentials.
+- Confirmation of whether any PHI is present in demo or production environments.
+- BAA path for any platform handling PHI.
+- Test patients with representative allergies, problems, medications, prescriptions, care team, and selected additional-section data.
 
-- Top-ten patient pass has zero blocking UI defects and no incoherent overlap at desktop
-  and mobile widths.
-- Every required dashboard card is backed by live API/FHIR data, not fixtures.
-- Co-Pilot UI is cohesive: each insight has a claim, proof chips, proof body, and
-  optional writeback state.
-- No external font or analytics requests from patient/Co-Pilot surfaces unless covered
-  by the compliance posture.
-- All card and Co-Pilot failures are local to that card/row; the dashboard never goes
-  fully blank because one endpoint failed.
-- Automated tests include unit mappers, API contract tests, E2E happy paths, E2E sad
-  paths, and screenshot/a11y checks.
-- `PATIENT_DASHBOARD_MIGRATION.md` exists and honestly defends framework, tradeoffs,
-  deployment, and FHIR/API scope.
+## Risks and Mitigations
 
-## Deployment Options
+- Incomplete source access: identify repository owner and freeze scope.
+- Data mismatch between REST/FHIR and UI expectations: build field-level mapping and contract tests.
+- Token leakage to browser or logs: require server-side token storage and log redaction.
+- Broken parity: use card-by-card acceptance checks against the current dashboard.
+- PHI exposure through hosting, cache, analytics, traces, or screenshots: require data classification and approved services only.
+- Cutover regression: use staged rollout, smoke tests, rollback, and read-only verification.
 
-Short term: keep Railway for the demo if the current dashboard URL remains stable.
-It is already live and the fastest path is to fix drift, document env vars, and run
-post-deploy smoke tests.
+## Resource Estimates
 
-Production/PHI posture:
+- Project planner/data migration analyst: 16-24 hours.
+- OpenEMR/API engineer: 20-32 hours.
+- Frontend engineer: 20-32 hours.
+- Security/compliance reviewer: 8-16 hours.
+- QA/E2E tester: 12-20 hours.
 
-- Railway Enterprise: lowest migration friction for the current demo and Docker-based
-  app. Requires Enterprise/BAA add-on with committed-spend threshold.
-- Render: good middle path for Docker web services, private services, managed
-  datastores, and HIPAA-enabled workspaces. Requires Scale or Enterprise; HIPAA
-  enablement has usage constraints and logging restrictions.
-- Vercel: strong if the modern dashboard is Next.js and mostly frontend/BFF. Not a
-  natural home for the full OpenEMR PHP/MySQL monolith. Best paired with a compliant
-  backend host.
-- Google Cloud: best long-term production path for Cloud Run, Cloud SQL, Secret
-  Manager, Artifact Registry, Cloud Armor, audit logging, and buyer-friendly BAA
-  posture. More setup/ops than Railway or Render.
+Estimated total: 76-124 hours, excluding implementation.
 
-Recommendation: demo on Railway, production plan on either Render HIPAA workspace
-or GCP Cloud Run depending on how much operational maturity we want to assume.
-If this is acquisition-facing, GCP is the most defensible long-term story; if this is
-hackathon/demo-facing, Railway or Render is more practical.
+## Assumptions
 
-## Documentation To Update
+- The migration target is the patient dashboard presentation layer only.
+- The existing OpenEMR backend, REST API, and FHIR API remain the system of record.
+- The dashboard login page's OAuth2/OpenID Connect and server-side token statement is a requirement to preserve.
+- `https://openemr-app-production.up.railway.app/interface/login/login.php?site=default` is the existing OpenEMR app and current PHP dashboard reference surface.
+- Platform choice must support PHI controls if used beyond a non-PHI demo.
 
-- Add required root-level `PATIENT_DASHBOARD_MIGRATION.md`.
-- Update `docs/copilot/PRD-2026-05-07.md` to reflect the unified proof/writeback UI
-  and the fact that feedback buttons were retired.
-- Add a deployment runbook for `openemr-dashboard-production-7b71.up.railway.app`.
-- Update `docs/RAILWAY_DEPLOY_CHECKLIST.md` with dashboard-specific smoke tests.
-- Add a FHIR card contract matrix for the dashboard, separate from the Co-Pilot FHIR
-  capability matrix.
-- Add a top-ten-patient E2E checklist and screenshot-output convention.
+## Constraints and Compliance Considerations
+
+- Do not store PHI in source control, build artifacts, CDN caches, analytics, or unapproved logs.
+- OAuth/OIDC tokens, refresh tokens, and API credentials must remain server-side.
+- Hosting must support encryption, access control, auditability, secrets, incident response, backup/restore, and BAA coverage where PHI is processed.
+- Railway currently hosts the supplied demo URLs; Railway documents HIPAA BAA availability as an add-on with a paid spend threshold.
+- Vercel documents HIPAA BAA support, but it is best suited to a modern frontend/BFF workload, not the full OpenEMR PHP/MySQL application.
+- Google Cloud documents broad HIPAA BAA coverage and is stronger for PHI workloads needing Cloud Run, Cloud SQL, Secret Manager, audit logging, and controlled networking.
+
+Recommendation: keep Railway for the current demo if stable. Prefer Google Cloud for production PHI. Use Vercel only if the dashboard is a standalone modern frontend/BFF and the OpenEMR backend remains on a compliant backend platform.
+
+## Stakeholders and Communication Plan
+
+- Product owner: confirms scope, parity, and demo priorities.
+- Clinical/operations reviewer: validates patient-facing and clinician-facing data expectations.
+- Engineering lead: owns source access, sequencing, and technical decisions.
+- Security/compliance reviewer: approves PHI handling, hosting, logging, and BAA posture.
+- QA lead: owns acceptance evidence and regression coverage.
+
+Cadence: daily standup; Day 3 milestone review; Day 5 go/no-go review; decision log for risks and conflicts.
+
+## Proposed Methodologies and Approach
+
+- Gap analysis: compare current dashboard, target dashboard, and available APIs.
+- Data mapping: field-level source-to-target matrix with identifiers, formats, nullability, and status semantics.
+- Schema alignment: verify resource names, joins, code systems, dates, and status rules.
+- Risk assessment: score impact, likelihood, detectability, and mitigation owner.
+- UI/UX parity testing: screenshots, responsive checks, accessibility checks, and empty/error states.
+- Migration sequencing: read-only data first, auth hardening second, card parity third, additional section fourth, deployment/cutover last.
+
+## Reference Artifacts and Templates to Produce
+
+- Gap analysis matrix.
+- Data dictionary.
+- FHIR/API contract checklist.
+- UI parity checklist.
+- `docs/copilot/PATIENT_DASHBOARD_FULL_SWEEP_TEST_PLAN_2026-05-08.md`.
+- Privacy and compliance checklist.
+- Risk register.
+- Migration runbook.
+- Rollback plan.
+- Stakeholder decision log.
+- `PATIENT_DASHBOARD_MIGRATION.md` framework and platform defense.
+
+## Conflict Resolution
+
+Prioritize patient safety, PHI protection, and data integrity over schedule or visual polish. If platform, framework, or scope decisions conflict, document options, owner, risk, and decision date; escalate unresolved PHI, BAA, auth, or data-integrity conflicts before implementation continues.
+
+## Sources Reviewed
+
+- https://openemr-dashboard-production-7b71.up.railway.app/login
+- https://openemr-app-production.up.railway.app/
+- `/Users/gracehuang/Downloads/AgentForge - Clinical Co-Pilot W2 - Surprise Challenge_ Modernize the Patient Dashboard.pdf`
+- https://vercel.com/kb/guide/is-vercel-hipaa-compliant
+- https://cloud.google.com/security/compliance/hipaa-compliance
+- https://docs.railway.com/enterprise/compliance
