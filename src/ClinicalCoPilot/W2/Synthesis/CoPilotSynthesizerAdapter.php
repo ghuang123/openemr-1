@@ -141,7 +141,7 @@ PROMPT;
         }
 
         return new SynthesisResult(
-            briefingText: $response->text,
+            briefingText: $artifact !== null ? self::starterChipAnswer($artifact) : $response->text,
             modelId:      $response->modelId,
             latencyMs:    $response->latencyMs,
             inputTokens:  $response->inputTokens,
@@ -178,7 +178,7 @@ PROMPT;
             $lines[] = self::prettyJson($artifact);
             $lines[] = '</starter_chip_artifact>';
             $lines[] = 'For this starter-chip question, answer from <starter_chip_artifact> first.';
-            $lines[] = 'Do not restate the full chart. Keep prose short because the UI renders the artifact below your answer.';
+            $lines[] = 'Return exactly one short sentence before the artifact. Do not include markdown headings, tables, refusal preambles, or repeated artifact rows.';
             $lines[] = '';
         }
 
@@ -262,6 +262,20 @@ PROMPT;
             'latest_labs'    => $this->latestLabsArtifact($verifiedBundle),
             'top_risk'       => $this->topRiskArtifact($verifiedBundle),
             default          => null,
+        };
+    }
+
+    /**
+     * @param array<string, mixed> $artifact
+     */
+    private static function starterChipAnswer(array $artifact): string
+    {
+        return match ((string) ($artifact['type'] ?? '')) {
+            'meds_adherence' => 'Medication and adherence signals from the chart are shown below.',
+            'lab_trend' => 'Lab trend signals from the chart are shown below.',
+            'latest_labs' => 'Latest available lab/source rows from the chart are shown below.',
+            'top_risk' => 'Top unresolved chart signals found in the record are shown below.',
+            default => 'Chart signals found in the record are shown below.',
         };
     }
 

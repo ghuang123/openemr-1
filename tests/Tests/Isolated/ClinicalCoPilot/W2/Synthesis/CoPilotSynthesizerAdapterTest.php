@@ -148,11 +148,13 @@ final class CoPilotSynthesizerAdapterTest extends TestCase
         );
 
         self::assertIsArray($result->artifact);
+        self::assertSame('Lab trend signals from the chart are shown below.', $result->briefingText);
         self::assertSame('lab_trend', $result->artifact['type'] ?? null);
         self::assertNotEmpty($result->artifact['series'] ?? []);
         self::assertSame('Hemoglobin A1c', $result->artifact['series'][0]['label'] ?? null);
         self::assertCount(3, $result->artifact['series'][0]['points'] ?? []);
         self::assertStringContainsString('<starter_chip_artifact>', self::lastUserPrompt($fake));
+        self::assertStringContainsString('Return exactly one short sentence before the artifact', self::lastUserPrompt($fake));
     }
 
     public function test_lab_trend_starter_chip_skips_single_point_vaccine_values(): void
@@ -269,6 +271,7 @@ final class CoPilotSynthesizerAdapterTest extends TestCase
         );
 
         self::assertIsArray($result->artifact);
+        self::assertSame('Latest available lab/source rows from the chart are shown below.', $result->briefingText);
         self::assertSame('latest_labs', $result->artifact['type'] ?? null);
         self::assertSame('2026-05-09', $result->artifact['date'] ?? null);
         self::assertCount(1, $result->artifact['rows'] ?? []);
@@ -342,7 +345,7 @@ final class CoPilotSynthesizerAdapterTest extends TestCase
 
     public function test_meds_adherence_starter_chip_does_not_invent_adherence(): void
     {
-        $fake = new CapturingSynthesizerLlmClient('Medication list is shown below.');
+        $fake = new CapturingSynthesizerLlmClient('Here is a long medication essay that the starter chip should not display.');
         $adapter = new CoPilotSynthesizerAdapter($fake);
 
         $result = $adapter->synthesize(
@@ -355,6 +358,7 @@ final class CoPilotSynthesizerAdapterTest extends TestCase
         );
 
         self::assertIsArray($result->artifact);
+        self::assertSame('Medication and adherence signals from the chart are shown below.', $result->briefingText);
         self::assertSame('meds_adherence', $result->artifact['type'] ?? null);
         self::assertSame('Lisinopril', $result->artifact['rows'][0]['name'] ?? null);
         self::assertCount(1, $result->artifact['rows']);
@@ -366,7 +370,9 @@ final class CoPilotSynthesizerAdapterTest extends TestCase
 
     public function test_top_risk_starter_chip_uses_existing_chart_signals(): void
     {
-        $fake = new CapturingSynthesizerLlmClient('The top unresolved chart signal is shown below.');
+        $fake = new CapturingSynthesizerLlmClient(
+            "I'm not able to make that clinical decision.\n\n## Top Unresolved Signal Before Today's Visit\n\nThis should stay out of the visible starter-chip prose."
+        );
         $adapter = new CoPilotSynthesizerAdapter($fake);
 
         $result = $adapter->synthesize(
@@ -379,6 +385,9 @@ final class CoPilotSynthesizerAdapterTest extends TestCase
         );
 
         self::assertIsArray($result->artifact);
+        self::assertSame('Top unresolved chart signals found in the record are shown below.', $result->briefingText);
+        self::assertStringNotContainsString("I'm not able", $result->briefingText);
+        self::assertStringNotContainsString('##', $result->briefingText);
         self::assertSame('top_risk', $result->artifact['type'] ?? null);
         self::assertNotEmpty($result->artifact['signals'] ?? []);
         self::assertSame('Abnormal lab: Hemoglobin A1c', $result->artifact['signals'][0]['title'] ?? null);
