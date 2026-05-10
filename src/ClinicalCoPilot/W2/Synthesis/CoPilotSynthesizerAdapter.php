@@ -133,6 +133,26 @@ PROMPT;
         try {
             $response = $this->llmClient->complete($messages);
         } catch (\Throwable $e) {
+            if ($artifact !== null) {
+                $this->logger->warning('CoPilotSynthesizerAdapter: starter-chip synthesis unavailable; returning structured artifact', [
+                    'fact_count' => count($extractedFacts),
+                    'artifact_type' => (string) ($artifact['type'] ?? ''),
+                    'exception' => $e,
+                ]);
+
+                return new SynthesisResult(
+                    briefingText: StarterChipArtifactPresenter::answerForArtifact($artifact)
+                        ?? 'Chart signals found in the record are shown below.',
+                    modelId:      'provider-unavailable',
+                    latencyMs:    0.0,
+                    inputTokens:  0,
+                    outputTokens: 0,
+                    costUsd:      0.0,
+                    usedFallback: true,
+                    artifact:     $artifact,
+                );
+            }
+
             $this->logger->error('CoPilotSynthesizerAdapter: LLM synthesis call failed', [
                 'fact_count' => count($extractedFacts),
                 'exception'  => $e,
@@ -141,7 +161,7 @@ PROMPT;
         }
 
         return new SynthesisResult(
-            briefingText: $artifact !== null ? self::starterChipAnswer($artifact) : $response->text,
+            briefingText: StarterChipArtifactPresenter::answerForArtifact($artifact) ?? $response->text,
             modelId:      $response->modelId,
             latencyMs:    $response->latencyMs,
             inputTokens:  $response->inputTokens,
@@ -262,20 +282,6 @@ PROMPT;
             'latest_labs'    => $this->latestLabsArtifact($verifiedBundle),
             'top_risk'       => $this->topRiskArtifact($verifiedBundle),
             default          => null,
-        };
-    }
-
-    /**
-     * @param array<string, mixed> $artifact
-     */
-    private static function starterChipAnswer(array $artifact): string
-    {
-        return match ((string) ($artifact['type'] ?? '')) {
-            'meds_adherence' => 'Medication and adherence signals from the chart are shown below.',
-            'lab_trend' => 'Lab trend signals from the chart are shown below.',
-            'latest_labs' => 'Latest available lab/source rows from the chart are shown below.',
-            'top_risk' => 'Top unresolved chart signals found in the record are shown below.',
-            default => 'Chart signals found in the record are shown below.',
         };
     }
 

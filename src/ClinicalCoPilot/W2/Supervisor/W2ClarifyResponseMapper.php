@@ -12,6 +12,8 @@ declare(strict_types=1);
 
 namespace OpenEMR\ClinicalCoPilot\W2\Supervisor;
 
+use OpenEMR\ClinicalCoPilot\W2\Synthesis\StarterChipArtifactPresenter;
+
 final class W2ClarifyResponseMapper
 {
     /**
@@ -24,6 +26,7 @@ final class W2ClarifyResponseMapper
     ): array {
         $isScopeRefusal = in_array(RoutingDecision::REFUSE_OUT_OF_SCOPE, $result->decisionPath(), true);
         $artifact = $isScopeRefusal ? null : $result->synthesis->artifact;
+        $answer = StarterChipArtifactPresenter::answerForArtifact($artifact) ?? $result->synthesis->briefingText;
         $artifactHasSourceChips = self::artifactHasSourceChips($artifact);
         $usedFallback = $result->synthesis->usedFallback && !$artifactHasSourceChips;
         $trustStatus = $isScopeRefusal
@@ -34,7 +37,7 @@ final class W2ClarifyResponseMapper
             : ($usedFallback ? ['limited_information'] : []);
 
         return [
-            'answer' => $result->synthesis->briefingText,
+            'answer' => $answer,
             'verification_status' => $isScopeRefusal
                 ? 'cannot_answer'
                 : ($usedFallback ? 'limited_information' : 'supported'),

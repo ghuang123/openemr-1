@@ -63,7 +63,7 @@ final class W2ClarifyResponseMapperTest extends TestCase
 
         $payload = $class::fromSupervisorResult($result, traceId: 'trace-1', latencyMs: 42.5);
 
-        self::assertSame('Per [gl-12], rule text.', $payload['answer']);
+        self::assertSame('Lab trend signals from the chart are shown below.', $payload['answer']);
         self::assertArrayHasKey('verification_status', $payload);
         self::assertArrayHasKey('citations', $payload);
         self::assertArrayHasKey('trust_status', $payload);
@@ -177,6 +177,7 @@ final class W2ClarifyResponseMapperTest extends TestCase
         $payload = $class::fromSupervisorResult($result, traceId: 'trace-3', latencyMs: 42.5);
 
         self::assertSame('supported', $payload['verification_status']);
+        self::assertSame('Latest available lab/source rows from the chart are shown below.', $payload['answer']);
         self::assertFalse($payload['used_fallback']);
         self::assertSame('Cited evidence', $payload['trust_status']);
         self::assertSame([], $payload['flags']);
@@ -185,6 +186,46 @@ final class W2ClarifyResponseMapperTest extends TestCase
             'Structured artifact rows include source-backed citation chips.',
             (string) ($payload['confidence_signal']['rationale'] ?? ''),
         );
+    }
+
+    public function test_starter_chip_artifact_clamps_critic_fallback_prose(): void
+    {
+        $class = 'OpenEMR\\ClinicalCoPilot\\W2\\Supervisor\\W2ClarifyResponseMapper';
+        self::assertTrue(class_exists($class), 'W2ClarifyResponseMapper class must exist');
+
+        $result = new SupervisorRunResult(
+            synthesis: new SynthesisResult(
+                briefingText: "I'm not able to make that clinical decision.\n\n## Top Unresolved Signal Before Today's Visit\n\nLong fallback prose should not render before this starter-chip artifact.",
+                modelId: 'fake-sonnet',
+                latencyMs: 25.0,
+                inputTokens: 100,
+                outputTokens: 20,
+                costUsd: 0.002,
+                usedFallback: true,
+                artifact: [
+                    'type' => 'top_risk',
+                    'signals' => [[
+                        'title' => 'Past-due reminder',
+                        'severity' => 'urgent',
+                        'why' => 'Tobacco assessment is past due.',
+                    ]],
+                ],
+            ),
+            extractedFacts: [],
+            retrieval: null,
+            handoffs: [
+                self::handoff(RoutingDecision::RETRIEVAL_PATIENT_FACTS_ONLY),
+                self::handoff(RoutingDecision::SYNTHESIS_READY_TO_ANSWER),
+                self::handoff(RoutingDecision::CRITIC_RAN),
+            ],
+        );
+
+        $payload = $class::fromSupervisorResult($result, traceId: 'trace-4', latencyMs: 42.5);
+
+        self::assertSame('Top unresolved chart signals found in the record are shown below.', $payload['answer']);
+        self::assertStringNotContainsString("I'm not able", (string) $payload['answer']);
+        self::assertStringNotContainsString('##', (string) $payload['answer']);
+        self::assertSame('top_risk', $payload['artifact']['type'] ?? null);
     }
 
     public function test_out_of_scope_refusal_has_no_citations_or_supported_status(): void

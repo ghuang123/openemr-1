@@ -394,6 +394,25 @@ final class CoPilotSynthesizerAdapterTest extends TestCase
         self::assertCount(1, $result->artifact['signals']);
     }
 
+    public function test_starter_chip_returns_artifact_when_provider_is_unavailable(): void
+    {
+        $adapter = new CoPilotSynthesizerAdapter(new ThrowingSynthesizerLlmClient());
+
+        $result = $adapter->synthesize(
+            pid: 42,
+            doctorQuestion: 'What is the top unresolved clinical risk?',
+            extractedFacts: [],
+            retrieval: null,
+            verifiedBundle: self::verifiedBundle(),
+            questionType: 'top_risk',
+        );
+
+        self::assertTrue($result->usedFallback);
+        self::assertSame('provider-unavailable', $result->modelId);
+        self::assertSame('Top unresolved chart signals found in the record are shown below.', $result->briefingText);
+        self::assertSame('top_risk', $result->artifact['type'] ?? null);
+    }
+
     private static function lastUserPrompt(CapturingSynthesizerLlmClient $fake): string
     {
         $messages = $fake->lastMessages();
