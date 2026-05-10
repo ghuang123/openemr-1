@@ -167,6 +167,7 @@ COPY sql/seed_copilot_demo_data.sql \
 # Run with: docker compose exec openemr php /var/www/localhost/htdocs/openemr/scripts/verify_chart_writes.php
 #           railway run php /var/www/localhost/htdocs/openemr/scripts/verify_chart_writes.php
 COPY scripts/verify_chart_writes.php /var/www/localhost/htdocs/openemr/scripts/verify_chart_writes.php
+COPY scripts/audit_copilot_sources.php /var/www/localhost/htdocs/openemr/scripts/audit_copilot_sources.php
 
 # ── Default env (override at runtime via Railway dashboard) ───────────────────
 ENV COPILOT_LLM_BASE_URL="" \
