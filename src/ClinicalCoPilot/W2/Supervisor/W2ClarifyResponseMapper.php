@@ -96,7 +96,8 @@ final class W2ClarifyResponseMapper
             $citation = is_array($row['citation'] ?? null) ? $row['citation'] : [];
             $sourceType = is_scalar($citation['source_type'] ?? null) ? (string) $citation['source_type'] : '';
             $sourceId = is_scalar($citation['source_id'] ?? null) ? (string) $citation['source_id'] : '';
-            if ($sourceType !== '' && $sourceId !== '') {
+            $documentId = is_scalar($citation['document_id'] ?? null) ? (string) $citation['document_id'] : '';
+            if ($sourceType !== '' && ($sourceId !== '' || $documentId !== '')) {
                 return true;
             }
         }
@@ -125,6 +126,7 @@ final class W2ClarifyResponseMapper
             $pageOrSection = self::chunkString($chunk, 'page_or_section');
             $sourceType = str_starts_with($sourceDoc, 'patient_fact') ? 'patient_fact' : 'guideline';
             $sourceId = self::sourceId($sourceDoc);
+            $documentId = $sourceType === 'patient_fact' && ctype_digit($sourceId) ? $sourceId : '';
             $chunkId = $chunk['chunk_id'] ?? $chunk['id'] ?? null;
             $citationId = self::chunkString($chunk, 'page_or_section');
             if ($citationId === '') {
@@ -135,6 +137,7 @@ final class W2ClarifyResponseMapper
                 'id' => $citationId,
                 'source_type' => $sourceType,
                 'source_id' => $sourceId,
+                'document_id' => $documentId,
                 'page_or_section' => $pageOrSection,
                 'field_or_chunk_id' => self::fieldOrChunkId($chunk, $chunkId, $citationId, $sourceType),
                 'quote_or_value' => self::chunkString($chunk, 'rationale') !== ''

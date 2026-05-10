@@ -386,9 +386,9 @@ final class SourceListService
     }
 
     /**
-     * Normalize the citation block to the 5-field contract used by V8i's
-     * pdf-citation-modal.js. Missing fields collapse to empty strings;
-     * source_type and source_id default to the source's doc_type / document_id.
+     * Normalize the citation block used by pdf-citation-modal.js. Missing
+     * fields collapse to empty strings; source_type defaults to the source's
+     * doc_type while document_id is always the canonical OpenEMR document row.
      *
      * @param mixed $raw
      * @return array<string, string>
@@ -399,6 +399,7 @@ final class SourceListService
         return [
             'source_type'        => (string) ($c['source_type'] ?? $docType),
             'source_id'          => (string) ($c['source_id'] ?? $documentIdStr),
+            'document_id'        => $documentIdStr,
             'page_or_section'    => (string) ($c['page_or_section'] ?? ($c['page'] ?? '')),
             'field_or_chunk_id'  => (string) ($c['field_or_chunk_id'] ?? ($c['field'] ?? '')),
             'quote_or_value'     => (string) ($c['quote_or_value'] ?? ($c['quote'] ?? '')),

@@ -182,9 +182,11 @@ TEXT;
         $ajax = self::repoFile('interface/patient_file/summary/clinical_copilot_ajax.php');
 
         self::assertStringContainsString('CP._renderClarifyCitationChips($bubble, CP._normalizeClarifyCitations(data.citations || []));', $panel);
-        self::assertStringContainsString('class="cp-source-pill cp-fact-chip mono"', $panel);
+        self::assertStringContainsString('class="cp-source-pill mono"', $panel);
+        self::assertStringContainsString('CP._citationDocumentId', $panel);
+        self::assertStringContainsString('$pill.addClass(\'cp-fact-chip\');', $panel);
         self::assertStringContainsString(".attr('data-source-type', citation.source_type)", $panel);
-        self::assertStringContainsString(".attr('data-document-id', citation.source_id)", $panel);
+        self::assertStringContainsString(".attr('data-document-id', documentId)", $panel);
         self::assertStringContainsString(".attr('data-page', CP._citationPage(citation.page_or_section))", $panel);
         self::assertStringContainsString(".attr('data-quote', citation.quote_or_value)", $panel);
         self::assertStringContainsString('window.__CopilotLastUploadedDocumentId', $sources);

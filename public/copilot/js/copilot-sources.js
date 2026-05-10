@@ -550,6 +550,11 @@
 
         _buildChip: function (fact, source) {
             var citation = (fact && fact.citation) || {};
+            var citationSourceId = String(citation.source_id || '');
+            var citationDocumentId = String(citation.document_id || source.document_id || '');
+            if (!citationDocumentId && /^[0-9]+$/.test(citationSourceId)) {
+                citationDocumentId = citationSourceId;
+            }
             var chip = document.createElement('button');
             chip.type = 'button';
             /* `cp-fact-chip` is the selector V8i's pdf-citation-modal.js listens
@@ -567,8 +572,8 @@
 
             /* Data attributes — V8i's citation modal reads these. */
             chip.setAttribute('data-source-type', String(citation.source_type || source.doc_type_guess || ''));
-            chip.setAttribute('data-source-id', String(citation.source_id || source.document_id || ''));
-            chip.setAttribute('data-document-id', String(source.document_id || citation.source_id || ''));
+            chip.setAttribute('data-source-id', String(citationSourceId || citationDocumentId || ''));
+            chip.setAttribute('data-document-id', citationDocumentId);
             chip.setAttribute('data-patient-id', String(SourcesController.pid || ''));
             chip.setAttribute('data-mime-type', String(source.mimetype || 'application/pdf'));
             chip.setAttribute('data-preview-type', String(source.preview_type || 'pdf'));

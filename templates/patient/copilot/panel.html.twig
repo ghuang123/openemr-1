@@ -5672,6 +5672,7 @@
         var sourceNames = CP._extractClarifySourceNames(data);
         var traceId = CP._traceIdFromMetadata(data.trace_metadata || null);
         var artifactOwnsSourceChips = CP._artifactOwnsSourceChips(data.artifact || null);
+        var answerText = String(data.answer || '').trim();
         var $bubble = $('<div class="cp-chat-bubble cp-chat-bubble--assistant">').appendTo($entry);
         var $answer;
         var $trust;
@@ -5681,11 +5682,15 @@
         }
 
         $('<p class="cp-chat-label">').text('✦ Co-Pilot').appendTo($bubble);
-        if (data.artifact) {
-            CP._renderClarifyArtifact($bubble, data.artifact);
-        } else {
+        if (answerText) {
             $answer = $('<div class="cp-chat-text cp-clarify-answer">').appendTo($bubble);
             CP._renderMarkdownInto($answer, data.answer || '');
+        }
+        if (data.artifact) {
+            CP._renderClarifyArtifact($bubble, data.artifact);
+        } else if (!answerText) {
+            $answer = $('<div class="cp-chat-text cp-clarify-answer">').appendTo($bubble);
+            CP._renderMarkdownInto($answer, 'No answer text was returned. Please retry or ask a narrower chart question.');
         }
 
         $trust = $('<div class="cp-clarify-trust cp-chat-flags">').appendTo($bubble);
@@ -5890,10 +5895,25 @@
         return text + (suffix ? ' ' + suffix : '');
     };
 
+    CP._citationDocumentId = function (citation) {
+        var documentId = String(citation && citation.document_id || '').trim();
+        var sourceDoc = String(citation && citation.source_doc || '').trim();
+        var sourceId = String(citation && citation.source_id || '').trim();
+        if (!documentId && sourceDoc.indexOf('patient_fact:') === 0) {
+            documentId = sourceDoc.substring('patient_fact:'.length).trim();
+        }
+        if (!documentId && /^[0-9]+$/.test(sourceId)) {
+            documentId = sourceId;
+        }
+        return documentId;
+    };
+
     CP._appendLatestLabSourceCell = function ($tr, citation) {
         var $td = $('<td>').appendTo($tr);
         var kind;
         var label;
+        var documentId;
+        var opensPreview;
         var $pill;
         if (!citation || typeof citation !== 'object') {
             $td.text('Chart');
@@ -5902,6 +5922,7 @@
         citation = {
             source_type: String(citation.source_type || '').trim(),
             source_id: String(citation.source_id || '').trim(),
+            document_id: String(citation.document_id || '').trim(),
             source_doc: String(citation.source_doc || '').trim(),
             page_or_section: String(citation.page_or_section || '').trim(),
             field_or_chunk_id: String(citation.field_or_chunk_id || '').trim(),
@@ -5909,24 +5930,28 @@
         };
         kind = CP._sourceKindFromCitation(citation);
         label = CP._citationLabel(citation, kind);
+        documentId = CP._citationDocumentId(citation);
+        opensPreview = kind === 'pdf' && documentId !== '';
         if (!label) {
             $td.text('Chart');
             return;
         }
-        $pill = $('<button type="button" class="cp-source-pill cp-fact-chip mono">')
+        $pill = $('<button type="button" class="cp-source-pill mono">')
             .addClass('cp-source-pill--' + kind)
             .text(label)
             .attr('data-source-kind', kind)
             .attr('data-source-type', citation.source_type)
             .attr('data-source-id', citation.source_id || citation.source_doc)
-            .attr('data-document-id', citation.source_id)
+            .attr('data-document-id', documentId)
             .attr('data-patient-id', String(CP.pid || ''))
             .attr('data-page', CP._citationPage(citation.page_or_section))
             .attr('data-region', citation.field_or_chunk_id)
             .attr('data-quote', citation.quote_or_value)
             .attr('title', citation.quote_or_value || label)
-            .attr('aria-label', 'Open citation ' + label);
-        if (kind !== 'pdf') {
+            .attr('aria-label', (opensPreview ? 'Open citation ' : 'Show citation source ') + label);
+        if (opensPreview) {
+            $pill.addClass('cp-fact-chip');
+        } else {
             $pill.on('click', function () { CP._focusSourcePanelPill(citation.source_doc || citation.source_id || label); });
         }
         $td.append($pill);
@@ -6078,12 +6103,20 @@
             .map(function (citation) {
                 var sourceDoc = String(citation.source_doc || '').trim();
                 var sourceId = String(citation.source_id || '').trim();
+                var documentId = String(citation.document_id || '').trim();
                 if (!sourceId && sourceDoc.indexOf('patient_fact:') === 0) {
                     sourceId = sourceDoc.substring('patient_fact:'.length);
+                }
+                if (!documentId && sourceDoc.indexOf('patient_fact:') === 0) {
+                    documentId = sourceDoc.substring('patient_fact:'.length);
+                }
+                if (!documentId && /^[0-9]+$/.test(sourceId)) {
+                    documentId = sourceId;
                 }
                 return {
                     source_type: CP._citationSourceType(citation, sourceDoc),
                     source_id: sourceId,
+                    document_id: documentId,
                     source_doc: sourceDoc,
                     page_or_section: String(citation.page_or_section || '').trim(),
                     field_or_chunk_id: String(citation.field_or_chunk_id || '').trim(),
@@ -6098,9 +6131,6 @@
 
     CP._citationSourceType = function (citation, sourceDoc) {
         var sourceType = String(citation && citation.source_type || '').trim();
-        if (sourceDoc && sourceDoc.indexOf('patient_fact:') === 0) {
-            return 'patient_fact';
-        }
         if (
             sourceType === 'lab_pdf'
             || sourceType === 'intake_form'
@@ -6109,6 +6139,9 @@
             || sourceType === 'patient_fact'
         ) {
             return sourceType;
+        }
+        if (sourceDoc && sourceDoc.indexOf('patient_fact:') === 0) {
+            return 'patient_fact';
         }
         return 'chart';
     };
@@ -6120,32 +6153,37 @@
         var $row = $('<div class="cp-source-pills cp-clarify-citations" aria-label="Answer citations">');
         var seen = {};
         citations.forEach(function (citation) {
+            var documentId = CP._citationDocumentId(citation);
             var key = [
                 citation.source_type,
                 citation.source_id || citation.source_doc,
+                documentId,
                 citation.page_or_section,
                 citation.field_or_chunk_id,
                 citation.quote_or_value
             ].join('|');
             var kind = CP._sourceKindFromCitation(citation);
             var label = CP._citationLabel(citation, kind);
+            var opensPreview = kind === 'pdf' && documentId !== '';
             var $pill;
             if (seen[key] || !label) { return; }
             seen[key] = true;
-            $pill = $('<button type="button" class="cp-source-pill cp-fact-chip mono">')
+            $pill = $('<button type="button" class="cp-source-pill mono">')
                 .addClass('cp-source-pill--' + kind)
                 .text(label)
                 .attr('data-source-kind', kind)
                 .attr('data-source-type', citation.source_type)
                 .attr('data-source-id', citation.source_id || citation.source_doc)
-                .attr('data-document-id', citation.source_id)
+                .attr('data-document-id', documentId)
                 .attr('data-patient-id', String(CP.pid || ''))
                 .attr('data-page', CP._citationPage(citation.page_or_section))
                 .attr('data-region', citation.field_or_chunk_id)
                 .attr('data-quote', citation.quote_or_value)
                 .attr('title', citation.quote_or_value || label)
-                .attr('aria-label', 'Open citation ' + label);
-            if (kind !== 'pdf') {
+                .attr('aria-label', (opensPreview ? 'Open citation ' : 'Show citation source ') + label);
+            if (opensPreview) {
+                $pill.addClass('cp-fact-chip');
+            } else {
                 $pill.on('click', function () { CP._focusSourcePanelPill(citation.source_doc || citation.source_id || label); });
             }
             $row.append($pill);
@@ -6172,9 +6210,10 @@
     CP._citationLabel = function (citation, kind) {
         var kindLabel = CP._SOURCE_KIND_LABELS[kind] || CP._SOURCE_KIND_LABELS.unknown;
         var sourceId = String(citation.source_id || '').trim();
+        var documentId = String(citation.document_id || '').trim();
         var sourceDoc = String(citation.source_doc || '').trim();
         var field = String(citation.field_or_chunk_id || citation.page_or_section || '').trim();
-        var source = sourceId || sourceDoc || 'source';
+        var source = sourceId || sourceDoc || documentId || 'source';
         if (kind === 'pdf') {
             return kindLabel + ': document ' + source + (field ? ' · ' + field : '');
         }

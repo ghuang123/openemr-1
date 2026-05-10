@@ -132,6 +132,7 @@ final class W2ClarifyResponseMapperTest extends TestCase
 
         self::assertSame('patient_fact', $citation['source_type'] ?? null);
         self::assertSame('30007', $citation['source_id'] ?? null);
+        self::assertSame('30007', $citation['document_id'] ?? null);
         self::assertSame('pf-42-8', $citation['field_or_chunk_id'] ?? null);
         self::assertSame('Relevant patient history fact.', $citation['quote_or_value'] ?? null);
     }

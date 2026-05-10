@@ -274,6 +274,7 @@ final class CoPilotSynthesizerAdapterTest extends TestCase
         self::assertCount(1, $result->artifact['rows'] ?? []);
         self::assertSame('LDL cholesterol', $result->artifact['rows'][0]['name'] ?? null);
         self::assertSame('30005', $result->artifact['rows'][0]['citation']['source_id'] ?? null);
+        self::assertSame('30005', $result->artifact['rows'][0]['citation']['document_id'] ?? null);
         self::assertSame('/tests/1/value', $result->artifact['rows'][0]['citation']['field_or_chunk_id'] ?? null);
         self::assertStringContainsString('<starter_chip_artifact>', self::lastUserPrompt($fake));
     }

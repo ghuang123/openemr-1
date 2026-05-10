@@ -103,6 +103,60 @@ final class SourceListServiceTest extends TestCase
         self::assertTrue($row['available']);
     }
 
+    public function testFactCitationsCarryCanonicalDocumentIdSeparatelyFromSourceId(): void
+    {
+        $filename = 'p30-bosco-lipid-panel.pdf';
+        $bytes = "%PDF-1.4 fake lipid bytes";
+        $abs = $this->writeFixture($filename, $bytes);
+        $hash = hash('sha256', $bytes);
+
+        $locator = new FakePatientDocumentLocator();
+        $locator->register(new PatientDocumentDescriptor(
+            documentId: 4244,
+            foreignId: self::PID,
+            filename: $filename,
+            absolutePath: $abs,
+            uploadedAt: '2026-05-10 10:00:00',
+        ));
+
+        $cache = new InMemoryExtractionCache();
+        $cache->put(
+            $this->fakeFacts(
+                $hash,
+                ExtractedFacts::DOC_TYPE_LAB_PDF,
+                factCount: 1,
+                payload: [
+                    'patient' => ['full_name' => 'Demo Patient', 'dob' => '1990-01-01'],
+                    'tests' => [[
+                        'test_name' => 'LDL cholesterol',
+                        'value' => '142',
+                        'unit' => 'mg/dL',
+                        'abnormal_flag' => 'H',
+                        'citation' => [
+                            'source_type' => 'lab_pdf',
+                            'source_id' => 'PDX-ACCESSION-42',
+                            'page_or_section' => 'p1',
+                            'field_or_chunk_id' => '/tests/0/value',
+                            'quote_or_value' => '142',
+                        ],
+                    ]],
+                ],
+            ),
+            pid: self::PID,
+        );
+
+        $service = new SourceListService($locator, $cache, new NullLogger());
+        $result = $service->build(
+            self::PID,
+            ['fname' => 'Demo', 'lname' => 'Patient', 'DOB' => '1990-01-01'],
+        );
+
+        $citation = $result['sources'][0]['facts'][0]['citation'] ?? [];
+        self::assertSame('PDX-ACCESSION-42', $citation['source_id'] ?? null);
+        self::assertSame('4244', $citation['document_id'] ?? null);
+        self::assertSame('lab_pdf', $citation['source_type'] ?? null);
+    }
+
     public function testPatientMismatchedCachedFactsDoNotSurfaceAsRetrieved(): void
     {
         $filename = 'p37-bailey-lipid-panel.pdf';
@@ -381,14 +435,15 @@ final class SourceListServiceTest extends TestCase
         int $factCount,
         string $patientName = 'Demo Patient',
         string $patientDob = '1990-01-01',
+        ?array $payload = null,
     ): ExtractedFacts {
         return new ExtractedFacts(
             docType:       $docType,
             sourceDocHash: $hash,
             documentId:    1,
-            payload:       $docType === ExtractedFacts::DOC_TYPE_LAB_PDF
+            payload:       $payload ?? ($docType === ExtractedFacts::DOC_TYPE_LAB_PDF
                 ? ['patient' => ['full_name' => $patientName, 'dob' => $patientDob], 'tests' => []]
-                : ['demographics' => ['full_name' => $patientName, 'dob' => $patientDob]],
+                : ['demographics' => ['full_name' => $patientName, 'dob' => $patientDob]]),
             promptVersion: IntakeExtractor::PROMPT_VERSION,
             modelId:       'fake-sonnet-4-6',
             extractedAt:   new \DateTimeImmutable('2026-05-04T12:00:00+00:00'),

@@ -64,20 +64,30 @@ final class UnifiedProofSurfaceTest extends TestCase
 
         self::assertStringContainsString('CP._renderClarifyCitationChips', $panel);
         self::assertStringContainsString('CP._normalizeClarifyCitations(data.citations || [])', $panel);
-        self::assertStringContainsString('class="cp-source-pill cp-fact-chip mono"', $panel);
+        self::assertStringContainsString('CP._citationDocumentId', $panel);
+        self::assertStringContainsString('class="cp-source-pill mono"', $panel);
+        self::assertStringContainsString('$pill.addClass(\'cp-fact-chip\');', $panel);
         self::assertStringContainsString(".attr('data-source-type', citation.source_type)", $panel);
-        self::assertStringContainsString(".attr('data-document-id', citation.source_id)", $panel);
+        self::assertStringContainsString(".attr('data-document-id', documentId)", $panel);
         self::assertStringContainsString(".attr('data-quote', citation.quote_or_value)", $panel);
         self::assertStringNotContainsString('data && data.citations' . "\n        ].forEach", $panel);
     }
 
-    public function testStructuredArtifactsRenderBeforeAssistantProse(): void
+    public function testClarifyAnswerProseStillRendersWhenStructuredArtifactExists(): void
     {
         $panel = $this->read('templates/patient/copilot/panel.html.twig');
 
+        self::assertStringContainsString("var answerText = String(data.answer || '').trim();", $panel);
+        self::assertStringContainsString('if (answerText) {', $panel);
         self::assertStringContainsString('if (data.artifact) {', $panel);
         self::assertStringContainsString('CP._renderClarifyArtifact($bubble, data.artifact);', $panel);
-        self::assertStringContainsString('} else {' . "\n            \$answer =", $panel);
+        self::assertStringContainsString('} else if (!answerText) {', $panel);
+
+        $answerPos = strpos($panel, 'if (answerText) {');
+        $artifactPos = strpos($panel, 'if (data.artifact) {');
+        self::assertIsInt($answerPos);
+        self::assertIsInt($artifactPos);
+        self::assertLessThan($artifactPos, $answerPos);
     }
 
     public function testLatestLabsArtifactRendersCitationChipsForPdfRows(): void
@@ -90,7 +100,8 @@ final class UnifiedProofSurfaceTest extends TestCase
         self::assertStringContainsString('CP._appendLatestLabSourceCell($tr, row.citation || null);', $panel);
         self::assertStringContainsString('CP._artifactOwnsSourceChips(data.artifact || null)', $panel);
         self::assertStringContainsString('!artifactOwnsSourceChips', $panel);
-        self::assertStringContainsString('class="cp-source-pill cp-fact-chip mono"', $panel);
+        self::assertStringContainsString('class="cp-source-pill mono"', $panel);
+        self::assertStringContainsString('opensPreview = kind === \'pdf\' && documentId !== \'\'', $panel);
         self::assertStringContainsString(".attr('data-region', citation.field_or_chunk_id)", $panel);
         self::assertStringContainsString(".attr('data-quote', citation.quote_or_value)", $panel);
     }

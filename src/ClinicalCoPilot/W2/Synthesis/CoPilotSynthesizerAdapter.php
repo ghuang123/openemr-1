@@ -684,6 +684,7 @@ PROMPT;
         return [
             'source_type' => self::nullableString($citation['source_type'] ?? null) ?? $docType,
             'source_id' => $documentId,
+            'document_id' => $documentId,
             'source_doc' => 'patient_fact:' . $documentId,
             'page_or_section' => self::nullableString($citation['page_or_section'] ?? null) ?? 'p1',
             'field_or_chunk_id' => self::nullableString($citation['field_or_chunk_id'] ?? null) ?? '',
